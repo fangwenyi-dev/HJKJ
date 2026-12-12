@@ -39,12 +39,12 @@ class TestMobileNarrowCards:
         return CSS[i:]
 
     def test_all_cards_unified_360(self):
-        """v1.7.8 用户令「手机端这里没有对齐」——设备卡(360 居中)与连接
-        信息卡(全宽)左缘错位 → 全部 .card 统一 360px 居中；卡内元素回归
-        自然撑满，v1.7.5~1.7.7 单独封顶/calc 抵消全部作废"""
+        """v2.0.5：手机端不再把所有 .card 封顶 360px（那是旧版单列口径）。
+        新口径＝卡片撑满内容区，设备瓦片固定 2 列、控件 44px；
+        这条钉从"360 居中"改成"全宽 + 2 列 + 44px"，防回退到窄卡。"""
         block = self._mobile_block()
         card = re.search(r"\.card \{([^}]*)\}", block).group(1)
-        assert "max-width: 360px" in card and "auto" in card, "全部卡片 360 居中"
-        assert "padding: 16px 2px" in card, "横向内边距 2px 对齐 card-flush，内容区同宽"
-        for gone in (".gateway-item", ".conn-item", ".info-box"):
-            assert gone not in block, f"{gone} 单独封顶已作废（回归自然撑满）"
+        assert "max-width: none" in card and "margin-left: 0" in card, \
+            "手机端 .card 仍是 360px 封顶——新 2 列瓦片会被挤窄"
+        assert "grid-template-columns: 1fr 1fr" in block, "设备瓦片没有固定 2 列"
+        assert ".ctrl-btn" in block and "44px" in block, "主控没有 44px 命中区"

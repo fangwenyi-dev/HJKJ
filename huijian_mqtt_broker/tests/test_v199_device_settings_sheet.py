@@ -91,7 +91,7 @@ class TestCardSlimmedDown:
         """双击名称只是加速器：入口按钮必须同时存在（双击不可发现）。"""
         body = _js_body("renderDevice")
         assert "ondblclick=" in body and "openDeviceSettings(" in body, "双击加速器丢失"
-        assert 'class="btn btn-slate btn-sm" title="设置：速度 / 力度 / 模式 / 移除"' in body, \
+        assert 'class="btn btn-slate btn-icon"' in body and 'aria-label="设置"' in body, \
             "可发现的「设置」按钮丢了——只剩双击则新用户找不到参数"
 
 
@@ -299,7 +299,8 @@ class TestCssForNewHooks:
                 target = body
         assert target is not None, "缺手机端 .sheet-panel 规则"
         assert "bottom: 0" in target, "手机端抽屉没贴底"
-        assert "border-radius: 18px 18px 0 0" in target, "手机端抽屉不是上圆下方"
+        assert "border-radius: 24px 24px 0 0" in target or "border-radius: 18px 18px 0 0" in target, \
+            "手机端抽屉不是上圆下方"
 
     def test_reduced_motion_untouched(self):
         """本批不得往 reduce 块里塞动画（无障碍口径只在放行动画时才豁免）。"""

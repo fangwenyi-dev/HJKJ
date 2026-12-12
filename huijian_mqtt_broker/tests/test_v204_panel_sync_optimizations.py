@@ -166,7 +166,9 @@ function setStatusDot() {}
 const document = {getElementById: () => null};
 """ + "\n".join(_body(n) for n in (
         "_probeBrokerStatus", "_probeIntegrationInstalled",
-        "_probeBrokerClients", "_probeHaMqttChannel", "checkServiceStatus",
+        "_probeBrokerClients", "_probeHaMqttChannel",
+        "setTextIfChanged", "setClassIfChanged", "updateStatusSummary",
+        "checkServiceStatus",
     )) + """
 (async () => {
   await checkServiceStatus();

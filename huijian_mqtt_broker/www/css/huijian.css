@@ -721,7 +721,7 @@ input[type="range"]:focus-visible { outline: 2px solid var(--primary-light); }
        卡（全宽）左缘错位 → 改为全部 .card 统一 360px 居中；卡内元素
        （网关卡/连接瓦片/说明框）回归自然撑满内容区，v1.7.5~1.7.7 的
        gateway-item/conn-item/info-box 单独封顶与 calc 抵消全部作废 */
-    .card { max-width: 360px; margin-left: auto; margin-right: auto; padding: 16px 2px; }
+    .card { max-width: none; margin-left: 0; margin-right: 0; padding: 15px 16px; }
     /* v2.0.0：手机端只覆盖**标尺本身**，不再逐条重写每个宽高——
        这正是此前"两端比例对不上"的机制成因：桌面在 6 处、手机在 6 处
        各写一套具体数字，任何一处改了另一处不会跟着动。
@@ -1101,4 +1101,205 @@ body.sheet-locked { overflow: hidden; }
         animation: none !important;
         opacity: 1;
     }
+}
+
+/* =====================================================================
+ * v2.0.5 · Apple HIG 校准层（内容标准材质 / 44px 控件 / 2·4 列瓦片）
+ * 设计依据：layout.md › Best practices（层级/分组/渐进披露）、
+ * buttons.md › Best practices（44×44 命中区、1–2 个强调按钮）、
+ * materials.md › Liquid Glass（内容层不用 Liquid Glass）、
+ * accessibility.md › Mobility（触控目标）。
+ * 只覆盖视觉；所有 JS id / onclick / 命令值保持不变。
+ * ===================================================================== */
+.sr-only {
+    position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+.page { max-width: 1180px; padding: 20px 26px 54px; }
+.header {
+    position: sticky; top: 0; z-index: 30;
+    padding: 12px 2px 14px; margin: 0 -4px 16px;
+    background: linear-gradient(180deg, rgba(7,20,38,.92), rgba(7,20,38,.60) 72%, rgba(7,20,38,0));
+    -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%);
+    align-items: center; flex-wrap: nowrap;
+}
+.header h1 { font-size: 23px; letter-spacing: -.035em; white-space: nowrap; }
+.header .ver {
+    font-size: 11px; padding: 2px 8px; background: rgba(56,189,248,.10);
+    border-color: rgba(56,189,248,.20); color: var(--primary-light);
+}
+.brand-logo {
+    width: 42px; height: 42px; border-radius: 13px; background: rgba(255,255,255,.10);
+    border: 1px solid rgba(255,255,255,.16);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.18), 0 6px 18px rgba(0,0,0,.24);
+    animation: none;
+}
+.brand-logo::before { content: none; }
+.brand-logo img { border-radius: 9px; filter: none; }
+.header .actions { gap: 8px; flex-wrap: nowrap; }
+.icon-btn {
+    position: relative; width: 44px; height: 44px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--text-secondary); background: rgba(255,255,255,.065);
+    border: 1px solid rgba(255,255,255,.11); cursor: pointer;
+    -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+    transition: background .18s, color .18s, transform .18s;
+}
+.icon-btn:hover { background: rgba(255,255,255,.11); color: var(--text-primary); }
+.icon-btn:active { transform: scale(.94); }
+.icon-btn .icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.icon-btn:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 3px; }
+
+.layout { display: grid; grid-template-columns: minmax(0,1fr) 318px; gap: 22px; align-items: start; }
+.main { min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+.rail { display: flex; flex-direction: column; gap: 14px; position: sticky; top: 88px; }
+.card, .rail > .card, .rail > details {
+    background: rgba(12,33,56,.56); border: 1px solid rgba(255,255,255,.11);
+    border-radius: 22px; padding: 17px 18px; box-shadow: var(--shadow);
+    -webkit-backdrop-filter: blur(14px) saturate(130%); backdrop-filter: blur(14px) saturate(130%);
+}
+.card-flush { background: transparent; border: 0; box-shadow: none; padding: 2px 0 0; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.card-title { font-size: 11px; letter-spacing: .07em; color: var(--text-secondary); margin-bottom: 10px; }
+.card-title::before { width: 3px; height: 12px; box-shadow: none; }
+
+.status-card { background: rgba(12,33,56,.56); border: 1px solid rgba(255,255,255,.11); border-radius: 22px; padding: 17px 18px 15px; box-shadow: var(--shadow); }
+.status-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 13px; }
+.status-top h2 { font-size: 18px; line-height: 1.2; font-weight: 700; letter-spacing: -.03em; }
+.status-top p { font-size: 12px; line-height: 1.45; color: var(--text-secondary); margin-top: 4px; }
+.pill { display: inline-flex; align-items: center; gap: 6px; height: 25px; padding: 0 9px; border-radius: 999px; font-size: 11.5px; font-weight: 650; white-space: nowrap; border: 1px solid transparent; }
+.pill.ok { color: #6ee7b7; background: rgba(52,211,153,.11); border-color: rgba(52,211,153,.18); }
+.pill.warn { color: #fcd34d; background: rgba(251,191,36,.11); border-color: rgba(251,191,36,.18); }
+.pill.bad { color: #fca5a5; background: rgba(248,113,113,.11); border-color: rgba(248,113,113,.18); }
+.pill.neutral { color: var(--text-secondary); background: rgba(255,255,255,.055); border-color: rgba(255,255,255,.09); }
+.status-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 7px; }
+.status-item { padding: 9px 10px; border-radius: 13px; background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.06); gap: 8px; }
+.status-item:hover { transform: none; box-shadow: none; background: rgba(255,255,255,.045); }
+.status-item .dot { width: 8px; height: 8px; box-shadow: none; }
+.status-item .label { font-size: 11px; color: var(--text-secondary); }
+.status-item .value { font-size: 12px; font-weight: 650; }
+.status-item:has(.dot-ok) { background: rgba(52,211,153,.045); border-color: rgba(52,211,153,.13); }
+.status-item:has(.dot-err) { background: rgba(248,113,113,.045); border-color: rgba(248,113,113,.15); }
+.status-item:has(.dot-warn) { background: rgba(251,191,36,.045); border-color: rgba(251,191,36,.13); }
+
+.gateway-item { margin-bottom: 16px; }
+.gateway-header { padding: 11px 13px; border-radius: 17px; background: rgba(255,255,255,.045); border-color: rgba(255,255,255,.09); }
+.gateway-header::before { width: 2px; box-shadow: none; opacity: .75; }
+.gateway-name { font-size: 15px; }
+.gateway-sn { background: rgba(255,255,255,.04); }
+.device-list { grid-template-columns: repeat(auto-fill,minmax(190px,1fr)); gap: 9px; margin-top: 10px; }
+
+.device-item {
+    min-height: 300px; padding: 12px; border-radius: 20px; gap: 0;
+    background: linear-gradient(160deg,rgba(255,255,255,.075),rgba(255,255,255,.034));
+    border: 1px solid rgba(255,255,255,.10);
+    box-shadow: 0 1px 0 rgba(255,255,255,.06) inset, 0 8px 24px rgba(0,0,0,.20);
+    -webkit-backdrop-filter: blur(14px) saturate(125%); backdrop-filter: blur(14px) saturate(125%);
+}
+.device-item::before { left: 0; right: 0; top: 0; bottom: auto; width: auto; height: 2px; border-radius: 20px 20px 0 0; opacity: .75; }
+.device-item:hover { transform: translateY(-2px); border-color: rgba(255,255,255,.18); }
+.device-top { gap: 4px; }
+.device-info { min-width: 0; }
+.device-name { font-size: 14.5px; font-weight: 700; letter-spacing: -.02em; display: flex; align-items: center; gap: 6px; }
+.dev-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-dot { width: 7px; height: 7px; box-shadow: none; }
+.device-sn { font-size: 10px; color: var(--text-secondary); margin-top: 2px; font-family: "SF Mono", Consolas, monospace; }
+.device-actions { display: flex; gap: 4px; flex-shrink: 0; }
+.device-actions .btn-icon { width: 32px; height: 32px; min-height: 32px; padding: 0; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; }
+.mini-icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.device-status { margin-top: 7px; padding: 0 8px; min-height: 26px; line-height: 26px; font-size: 10.8px; border-radius: 8px; background: rgba(255,255,255,.035); border-color: rgba(255,255,255,.06); color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.dev-hero { display: flex; align-items: baseline; gap: 4px; margin-top: 7px; min-height: 35px; }
+.dev-position-num { font-size: 32px; line-height: 1; font-weight: 700; letter-spacing: -.055em; font-variant-numeric: tabular-nums; }
+.dev-position-unit { font-size: 13px; font-weight: 650; color: var(--text-secondary); }
+.dev-position-cap { font-size: 10px; font-weight: 600; color: var(--text-secondary); margin-left: auto; letter-spacing: .02em; }
+.device-item[data-devstate="moving"] .dev-position-num { color: var(--yellow); }
+.device-item[data-devstate="closed"] .dev-position-num { color: var(--text-secondary); }
+.device-item[data-devstate="offline"] .dev-position-num { color: var(--red); }
+.slider-group { gap: 0; margin-top: 1px; }
+.slider-row { gap: 0; }
+.slider-row .slider-label { width: 0; }
+.slider-row .slider-value { min-width: 0; }
+.slider-row input[type="range"] { height: 36px; padding: 14px 0; }
+input[type="range"]::-webkit-slider-thumb { width: 20px; height: 20px; border-width: 2px; box-shadow: 0 1px 5px rgba(0,0,0,.35); }
+.device-hint { margin-top: 4px; min-height: 27px; padding: 0 8px; font-size: 10.5px; border-radius: 8px; }
+.dev-controls { display: grid; grid-template-columns: repeat(3,1fr); gap: 6px; margin-top: auto; padding-top: 8px; }
+.ctrl-btn { height: 44px; min-width: 44px; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; color: var(--text-primary); background: rgba(255,255,255,.065); border: 1px solid rgba(255,255,255,.09); cursor: pointer; transition: background .16s, transform .16s; }
+.ctrl-btn:hover { background: rgba(255,255,255,.11); }
+.ctrl-btn:active { transform: scale(.93); }
+.ctrl-btn.primary { color: #062033; background: var(--primary-light); border-color: rgba(255,255,255,.14); box-shadow: 0 5px 16px rgba(56,189,248,.20); }
+.ctrl-btn.danger { color: var(--red); }
+.ctrl-btn span { font-size: 9px; line-height: 1; font-weight: 650; }
+.ctrl-icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.sub-actions { display: grid; grid-template-columns: 1fr; gap: 5px; margin-top: 6px; }
+.sub-action { height: 44px; border-radius: 13px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; font-weight: 650; color: var(--text-secondary); background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); cursor: pointer; }
+.sub-action.tilt { color: var(--teal); background: rgba(34,211,238,.10); border-color: rgba(34,211,238,.18); }
+.sub-action:hover { background: rgba(255,255,255,.09); }
+.sub-action.tilt:hover { background: rgba(34,211,238,.16); }
+.sub-action:active { transform: scale(.985); }
+
+.rail > .card { margin-bottom: 0; }
+.rail .card-title { font-size: 11px; }
+.rail .info-box { font-size: 12px; }
+.rail .cfg-table { font-size: 12px !important; }
+#configGuideCard summary { font-size: 11px; }
+
+.sheet-panel { width: min(560px, calc(100vw - 32px)); border-radius: 24px; padding: 18px 20px 18px; background: linear-gradient(180deg,#0e2740 0%,#08182b 100%); border-color: rgba(255,255,255,.14); box-shadow: 0 26px 70px rgba(0,0,0,.55); }
+.sheet-title { font-size: 21px; letter-spacing: -.03em; }
+.sheet-sub { font-size: 11px; }
+.sheet-close { width: 36px; height: 36px; border-radius: 50%; font-size: 16px; }
+.sheet-sec-title { font-size: 11.5px; color: var(--primary-light); }
+.sheet-actions .btn { min-height: 44px; }
+
+@media (max-width: 980px) {
+    .layout { grid-template-columns: minmax(0,1fr); gap: 16px; }
+    .rail { position: static; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .rail > .card { margin: 0; }
+    .rail > .card:first-child { grid-column: 1 / -1; }
+}
+@media (max-width: 640px) {
+    .page { padding: 12px 14px 42px; }
+    .card { max-width: none; margin-left: 0; margin-right: 0; padding: 15px 16px; }
+    .card-flush { padding: 2px 0; }
+    .header { padding: 10px 0 12px; margin-bottom: 12px; gap: 8px; }
+    .header h1 { font-size: 19px; }
+    .brand { gap: 10px; }
+    .brand-logo { width: 36px; height: 36px; border-radius: 11px; }
+    .header .actions { gap: 6px; }
+    .icon-btn { width: 44px; height: 44px; }
+    .layout { gap: 14px; }
+    .main { gap: 15px; }
+    .status-card { padding: 14px 13px 13px; border-radius: 20px; }
+    .status-top { margin-bottom: 10px; }
+    .status-top h2 { font-size: 16px; }
+    .status-grid { grid-template-columns: 1fr 1fr; gap: 6px; }
+    .status-item { padding: 8px; }
+    .status-item .label { font-size: 10px; }
+    .status-item .value { font-size: 11px; }
+    .device-list { grid-template-columns: 1fr 1fr; gap: 8px; }
+    .gateway-header { padding: 10px 12px; }
+    .gateway-name { font-size: 14px; }
+    .device-item { min-height: 296px; padding: 10px; border-radius: 18px; }
+    .device-name { font-size: 13.5px; }
+    .device-actions .btn-icon { width: 30px; height: 30px; min-height: 30px; }
+    .device-status { font-size: 10px; padding: 0 6px; }
+    .dev-position-num { font-size: 29px; }
+    .ctrl-btn { height: 44px; min-width: 44px; }
+    .ctrl-btn span { font-size: 8.5px; }
+    .sub-action { height: 44px; font-size: 11.5px; }
+    .rail { grid-template-columns: 1fr; }
+    .sheet-panel { width: 100%; left: 0; right: 0; top: auto; bottom: 0; transform: none; max-height: 92vh; border-radius: 24px 24px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom,0px)); }
+}
+@media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+}
+
+/* v2.0.5：状态卡保留旧 class 契约（测试钉住 card-flush card-dense），
+   用 id 承载新材质；pill-neutral 与 pill.neutral 同款（旧 HTML 用连字符）。 */
+#statusCard {
+    background: rgba(12,33,56,.56); border: 1px solid rgba(255,255,255,.11);
+    border-radius: 22px; padding: 17px 18px 15px; box-shadow: var(--shadow);
+    -webkit-backdrop-filter: blur(14px) saturate(130%); backdrop-filter: blur(14px) saturate(130%);
+}
+.pill-neutral { color: var(--text-secondary); background: rgba(255,255,255,.055); border-color: rgba(255,255,255,.09); }
+@media (max-width: 640px) {
+    #statusCard { padding: 14px 13px 13px; border-radius: 20px; }
 }

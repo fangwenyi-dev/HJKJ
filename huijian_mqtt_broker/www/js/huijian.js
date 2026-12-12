@@ -920,6 +920,28 @@
             }
         }
 
+        function updateStatusSummary() {
+            const el = document.getElementById('statusSummary');
+            if (!el) return;
+            const ids = ['mqttStatus', 'integrationStatus', 'haMqttStatus', 'haMqttChannelStatus'];
+            let err = 0, warn = 0, ok = 0;
+            for (const id of ids) {
+                const valueEl = document.getElementById(id);
+                const item = valueEl && valueEl.closest ? valueEl.closest('.status-item') : null;
+                const dot = item ? item.querySelector('.dot') : null;
+                const cls = dot ? String(dot.className || '') : '';
+                if (cls.indexOf('dot-err') >= 0) err++;
+                else if (cls.indexOf('dot-warn') >= 0) warn++;
+                else if (cls.indexOf('dot-ok') >= 0) ok++;
+            }
+            let text = '检测中', cls = 'pill pill-neutral';
+            if (err) { text = '有异常'; cls = 'pill bad'; }
+            else if (warn) { text = '需检查'; cls = 'pill warn'; }
+            else if (ok === ids.length) { text = '全部正常'; cls = 'pill ok'; }
+            setTextIfChanged(el, text);
+            setClassIfChanged(el, cls);
+        }
+
         async function checkServiceStatus() {  /* v1.6.22 定案：不展示 credentials 状态项——密码轮换须与
         LoRa 网关固件同步，终端用户无处置能力，提示只会造成困惑（UI 钉桩负向防复活）*/
             // v2.0.4（C）：四个探针互不依赖，并行执行。旧实现串行 await，
@@ -930,6 +952,7 @@
                 _probeBrokerClients(),
                 _probeHaMqttChannel(),
             ]);
+            updateStatusSummary();
         }
 
         function setStatusDot(elementId, status, text) {
@@ -1450,36 +1473,34 @@
             DEVICE_CTX[devId] = { entryId: entryId, dev: dev, states: states, name: devName };
 
             // === 顶部行：设备信息 + 管理按钮（设置/改名） ===
-            // v1.9.9（用户令）：卡片只留高频主操作与状态。速度/力度（装完调一次
-            // 就再也不动的参数）与模式切换移入设置抽屉，"移除"这个破坏性操作
-            // 一并关进去——此前它是卡片右上角一颗红键，离"改名"仅 4px，误触
-            // 即删掉整个子设备。双击名称是给熟手的加速器，不是唯一入口。
-            let html = '<div class="device-item" id="dev-' + safeDevId + '">' +
+            // v2.0.5：Apple HIG 风格设备瓦片。设置/改名仍然是两个真实入口
+            // （测试钉住"设置必须在改名左侧"），但收成 32px 图标按钮，
+            // 把横向空间留给设备名；双击名称仍然保留为加速器。
+            const _svgUp = '<svg class="ctrl-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 14 6-6 6 6"/></svg>';
+            const _svgDown = '<svg class="ctrl-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 10 6 6 6-6"/></svg>';
+            const _svgStop = '<svg class="ctrl-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>';
+            const _svgGear = '<svg class="mini-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1 1.55V21h-4v-.08a1.7 1.7 0 0 0-1.1-1.55 1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3v-4h.08a1.7 1.7 0 0 0 1.55-1.1 1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3h4v.08a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.24.6.82 1 1.47 1H21v4h-.08c-.66 0-1.24.4-1.52 1Z"/></svg>';
+            const _svgPencil = '<svg class="mini-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3Z"/><path d="m13.5 6.5 4 4"/></svg>';
+            const _svgWind = '<svg class="mini-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h11a3 3 0 1 0-3-3M3 12h15a3 3 0 1 1-3 3M3 16h8"/></svg>';
+            let html = '<div class="device-item" id="dev-' + safeDevId + '" data-devstate="unknown">' +
                 '<div class="device-top">' +
                 '<div class="device-info"><div class="device-name dev-name" title="双击打开设置" ondblclick="openDeviceSettings(\'' + jsAttr(devId) + '\')">' +
                 '<span class="dev-dot dot-unknown" id="dev-dot-' + safeDevId + '"></span>' +
-                safeName + '</div>' +
-                '<div class="device-sn">SN: ' + safeSn + '</div>' +
-                '<div class="device-status" id="dev-state-' + safeDevId + '">状态: 加载中' + (batteryText ? ' | ' + batteryText : '') + '</div></div>' +
+                '<span class="dev-name-text">' + safeName + '</span></div>' +
+                '<div class="device-sn">SN: ' + safeSn + '</div></div>' +
                 '<div class="device-actions">' +
-                '<button class="btn btn-slate btn-sm" title="设置：速度 / 力度 / 模式 / 移除" onclick="openDeviceSettings(\'' + jsAttr(devId) + '\')">设置</button>' +
-                '<button class="btn btn-slate btn-sm" onclick="renameDevice(\'' + jsAttr(devId) + '\',\'' + jsAttr(entryId) + '\',\'' + jsAttr(devName) + '\')" title="重命名设备">改名</button>' +
-                '</div></div>';
+                '<button class="btn btn-slate btn-icon" type="button" data-device-settings="1" title="设置：速度 / 力度 / 模式 / 移除" aria-label="设置" onclick="openDeviceSettings(\'' + jsAttr(devId) + '\')">' + _svgGear + '<span class="sr-only">设置</span></button>' +
+                '<button class="btn btn-slate btn-icon" type="button" title="重命名设备" aria-label="改名" onclick="renameDevice(\'' + jsAttr(devId) + '\',\'' + jsAttr(entryId) + '\',\'' + jsAttr(devName) + '\')">' + _svgPencil + '<span class="sr-only">改名</span></button>' +
+                '</div></div>' +
+                '<div class="device-status" id="dev-state-' + safeDevId + '">状态: 加载中' + (batteryText ? ' | ' + batteryText : '') + '</div>';
 
-            // === 主控制区：开/关/停（5005 含内倒） ===
-            html += '<div class="control-section">' +
-                '<div class="control-row">' +
-                '<button class="btn btn-success btn-sm" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'open\',\'' + jsAttr(entryId) + '\')">开</button>' +
-                '<button class="btn btn-danger btn-sm" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'close\',\'' + jsAttr(entryId) + '\')">关</button>' +
-                '<button class="btn btn-warn btn-sm" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'stop\',\'' + jsAttr(entryId) + '\')">停</button>';
-            if (supportsWindLock) {
-                html += '<button class="btn btn-tilt btn-sm" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'a\',\'' + jsAttr(entryId) + '\')">内倒</button>';
-            }
-            html += '</div>';
+            // === 位置主读数：Apple 风格的大号数字承担第一眼信号 ===
+            html += '<div class="dev-hero" aria-live="polite">' +
+                '<span class="dev-position-num" id="dev-pos-' + safeDevId + '">' + escapeHtml(currentPos) + '</span>' +
+                '<span class="dev-position-unit">' + (currentPos === '--' ? '' : '%') + '</span>' +
+                '<span class="dev-position-cap">位置</span></div>';
 
             // === 位置滑块（卡片上的唯一主控件，按机型能力渲染） ===
-            // v1.9.9：位置留在卡片——它是开窗器的主控件（同米家窗帘卡片），
-            // 连续量、天天用；速度/力度/模式才进设置抽屉。
             // v1.7.33（全量审计）：位置滑块此前无条件渲染且 min/max 硬编码
             // 0-100，无视 cover.py 自 v1.7.21 起暴露的 attributes.position_capable
             // ——无百分比能力机型（未知前缀等）上滑块可拖、指令打到 LoRa 空口、
@@ -1497,16 +1518,16 @@
                 && coverEntity.attributes.position_capable);
             html += '<div class="slider-group">';
             if (statesEmpty) {
-                html += '<div class="slider-row"><span class="slider-label">位置</span>' +
+                html += '<div class="slider-row"><span class="slider-label sr-only">位置</span>' +
                     '<span class="slider-value position-unknown" title="状态读取中：本轮未取到 /states，下一轮自动重建">读取中…</span></div>';
             } else if (posCapable) {
-                html += '<div class="slider-row"><span class="slider-label">位置</span>' +
+                html += '<div class="slider-row"><span class="slider-label sr-only">位置</span>' +
                     '<input type="range" class="position-slider" min="0" max="100" value="' + (currentPos === '--' ? 0 : escapeHtml(currentPos)) + '"' +
-                    ' oninput="markUserInput(this);this.nextElementSibling.textContent=this.value+\'%\'"' +
+                    ' oninput="markUserInput(this);var n=this.closest(\'.device-item\').querySelector(\'.dev-position-num\');if(n)n.textContent=this.value;this.nextElementSibling.textContent=this.value+\'%\')"' +
                     ' onchange="controlDevicePosition(\'' + jsAttr(devId) + '\', this.value, \'' + jsAttr(entryId) + '\')">' +
-                    '<span class="slider-value position-value">' + escapeHtml(currentPos) + (currentPos === '--' ? '' : '%') + '</span></div>';
+                    '<span class="slider-value position-value sr-only">' + escapeHtml(currentPos) + (currentPos === '--' ? '' : '%') + '</span></div>';
             } else {
-                html += '<div class="slider-row"><span class="slider-label">位置</span>' +
+                html += '<div class="slider-row"><span class="slider-label sr-only">位置</span>' +
                     '<span class="slider-value position-na" title="该机型不支持百分比定位（position_capable=false）">不支持百分比定位</span></div>';
             }
             // 速度/力度滑块 v1.9.9 移入设置抽屉（见 openDeviceSettings）——卡片上
@@ -1514,9 +1535,6 @@
             html += '</div>';
 
             // === 参数摘要行：只读回显速度/力度，点整行进设置 ===
-            // 为什么留这一行而不是彻底不显示：这三家（米家/华为/苹果）的卡片
-            // 也保留"当前档位"的只读回显——用户要能一眼看到状态，但不能在
-            // 滑动页面时把它改掉。判据是 hasSpeedCtl，无实体则整行不出现。
             const hasSpeedCtl = !!speedEntity || !!strengthEntity;
             if (hasSpeedCtl) {
                 html += '<button class="device-hint" type="button" title="打开设置：速度 / 力度 / 模式"' +
@@ -1527,7 +1545,21 @@
                     '<span class="device-hint-go">›</span></button>';
             }
 
-            html += '</div>'; // close control-section
+            // === 主控制区：三个 44px 圆钮 + 5005 的整行内倒 ===
+            // 195px 瓦片内宽放不下 4×44（176 + 间距），所以 5005 的内倒也
+            // 不走"缩小圆钮"的假方案，而是独立一行 44px 次级动作——既保住
+            // 命中区，也一眼看得出来这台支持内倒。
+            html += '<div class="dev-controls">' +
+                '<button class="ctrl-btn primary" type="button" aria-label="打开" title="打开" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'open\',\'' + jsAttr(entryId) + '\')">' + _svgUp + '<span>开</span></button>' +
+                '<button class="ctrl-btn" type="button" aria-label="停止" title="停止" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'stop\',\'' + jsAttr(entryId) + '\')">' + _svgStop + '<span>停</span></button>' +
+                '<button class="ctrl-btn danger" type="button" aria-label="关闭" title="关闭" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'close\',\'' + jsAttr(entryId) + '\')">' + _svgDown + '<span>关</span></button>' +
+                '</div>';
+            if (supportsWindLock) {
+                html += '<div class="sub-actions">' +
+                    '<button class="sub-action tilt" type="button" title="内倒" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'a\',\'' + jsAttr(entryId) + '\')">' + _svgWind + '内倒</button>' +
+                    '</div>';
+            }
+
             html += '</div>'; // close device-item
             return html;
         }
@@ -1620,6 +1652,12 @@
                     const pos = coverEntity.attributes.position;
                     const state = coverEntity.state;
                     const devStatus = coverEntity.attributes.device_status;
+                    // v2.0.5：大号位置读数与滑块同源；空值显示 --，不伪造 0%。
+                    const posNumEl = document.getElementById('dev-pos-' + dev.id);
+                    if (posNumEl) {
+                        setTextIfChanged(posNumEl,
+                            (pos !== undefined && pos !== null && pos !== '') ? String(pos) : '--');
+                    }
                     if (state === 'open') statusText = '状态: 打开';
                     else if (state === 'closed' || state === 'close') statusText = '状态: 关闭';
                     else if (state === 'opening') statusText = '状态: 正在打开';
