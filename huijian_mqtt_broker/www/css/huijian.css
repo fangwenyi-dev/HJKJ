@@ -1203,7 +1203,7 @@ body.sheet-locked { overflow: hidden; }
 }
 .device-item::before { left: 0; right: 0; top: 0; bottom: auto; width: auto; height: 2px; border-radius: 20px 20px 0 0; opacity: .75; }
 .device-item:hover { transform: translateY(-2px); border-color: rgba(255,255,255,.18); }
-.device-top { gap: 4px; }
+.device-top { gap: 8px; }
 .device-info { min-width: 0; }
 .device-name { font-size: 14.5px; font-weight: 700; letter-spacing: -.02em; display: flex; align-items: center; gap: 6px; }
 .dev-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1283,7 +1283,15 @@ body.sheet-locked { overflow: hidden; }
     .gateway-name { font-size: 14px; }
     .device-item { min-height: 296px; padding: 10px; border-radius: 18px; }
     .device-name { font-size: 13.5px; }
-    .device-actions .btn-icon { width: 30px; height: 30px; min-height: 30px; }
+    .device-actions { gap: 3px; }
+    /* v2.0.8：170px 宽的卡里两颗 30px 按钮吃掉 64px，名字只剩 60px（"二楼东…"）。
+       缩到 26px 并把命中区交给 padding（外层 .device-top 有 4px 余量）。 */
+    .device-actions .btn-icon { width: 26px; height: 26px; min-height: 26px; }
+    .device-sn { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    /* v2.0.8：375px 两列时卡内只有 150px，扣掉两颗 26px 图标后名字只剩 ~60px，
+       「二楼东侧卧室提升窗」被裁成三个字。手机端允许两行、最多两行。 */
+    .dev-name-text { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical; overflow: hidden; line-height: 1.25; }
     .device-status { font-size: 10px; padding: 0 6px; }
     .dev-position-num { font-size: 29px; }
     .ctrl-btn { height: 44px; min-width: 44px; }
@@ -1321,12 +1329,14 @@ body.sheet-locked { overflow: hidden; }
 .rail { gap: 14px; }
 
 /* 设备瓦片：202px 起自适应，宽屏 6 列、手机 2 列 */
-.device-list { grid-template-columns: repeat(auto-fill, minmax(202px, 1fr)); gap: 9px; margin-top: 10px; }
+.device-list { grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 9px; margin-top: 10px; }
+/* v2.0.8：202px 时 6 列、每列内宽 178，扣掉齿轮+改名 64px 只剩 100px 放名字，
+   长名（"二楼东侧卧室提升窗"）被裁成 6 个字 ⇒ 232px 起，2170 视口落 5 列。 */
 /* v2.0.7：grid 的 1fr = minmax(auto,1fr)，auto 取 min-content ⇒ 长设备名会把
    整列顶宽、整页横向溢出（本地 481px 实测 scrollWidth 543）。显式 min-width:0 收口。 */
 .device-list > * { min-width: 0; }
 .device-item { padding: 12px; border-radius: 19px; gap: 0; min-height: 0; min-width: 0; }
-.device-top { gap: 4px; }
+.device-top { gap: 8px; }
 .device-name { font-size: 14px; }
 .device-sn { font-size: 10px; margin-top: 3px; }
 /* 状态行降级为一行小字：位置已由下方大号数字承担，不再重复 */
@@ -1387,7 +1397,14 @@ body.sheet-locked { overflow: hidden; }
 .ctrl-btn span { display: none; }
 
 /* 远程控制卡：统计两格 → 绑定码整行 → 二维码居中 → 说明折叠 */
-.hub-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 10px; }
+/* v2.0.8：grid 子项默认 min-width:auto ⇒ 右栏被卡内长文本（网关 SN 列表、
+   成员 openid、绑定码）按 min-content 撑宽，375px 视口实测 .card 宽 367、
+   整页 scrollWidth 381（可向左滑出空白 6px）。所有布局容器显式 min-width:0。 */
+.layout > *, .main, .rail, .rail > *, .hub-stats > *, .status-item { min-width: 0; }
+.card { min-width: 0; }
+.hub-stats { display: grid; grid-template-columns: 1fr; gap: 6px; margin-bottom: 10px; }
+/* v2.0.8：340px 栏里两格并排时，'纳管网关' 被长值压成竖排单字（真机 + 压测双实锤）
+   ⇒ 改单列：每行 label 左、value 右，宽度充裕。 */
 .hub-code-box {
     margin-top: 12px; padding: 11px 12px; border-radius: 14px;
     background: rgba(56, 189, 248, .07); border: 1px solid rgba(56, 189, 248, .14);
