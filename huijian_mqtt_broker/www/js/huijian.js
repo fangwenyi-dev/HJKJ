@@ -660,7 +660,12 @@
             statusEl.textContent = info.connected ? '已连接' : '未连接';
             _bindCode = info.bindCode || '';
             codeEl.textContent = _bindCode || '------';
-            gwEl.textContent = hubGatewayText(info);
+            // v2.0.7：函数仍返回完整口径（含全部 SN，便于真跑与测试），
+            // 但右栏只有 340px，长串会把「纳管网关」那一格顶成多行。
+            // 显示层只放摘要（2 台 · 13 个子设备），完整 SN 列表进 title。
+            const _gwFull = hubGatewayText(info);
+            gwEl.textContent = String(_gwFull).replace(/（[^（）]*）\s*$/, '');
+            gwEl.title = _gwFull;
             const gwCount = (Array.isArray(info.gateways) && info.gateways.length) ||
                 (info.gatewaySn ? 1 : 0);
             if (gwDot) gwDot.className = 'dot ' + (gwCount ? 'dot-ok' : 'dot-unknown');

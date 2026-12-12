@@ -3,6 +3,65 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.0.7] - 2026-12-12 · 修 2.0.5/2.0.6 引入的两个面板回归（设置抽屉标签消失 / 整页横向溢出）
+
+**只动 Web 面板 CSS 与一处右栏文案渲染，不动协议、实体、配对与任何配置项。**
+升级后重启 HA，浏览器强刷一次。
+
+### 一、设置抽屉里「速度」「力度」看不见（用户截图实锤）
+
+**症状**：打开任意设备设置抽屉，「运行参数」下两条滑块左侧本该是「速度」「力度」，
+实际只剩一坨被压扁的残影；右侧数值 `--` 贴边。
+
+**根因**：2.0.5 为了给卡片里的位置滑块做「无标签」外观，把这几条写成了**全局选择器**：
+
+```css
+.slider-row .slider-label { width: 0; }      /* ← 全局 */
+.slider-row { gap: 0; }
+.slider-row .slider-value { min-width: 0; }
+input[type="range"]::-webkit-slider-thumb { width: 20px; }   /* ← 全局 */
+```
+
+而设置抽屉（`#devSettingsPanel`）里的速度/力度行用的是**同一套 `.slider-row`**，
+于是标签被 `width: 0` 压没、数值右对齐失效、滑块内边距与拇指尺寸也被一起改掉。
+
+**修复**：六条规则全部限定到 `.device-item` 作用域；抽屉恢复原尺寸
+（label 32px / 值 44px / 拇指 `--slider-thumb`）。同时删掉 2.0.6 起已无渲染入口的
+`.sub-actions` / `.sub-action` 死规则。
+
+### 二、整页横向溢出（右栏「纳管网关」把文档顶宽）
+
+**症状**：窄屏/手机下面板可横向拖动，抽屉跟着变宽、左侧内容被裁。
+
+**根因**：2.0.6 右栏把「纳管网关」的值写成 `2 台 · 13 个子设备（5005GW123F、5006GW0006）`，
+而 `.status-item .value` 是 `white-space: nowrap` 且没有 `min-width: 0`——
+flex 子项按 min-content 撑宽，`.status-item` → `.status-grid` → `.rail` → `.page`
+一路被顶开（本地 504px 视口实测 `scrollWidth` 555，溢出 51px）。
+
+**修复**：
+- `.status-item .value { min-width: 0; flex: 0 1 auto; }` + 右栏允许换行；
+- 显示层只放摘要「2 台 · 13 个子设备」，完整 SN 列表进 `title`（悬停可看，
+  `hubGatewayText()` 的完整口径不变，真跑测试照旧覆盖）；
+- `.device-list` 的 `1fr` 加 `min-width: 0` 收口，防止长设备名再顶宽网格；
+- 手机端抽屉改 `width: auto` + 左右归零（不再依赖 `100vw/100%`，
+  避免"布局视口 > 视觉视口"时面板比屏幕还宽）。
+
+### 三、验证
+
+- 新增 `tests/test_v207_css_scope.py`（4 条）：CSS 覆盖层里任何改 `.slider-row` /
+  `.slider-label` / 滑块拇指的规则必须带 `.device-item` 前缀；`.slider-label{width:0}`
+  不得出现在卡片作用域之外；`.status-item .value` 必须能收缩；手机端抽屉宽度不依赖
+  `100vw/100%`。
+- `tests/test_v1746_panel_render.py`：右栏文案断言拆成「摘要 + title 完整口径」两条。
+- `tests/test_v205_ui_apple_layout.py`：`.sub-action` 断言换成 `.ctrl-btn.tilt`，
+  手机两列改 `repeat(2, minmax(0,1fr))`，右栏宽度 318 → 340。
+- 真实面板 + mock 数据，DOM 实测：
+  - 抽屉 `.slider-label` 宽度 28px（修复前 0）、`.slider-value` 44px；
+  - 2170 / 481 两档 `scrollWidth == clientWidth`（无横向溢出）；
+  - 4 颗控制钮均 44×44，`aria-label` / `title` 齐全，点击链路正常；
+  - 同组卡片高度全部 222px（等高）。
+- 全量：**2011 passed / 17 failed**（17 条与 2.0.6 同机基线逐条同名，环境性）。
+
 ## [2.0.6] - 2026-12-12 · 面板控制钮改纯符号 + 宽屏铺满 + 右栏解除挤压
 
 **只动 Web 面板视觉/布局，不动协议命令值、实体 ID、配对流程、5002/5005 能力

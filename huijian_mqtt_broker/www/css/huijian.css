@@ -1177,6 +1177,12 @@ body.sheet-locked { overflow: hidden; }
 .status-item .dot { width: 8px; height: 8px; box-shadow: none; }
 .status-item .label { font-size: 11px; color: var(--text-secondary); }
 .status-item .value { font-size: 12px; font-weight: 650; }
+/* v2.0.7：右栏「纳管网关」的值会带上设备 SN 列表（2 台 · 13 个子设备（…）），
+   旧规则 nowrap + 未设 min-width:0 ⇒ flex 子项按 min-content 撑宽，把 .rail、
+   .page 一路顶宽，整页横向溢出 51px（本地 504px 视口实测 scrollWidth 555）。
+   窄栏里允许多行，其余保持单行省略。 */
+.status-item .value { min-width: 0; flex: 0 1 auto; }
+.hub-stats .status-item .value { white-space: normal; overflow-wrap: anywhere; text-align: right; line-height: 1.4; }
 .status-item:has(.dot-ok) { background: rgba(52,211,153,.045); border-color: rgba(52,211,153,.13); }
 .status-item:has(.dot-err) { background: rgba(248,113,113,.045); border-color: rgba(248,113,113,.15); }
 .status-item:has(.dot-warn) { background: rgba(251,191,36,.045); border-color: rgba(251,191,36,.13); }
@@ -1214,12 +1220,16 @@ body.sheet-locked { overflow: hidden; }
 .device-item[data-devstate="moving"] .dev-position-num { color: var(--yellow); }
 .device-item[data-devstate="closed"] .dev-position-num { color: var(--text-secondary); }
 .device-item[data-devstate="offline"] .dev-position-num { color: var(--red); }
-.slider-group { gap: 0; margin-top: 1px; }
-.slider-row { gap: 0; }
-.slider-row .slider-label { width: 0; }
-.slider-row .slider-value { min-width: 0; }
-.slider-row input[type="range"] { height: 36px; padding: 14px 0; }
-input[type="range"]::-webkit-slider-thumb { width: 20px; height: 20px; border-width: 2px; box-shadow: 0 1px 5px rgba(0,0,0,.35); }
+/* v2.0.7：以下六条只服务**卡片里的位置滑块**。此前写成全局选择器，把设置抽屉
+   （#devSettingsPanel 里同样是 .slider-row）一起吃掉：「速度」「力度」标签被
+   width:0 压成一坨残影、右侧数值贴边、滑块内边距被改——2.0.5/2.0.6 真机截图
+   实锤。现在全部限定到 .device-item 作用域，抽屉恢复原尺寸。 */
+.device-item .slider-group { gap: 0; margin-top: 1px; }
+.device-item .slider-row { gap: 0; }
+.device-item .slider-row .slider-label { width: 0; }
+.device-item .slider-row .slider-value { min-width: 0; }
+.device-item .slider-row input[type="range"] { height: 36px; padding: 14px 0; }
+.device-item input[type="range"]::-webkit-slider-thumb { width: 20px; height: 20px; border-width: 2px; box-shadow: 0 1px 5px rgba(0,0,0,.35); }
 .device-hint { margin-top: 4px; min-height: 27px; padding: 0 8px; font-size: 10.5px; border-radius: 8px; }
 .dev-controls { display: grid; grid-template-columns: repeat(3,1fr); gap: 6px; margin-top: auto; padding-top: 8px; }
 .ctrl-btn { height: 44px; min-width: 44px; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; color: var(--text-primary); background: rgba(255,255,255,.065); border: 1px solid rgba(255,255,255,.09); cursor: pointer; transition: background .16s, transform .16s; }
@@ -1229,12 +1239,6 @@ input[type="range"]::-webkit-slider-thumb { width: 20px; height: 20px; border-wi
 .ctrl-btn.danger { color: var(--red); }
 .ctrl-btn span { font-size: 9px; line-height: 1; font-weight: 650; }
 .ctrl-icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.sub-actions { display: grid; grid-template-columns: 1fr; gap: 5px; margin-top: 6px; }
-.sub-action { height: 44px; border-radius: 13px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; font-weight: 650; color: var(--text-secondary); background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); cursor: pointer; }
-.sub-action.tilt { color: var(--teal); background: rgba(34,211,238,.10); border-color: rgba(34,211,238,.18); }
-.sub-action:hover { background: rgba(255,255,255,.09); }
-.sub-action.tilt:hover { background: rgba(34,211,238,.16); }
-.sub-action:active { transform: scale(.985); }
 
 .rail > .card { margin-bottom: 0; }
 .rail .card-title { font-size: 11px; }
@@ -1274,7 +1278,7 @@ input[type="range"]::-webkit-slider-thumb { width: 20px; height: 20px; border-wi
     .status-item { padding: 8px; }
     .status-item .label { font-size: 10px; }
     .status-item .value { font-size: 11px; }
-    .device-list { grid-template-columns: 1fr 1fr; gap: 8px; }
+    .device-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .gateway-header { padding: 10px 12px; }
     .gateway-name { font-size: 14px; }
     .device-item { min-height: 296px; padding: 10px; border-radius: 18px; }
@@ -1284,9 +1288,10 @@ input[type="range"]::-webkit-slider-thumb { width: 20px; height: 20px; border-wi
     .dev-position-num { font-size: 29px; }
     .ctrl-btn { height: 44px; min-width: 44px; }
     .ctrl-btn span { font-size: 8.5px; }
-    .sub-action { height: 44px; font-size: 11.5px; }
     .rail { grid-template-columns: 1fr; }
-    .sheet-panel { width: 100%; left: 0; right: 0; top: auto; bottom: 0; transform: none; max-height: 92vh; border-radius: 24px 24px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom,0px)); }
+    /* v2.0.7：width:auto + 左右归零 ⇒ 宽度由 fixed 根节点决定，不再依赖 100vw/100%。
+       旧写法在"布局视口 > 视觉视口"的环境里会让面板比屏幕还宽、左侧标题被裁。 */
+    .sheet-panel { width: auto; left: 0; right: 0; top: auto; bottom: 0; transform: none; max-width: 100%; max-height: 92vh; border-radius: 24px 24px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom,0px)); }
 }
 @media (prefers-reduced-motion: reduce) {
     * { animation: none !important; transition: none !important; }
@@ -1317,7 +1322,10 @@ input[type="range"]::-webkit-slider-thumb { width: 20px; height: 20px; border-wi
 
 /* 设备瓦片：202px 起自适应，宽屏 6 列、手机 2 列 */
 .device-list { grid-template-columns: repeat(auto-fill, minmax(202px, 1fr)); gap: 9px; margin-top: 10px; }
-.device-item { padding: 12px; border-radius: 19px; gap: 0; min-height: 0; }
+/* v2.0.7：grid 的 1fr = minmax(auto,1fr)，auto 取 min-content ⇒ 长设备名会把
+   整列顶宽、整页横向溢出（本地 481px 实测 scrollWidth 543）。显式 min-width:0 收口。 */
+.device-list > * { min-width: 0; }
+.device-item { padding: 12px; border-radius: 19px; gap: 0; min-height: 0; min-width: 0; }
 .device-top { gap: 4px; }
 .device-name { font-size: 14px; }
 .device-sn { font-size: 10px; margin-top: 3px; }
@@ -1332,8 +1340,8 @@ input[type="range"]::-webkit-slider-thumb { width: 20px; height: 20px; border-wi
 .dev-position-num { font-size: 30px; }
 .dev-position-unit { font-size: 12.5px; }
 .dev-position-cap { font-size: 10px; }
-.slider-row input[type="range"] { height: 26px; padding: 8px 0; }
-input[type="range"]::-webkit-slider-thumb { width: 18px; height: 18px; border-width: 2px; }
+.device-item .slider-row input[type="range"] { height: 26px; padding: 8px 0; }
+.device-item input[type="range"]::-webkit-slider-thumb { width: 18px; height: 18px; border-width: 2px; }
 
 /* 速度/力度：一行小字，点了才进设置 */
 .device-hint {
@@ -1419,7 +1427,7 @@ input[type="range"]::-webkit-slider-thumb { width: 18px; height: 18px; border-wi
     .page { padding: 12px 14px 42px; }
     .layout { gap: 14px; }
     .rail { grid-template-columns: 1fr; }
-    .device-list { grid-template-columns: 1fr 1fr; gap: 8px; }
+    .device-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .device-item { padding: 10px; border-radius: 17px; }
     .dev-hero { min-height: 31px; }
     .dev-position-num { font-size: 27px; }

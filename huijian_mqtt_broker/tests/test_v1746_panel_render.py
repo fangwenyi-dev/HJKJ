@@ -91,8 +91,12 @@ applyHubStatus({
 }, false);
 want(els.hubStatus.textContent === '已连接', '连接态: ' + els.hubStatus.textContent);
 want(els.hubCode.textContent === '123456', '绑定码: ' + els.hubCode.textContent);
-want(els.hubGateway.textContent === '2 台 · 5 个子设备（GW1、GW2）',
-     '多网关文案（旧渲染器只会显示单个 SN）: ' + els.hubGateway.textContent);
+// v2.0.7：右栏 340px 装不下「2 台 · 5 个子设备（GW1、GW2）」整串（会把那一格
+// 顶成多行），显示层只放摘要、完整口径进 title。两块都要对，信息不能丢。
+want(els.hubGateway.textContent === '2 台 · 5 个子设备',
+     '多网关摘要文案（旧渲染器只会显示单个 SN）: ' + els.hubGateway.textContent);
+want(els.hubGateway.title === '2 台 · 5 个子设备（GW1、GW2）',
+     '完整 SN 列表没进 title（悬停看不到全靠哪几台）: ' + els.hubGateway.title);
 want(els.hubCodeExp.textContent.indexOf('剩余 5 分钟') === 0, '剩余时间: ' + els.hubCodeExp.textContent);
 want(els.hubError.hidden === true && els.hubError.textContent === '', '无故障时原因行必须隐藏');
 want(qrCalls.length === 1 && qrCalls[0] === '123456', '应渲染一次二维码: ' + JSON.stringify(qrCalls));

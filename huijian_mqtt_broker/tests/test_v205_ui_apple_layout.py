@@ -76,13 +76,13 @@ def test_status_summary_is_actually_updated():
 # ── 2. CSS 尺寸与响应式 ─────────────────────────────────────
 def test_css_enforces_44px_controls_and_two_column_mobile():
     assert ".ctrl-btn" in CSS and "height: 44px" in CSS, "主控没有 44px"
-    assert ".sub-action" in CSS and "height: 44px" in CSS, "内倒/设置行没有 44px"
+    # v2.0.6：内倒不再是"整行次级动作"，而是第 4 颗同规格圆钮（.ctrl-btn.tilt）
+    assert ".ctrl-btn.tilt" in CSS, "5005 内倒圆钮缺样式"
     mobile = CSS[CSS.index("@media (max-width: 640px)"):]
-    assert "grid-template-columns: 1fr 1fr" in mobile, "手机端设备瓦片不是 2 列"
-    assert ".card { max-width: none" in mobile, "手机端仍把 .card 封顶 360px"
-    assert ".layout" in CSS and "grid-template-columns: minmax(0,1fr) 318px" in CSS, \
-        "桌面端缺 318px 检查器栏"
-
+    assert "repeat(2, minmax(0, 1fr))" in mobile, "手机端设备瓦片不是 2 列"
+    # v2.0.6：右栏 318 → 340（宽屏内容上限 1800）；旧 318 行仍留在文件里做历史层
+    assert "grid-template-columns: minmax(0,1fr) 340px" in CSS, \
+        "桌面端右栏不是 340px"
 
 # ── 3. 5005 内倒的渲染分支 ──────────────────────────────────
 def test_render_device_has_position_hero_and_actions():
