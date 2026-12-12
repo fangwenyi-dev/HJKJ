@@ -135,7 +135,7 @@
     },
     "refresh_devices": {
       "name": "刷新设备",
-      "description": "触发设备重新发现"
+      "description": "兼容性保留的空操作：设备列表由网关 002/005 主动上报驱动，本服务仅记录日志"
     },
     "set_position": {
       "name": "设置位置",

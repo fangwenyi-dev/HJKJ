@@ -196,11 +196,15 @@ async def save_persistent_data(hass: HomeAssistant) -> None:
 
 
 def schedule_persistent_save(hass: HomeAssistant) -> None:
-    """把保存挂成 task 并**接住失败**（2026-10-26）。
+    """把保存挂成 task，并在完成时点名失败（2026-10-26；v2.0.10 订正 docstring）。
 
-    `save_persistent_data` 现在会把写盘失败上抛；裸 `async_create_task` 会让它变成
-    "未处理的任务异常"（HA 只打一条通用栈，说不出是哪份账没落）。这里统一挂 done_callback，
-    真话进日志，且不二次抛（回调里再抛就是 HA 内部的未处理异常）。"""
+    `save_persistent_data` **不上抛**写盘失败（`_do_save` 只把原因写进模块级
+    记账槽，原因见该函数注释：四处 await 里三处在卸载链上，一抛就变成
+    "条目卸不掉"）。这里挂 done_callback 把记账槽取出来记 ERROR，因此
+    本函数接住的是"记账槽里的真话"，不是任务异常。
+    注意：`device_manager._trigger_persistent_save` 也会取同一个槽——两处
+    谁先跑谁记账，失败本身仍至少被记录一次（v2.0.10 审计 Q-18 记录的既有形态）。
+    """
     task = hass.async_create_task(save_persistent_data(hass))
     if task is None or not hasattr(task, "add_done_callback"):
         return

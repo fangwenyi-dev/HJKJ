@@ -258,6 +258,11 @@ class _CtypeHandlersMixin:
             # 只有当 r_travel 实际存在于上报数据中时才推导设备状态，
             # 避免仅有 battery/voltage 上报时将 None != 0 误判为 "open"
             if "r_travel" in attributes:
+                # v2.0.10 复审（e2e 反证）：255=未校准仍按"非 0 即 open"派生成
+                # open —— 这是 v1.7.20 用户拍板的"方案 a"：未校准设备按开/关
+                # 物理端点近似（open⇒current_position=100），e2e 钉桩
+                # ha_e2e_driver.py:349-353 明确断言 255+open 时位置=100。
+                # 审计初稿曾把它当"谎报打开"，实际是已定案的端点近似语义，不改。
                 device_status = DEVICE_STATUS_CLOSED if attributes["r_travel"] == 0 else DEVICE_STATUS_OPEN
                 await self.device_manager.update_device_status(device_sn, device_status, attributes)
             else:
@@ -537,7 +542,8 @@ class _CtypeHandlersMixin:
                         try:
                             travel_value = int(value)
                             attributes["r_travel"] = travel_value
-                            # 根据r_travel设置状态
+                            # v2.0.10 复审：同 002 的"方案 a"（e2e 钉桩）——
+                            # 255=未校准按非 0 即 open 近似端点，不改。
                             if travel_value == 0:
                                 status = DEVICE_STATUS_CLOSED
                             else:

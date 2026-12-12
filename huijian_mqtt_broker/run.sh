@@ -110,6 +110,10 @@ fi
 #   不能读写 homeassistant/#（防凭据泄露后被用来伪造 HA 发现消息）。
 # - ha_mqtt：HA MQTT 集成使用，ACL 授权 homeassistant/#（MQTT discovery 必需）。
 # 密码与 ${PASSWORD} 相同（均来自插件配置），权限隔离按用户名由 ACL 保证。
+# v2.0.10（审计 Q-13）订正上一段的安全口径：三账号**共用同一密码**，而
+# huijian/huijian2022 是固件内置的公开值 ⇒ 持公开凭据者可改用 ha_mqtt 登录
+# 写 homeassistant/#，"分账号能防伪造 discovery"不成立。ACL 隔离的真实价值
+# 是限制误用/爆炸半径，不是凭据隔离（README 的局域网信任模型已披露）。
 HA_MQTT_USERNAME="ha_mqtt"
 HA_MQTT_USER_CREATED=false
 if command -v mosquitto_passwd >/dev/null 2>&1; then
@@ -279,6 +283,9 @@ topic readwrite gateway/+/req
 topic readwrite gateway/rpt_rsp
 
 # 网关 birth/will 与 HA 状态心跳
+# v2.0.10（审计 Q-13/SH-7）：本行授权给 huijian 账号，但全仓与固件仓
+# （matter-broker）均无 homeassistant/status 的发布/订阅消费者。保留是为了
+# 不误伤未入库的固件行为；若固件侧确认未使用，应删除（最小权限）。
 topic readwrite homeassistant/status
 
 # 健康检查主题
@@ -1267,6 +1274,11 @@ fi
 if [ "${FAST_DISCOVERY}" = "true" ] && [ -f /usr/bin/gateway_discovery_proxy.py ]; then
     if command -v python3 >/dev/null 2>&1; then
         (
+            # v2.0.10（审计 Q-12）：指数退避。旧实现恒定 5s 重启：mosquitto_sub
+            # 缺失/凭据被拒/脚本自身 import 失败等持久故障会以 12 次/分钟刷屏
+            # 完整 traceback，且永不收敛（mDNS 看门狗早已是 10→600s 退避，
+            # 注释却称"同构"）。上限 600s，正常退出（RC=0）仍直接收尾。
+            PROXY_RETRY=0
             while true; do
                 # v1.7.12（审计 F1）：本 fork 在 set -e(:463) 恢复之后，子 shell
                 # 带 errexit——必须 `|| RC=$?`。否则 broker 每次重启（共存桥对账
@@ -1279,8 +1291,15 @@ if [ "${FAST_DISCOVERY}" = "true" ] && [ -f /usr/bin/gateway_discovery_proxy.py 
                     echo "[发现代理] 正常退出，不再重启"
                     break
                 fi
-                echo "[发现代理] 异常退出 (code ${RC})，5 秒后重启..."
-                sleep 5
+                PROXY_RETRY=$((PROXY_RETRY + 1))
+                if [ "${PROXY_RETRY}" -le 1 ]; then
+                    PROXY_BACKOFF=5
+                else
+                    PROXY_BACKOFF=$((5 * (1 << (PROXY_RETRY - 1))))
+                    [ "${PROXY_BACKOFF}" -gt 600 ] && PROXY_BACKOFF=600
+                fi
+                echo "[发现代理] 异常退出 (code ${RC})，${PROXY_BACKOFF} 秒后重启（第 ${PROXY_RETRY} 次）..."
+                sleep "${PROXY_BACKOFF}"
             done
         ) &
         echo "[发现代理] 已启动 (PID: $!)——网关上报即弹 HA 发现卡片"

@@ -183,7 +183,12 @@ class _CommandsMixin:
                 # 设置位置命令
                 payload["data"]["sn"] = device_sn
                 payload["data"]["attribute"] = ATTRIBUTE_W_TRAVEL
-                position = params.get("position", 0)
+                # v2.0.10（审计 Q-06）：缺参必须拒绝，不得回退 0——0 是真实
+                # 语义"关窗"，与 v1.6.19 B-LOW11 判据（越界拒绝）同口径。
+                if "position" not in params:
+                    _LOGGER.error("位置参数缺失，拒绝下发")
+                    return False
+                position = params["position"]
                 # 验证位置参数
                 # v1.6.19（第六轮审计 B-LOW11）：非法/越界不再回退 0——
                 # 0 是真实语义"关窗"，"想开到 150%" 被静默执行成"关窗"是
@@ -203,10 +208,15 @@ class _CommandsMixin:
                 payload["data"]["sn"] = device_sn
                 if command == "set_speed":
                     payload["data"]["attribute"] = ATTRIBUTE_WINACT_SPEED
-                    raw_value = params.get("speed", 0)
+                    key = "speed"
                 else:
                     payload["data"]["attribute"] = ATTRIBUTE_WINACT_STRENGTH
-                    raw_value = params.get("strength", 0)
+                    key = "strength"
+                # v2.0.10（审计 Q-06）：缺参不默认 0（0=最弱档，静默反向语义）
+                if key not in params:
+                    _LOGGER.error("%s 参数缺失，拒绝下发", key)
+                    return False
+                raw_value = params[key]
                 try:
                     value = int(raw_value)
                 except (ValueError, TypeError, OverflowError):

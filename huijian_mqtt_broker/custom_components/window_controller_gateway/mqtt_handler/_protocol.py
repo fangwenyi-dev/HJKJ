@@ -25,6 +25,11 @@ from ..utils import inbound_payload_ok, is_valid_device_sn, log_throttled
 # logger 名钉死为拆分前模块 __name__ 值——日志输出零差异（回归要求）
 _LOGGER = logging.getLogger("custom_components.window_controller_gateway.mqtt_handler")
 
+#: 网关主动发起、HA 必须回 ACK 的三类（协议方向契约）。去重命中时也要补 ACK：
+#: 网关的重发循环以"收到 ACK"为终止条件（每 2s 一条）。固件桥在
+#: app_protocol_bridge.cpp 的 B14 修复里已把这一刀补上（仅这三类），插件此前漏跟。
+_GATEWAY_INITIATED_CTYPES = frozenset({"001", "002", "005"})
+
 
 def _legacy_status_attributes(payload):
     """legacy `device_status` 的 position/battery → 实体实际消费的键。
@@ -181,97 +186,24 @@ class _ProtocolMixin:
                     # monotonic，互不掺混
                     current_time = time.monotonic()
                     
-                    # 如果是来自其他网关的消息，触发网关发现
+                    # 如果是来自其他网关的消息 → 交给事件循环处理。
+                    # v2.0.10（审计 Q-07）：本回调无 @callback，HA 按 Executor
+                    # 在线程池执行。旧实现在此**直接**遍历
+                    # `hass.config_entries.async_entries()` 与
+                    # `flow.async_progress()`（见 _handle_foreign_gateway_report
+                    # 的原实现），与 loop 线程并发增删条目/发现流时抛
+                    # "dictionary changed size during iteration"：整帧丢弃，
+                    # entry_state_for_sn 兜底 none 还会给已配置网关重复代答 001。
+                    # 入口只做纯数据校验，其余一律调度进 loop。
                     if response_sn.lower() != self.gateway_sn.lower():
                         # 防御校验：response_sn 来自 MQTT payload（攻击者可控），
                         # 必须满足 SN 格式（≥10 位字母数字），避免畸形 SN 进入发现/配置流程
                         if not isinstance(response_sn, str) or not re.match(r"^[a-zA-Z0-9]{10,}$", response_sn):
                             _LOGGER.warning("收到格式非法的网关SN，忽略: %r", response_sn)
                             return
-                        try:
-                            # 快速检查：如果该网关已在配置条目中，跳过发现触发
-                            # v1.7.31（A-3）：与心跳耳共用 entry_state_for_sn
-                            # 三态门（BUG-5 统一口径）——旧默认调用把**禁用
-                            # 条目**也算已配置：被禁用的另一台网关 001 在本
-                            # 耳同样零止血、零留痕。disabled 态照答止血、
-                            # 跳过发现卡、节流留痕。
-                            # v1.7.34：三态门补第四态 not_loaded（setup_error/
-                            # setup_retry/not_loaded）——命中条目未加载时正式
-                            # handler 根本没订阅，旧口径返回 configured ⇒ 两耳
-                            # 一起静默、网关 001 无人应答且零留痕。
-                            # v1.7.33：log_throttled 已升模块级导入（本地导入
-                            # 会把整个函数作用域的名字标记为局部，遮蔽上方
-                            # 入站尺寸闸的错误分支 → UnboundLocalError）
-                            from ..utils import entry_state_for_sn
-                            _st = entry_state_for_sn(self.hass, response_sn)
-                            if _st == "configured":
-                                return
-                            if _st == "disabled":
-                                log_throttled(
-                                    self.hass, "_hb_disabled_logged",
-                                    response_sn.lower(), 600.0, _LOGGER.warning,
-                                    "网关 %s 的条目处于禁用状态但仍上报——本耳继续"
-                                    "代答 001 止血但不弹发现卡；恢复使用请到 "
-                                    "设置→设备与服务 启用。每 SN 10 分钟去重",
-                                    response_sn)
-                            if _st == "not_loaded":
-                                log_throttled(
-                                    self.hass, "_proto_unloaded_logged",
-                                    response_sn.lower(), 600.0, _LOGGER.warning,
-                                    "网关 %s 的条目已配置但未加载（setup 失败或等待"
-                                    "重试），正式 handler 未挂订阅——本耳继续代答 "
-                                    "001 止血但不弹发现卡（条目已在列表里）。根因请"
-                                    "到 设置→设备与服务 查看该条目错误提示或检索"
-                                    "setup 异常日志。每 SN 10 分钟去重",
-                                    response_sn)
-                            
-                            if _st != "configured":
-                                # v1.7.26 用户裁定 A / v1.7.27 格式定稿 /
-                                # v1.7.30 仲裁收口：未配置网关首报 001 代答
-                                # （与心跳监听器同门 should_ear_ack_001）——
-                                # 多网关场景下第二台的首报由此分支兜住；本回调
-                                # 是同步函数（与下方发现触发同款
-                                # _schedule_async_task 派发），不可 await。
-                                # v1.7.30 ②：台架实锤每个已配置条目分支都是
-                                # 应答者（1 请求 2~3 答）——统一走仲裁入口，
-                                # 同一 (sn,id) 只有第一耳真正发布。
-                                from ..utils import (should_ear_ack_001,
-                                                     async_ear_ack_001_arbitrated)
-                                if should_ear_ack_001(ctype, data):
-                                    self._schedule_async_task(
-                                        async_ear_ack_001_arbitrated(
-                                            self.hass, response_sn,
-                                            payload.get("id", 0)))
-                                if _st in ("disabled", "not_loaded"):
-                                    # A-3：禁用网关止血代答已派发——发现卡
-                                    # 对"用户主动禁用"是打扰，到此为止。
-                                    # v1.7.34：not_loaded 同口径——条目已在
-                                    # 列表里，async_discover_gateway 第 3 步
-                                    # 命中同 SN 条目本就早退，弹卡是纯噪音。
-                                    return
-                                # v1.6.26（第八轮审计 A-1）：v1.6.25 拆包回归——
-                                # 旧单文件里 `from .discovery` 解析到集成根的
-                                # discovery.py；下沉进 mqtt_handler/ 包后同一
-                                # 字面量指向不存在的 mqtt_handler.discovery，
-                                # ModuleNotFoundError 被外层 except 吞成一行
-                                # 日志，多网关发现/替换网关静默失效。正确目标
-                                # 在上一层：..discovery。
-                                from ..discovery import async_discover_gateway
-                                gateway_name = f"网关 {response_sn[-4:]}"
-                                
-                                # 检查是否处于替换模式
-                                replace_mode = False
-                                for flow in self.hass.config_entries.flow.async_progress():
-                                    if flow["handler"] == DOMAIN and flow.get("context", {}).get("source") == "replace_gateway":
-                                        replace_mode = True
-                                        break
-                                
-                                # 触发网关发现，传入替换模式标志
-                                self._schedule_async_task(
-                                    async_discover_gateway(self.hass, response_sn, gateway_name, replace_mode, self.gateway_sn)
-                                )
-                        except Exception as e:
-                            _LOGGER.error("触发未配置网关发现失败: %s", e)
+                        self._schedule_async_task(
+                            self._handle_foreign_gateway_report(
+                                payload, ctype, data, response_sn))
                         return
                     
                     # v1.6.26（第八轮审计 D-4）：SN 大小写自纠——条目存用户录入
@@ -333,7 +265,9 @@ class _ProtocolMixin:
                                 self._dispatch_with_dedup(
                                     ctype_handlers[ctype](payload, ctype, data),
                                     msg_key,
-                                    current_time
+                                    current_time,
+                                    ack_ctype=ctype,
+                                    ack_payload=payload,
                                 )
                             )
                     else:
@@ -494,6 +428,75 @@ class _ProtocolMixin:
             self._schedule_reconnect()
             return False
 
+    async def _handle_foreign_gateway_report(self, payload, ctype, data, response_sn):
+        """他网关上报表：四态门 → 耳朵代答 001 → 触发发现（在事件循环内跑）。
+
+        v2.0.10（审计 Q-07）：从 `handle_gateway_response` 整体搬出。原实现是
+        Executor 线程里的同步代码，直接遍历 `config_entries._entries` 与
+        `flow._progress`——HA 要求这些对象只在事件循环线程访问，竞态时会
+        RuntimeError 并把整帧丢进宽兜底；`entry_state_for_sn` 的异常兜底
+        （返回 "none"）还会把已配置网关误判成未配置、重复代答 001 并多弹卡。
+        搬进 loop 后代答/发现链与心跳耳（async 回调）走同一线程模型。
+        """
+        try:
+            # 快速检查：如果该网关已在配置条目中，跳过发现触发
+            # v1.7.31（A-3）：与心跳耳共用 entry_state_for_sn 四态门
+            # （BUG-5 统一口径）——禁用/未加载条目照答止血但不弹卡。
+            from ..utils import entry_state_for_sn
+            _st = entry_state_for_sn(self.hass, response_sn)
+            if _st == "configured":
+                return
+            if _st == "disabled":
+                log_throttled(
+                    self.hass, "_hb_disabled_logged",
+                    response_sn.lower(), 600.0, _LOGGER.warning,
+                    "网关 %s 的条目处于禁用状态但仍上报——本耳继续"
+                    "代答 001 止血但不弹发现卡；恢复使用请到 "
+                    "设置→设备与服务 启用。每 SN 10 分钟去重",
+                    response_sn)
+            if _st == "not_loaded":
+                log_throttled(
+                    self.hass, "_proto_unloaded_logged",
+                    response_sn.lower(), 600.0, _LOGGER.warning,
+                    "网关 %s 的条目已配置但未加载（setup 失败或等待"
+                    "重试），正式 handler 未挂订阅——本耳继续代答 "
+                    "001 止血但不弹发现卡（条目已在列表里）。根因请"
+                    "到 设置→设备与服务 查看该条目错误提示或检索"
+                    "setup 异常日志。每 SN 10 分钟去重",
+                    response_sn)
+
+            # v1.7.26 用户裁定 A / v1.7.27 格式定稿 / v1.7.30 仲裁收口：
+            # 未配置网关首报 001 代答（与心跳监听器同门 should_ear_ack_001）
+            # ——多网关场景下第二台的首报由此分支兜住。
+            # v1.7.30 ②：统一走仲裁入口，同一 (sn,id) 只有第一耳真正发布。
+            from ..utils import (should_ear_ack_001,
+                                 async_ear_ack_001_arbitrated)
+            if should_ear_ack_001(ctype, data):
+                await async_ear_ack_001_arbitrated(
+                    self.hass, response_sn, payload.get("id", 0))
+            if _st in ("disabled", "not_loaded"):
+                # A-3：禁用/未加载网关的止血代答已派发——发现卡对这两种
+                # 形态都是打扰（条目已在列表里，发现链第 3 步本就早退）。
+                return
+            # v1.6.26（第八轮审计 A-1）：正确目标在上一层 `..discovery`。
+            from ..discovery import async_discover_gateway
+            gateway_name = f"网关 {response_sn[-4:]}"
+
+            # 检查是否处于替换模式
+            replace_mode = False
+            for flow in self.hass.config_entries.flow.async_progress():
+                if (flow["handler"] == DOMAIN
+                        and flow.get("context", {}).get("source") == "replace_gateway"):
+                    replace_mode = True
+                    break
+
+            # 触发网关发现，传入替换模式标志
+            await async_discover_gateway(
+                self.hass, response_sn, gateway_name, replace_mode,
+                self.gateway_sn)
+        except Exception as e:  # noqa: BLE001 — 单帧异常不得杀死分发
+            _LOGGER.error("触发未配置网关发现失败: %s", e)
+
     async def _ensure_mqtt_subscription(self) -> bool:
         """v1.7.12（第 6 轮审计 B-1）：MQTT client 换代后重建订阅。
 
@@ -565,8 +568,14 @@ class _ProtocolMixin:
                        task_type, i//batch_size + 1, success_count, len(batch_tasks))
         _LOGGER.info("所有批次%s完成，总成功: %d，总总数: %d", task_type, total_success, len(tasks))
 
-    async def _dispatch_with_dedup(self, handler_coro, msg_key: str, current_time: float):
-        """带去重检查的异步任务分发"""
+    async def _dispatch_with_dedup(self, handler_coro, msg_key: str, current_time: float,
+                                   *, ack_ctype=None, ack_payload=None):
+        """带去重检查的异步任务分发。
+
+        v2.0.10（审计 Q-05）：去重命中时对 001/002/005 补发 ACK——网关只在收到
+        ACK 后停止重发，旧实现只丢弃不确认，首条 ACK 一丢就要空转重发满 5s 去重窗
+        （固件 app_protocol_bridge.cpp 的 B14 修复已在同一位置补过这一刀）。
+        """
         async with self._msg_lock:
             self._processed_messages = {
                 k: v for k, v in self._processed_messages.items()
@@ -575,6 +584,13 @@ class _ProtocolMixin:
             if msg_key in self._processed_messages:
                 _LOGGER.debug("跳过重复消息: %s", msg_key)
                 handler_coro.close()
+                if ack_ctype in _GATEWAY_INITIATED_CTYPES:
+                    try:
+                        await self._send_ack(ack_ctype,
+                                             ack_payload if isinstance(ack_payload, dict) else {})
+                    except Exception as e:  # noqa: BLE001 — 补 ACK 失败不得反噬分发
+                        _LOGGER.warning("去重命中补 ACK 失败（ctype=%s）: %s",
+                                        ack_ctype, e)
                 return
             self._processed_messages[msg_key] = current_time
         # v1.7.12（第 6 轮审计 B-9）：处理失败时回滚去重记账——旧版"先记账后

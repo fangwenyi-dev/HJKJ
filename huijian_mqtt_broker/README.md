@@ -1,6 +1,6 @@
 # 慧尖 LoRa 网关一体化插件
 
-[![version](https://img.shields.io/badge/version-v2.0.9-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.0.9)
+[![version](https://img.shields.io/badge/version-v2.0.10-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.0.10)
 
 慧尖开窗器 LoRa 网关的 Home Assistant 一体化插件：**内置 Mosquitto Broker（端口 2022）+ mDNS 广播 + 网关集成 + 管理 Web UI + 小程序局域网直连**，装一个插件即可获得全部能力，无需再装官方 MQTT 加载项。
 
@@ -135,7 +135,7 @@ broker，单 broker 即全家桶，**无需共存桥**。
   能订阅网关上报。
 - **小程序 WS 网关默认开启，默认握手令牌同样是公开值**（`ws://<HA>:9001/ws`）：
   默认令牌硬编码在仓库（`const.py` 的 `DEFAULT_WS_GATEWAY_TOKEN`），同网段设备
-  可握手并调用查询/控制接口；空闲 300 秒断开，最多 4 个并发连接。
+  可握手并调用查询/控制接口；空闲 300 秒断开，最多 8 个并发连接（与云端成员上限对齐）。
 - **可收紧的一侧只有令牌**：在 设置 → 设备与服务 → 集成 → 「慧尖」条目右上角 ⋮ → **配置** 改
   （已配好网关的条目直接进选项页，没有中间那层「高级选项」菜单——那层只在还没配网关的条目上出现），
   或在小程序内改令牌（需先用当前令牌认证）。多台网关时直连监听只取第一个已启用条目的端口/令牌。

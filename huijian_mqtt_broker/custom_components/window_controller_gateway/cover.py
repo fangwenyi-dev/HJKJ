@@ -176,6 +176,9 @@ class WindowControllerCover(WindowControllerBaseEntity, RestoreEntity, CoverEnti
                     #   被静默解释成"打开"。非有限数一律落 None（未知），与
                     #   ws_gateway._as_int / hub_client._attr_int 同口径。
                     position = float(r_travel)
+                    # v2.0.10 复审：不加上界。255=未校准按"非 0 即 open"的
+                    # 方案 a 走 is_closed=False，再由 current_position 端点兜底
+                    # 成 100（e2e ha_e2e_driver.py:349-353 钉住）。
                     if math.isfinite(position):
                         return position <= 0
             except (ValueError, TypeError, OverflowError):

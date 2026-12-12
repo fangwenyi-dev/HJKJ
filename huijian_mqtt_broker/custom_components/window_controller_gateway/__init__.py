@@ -256,13 +256,6 @@ async def async_ensure_hub_client(hass: HomeAssistant) -> None:
     if DOMAIN not in hass.data:
         return
     domain_data = hass.data[DOMAIN]
-    managers = _hub_managers(hass)
-    current = domain_data.get(HUB_DATA_KEY)
-
-    if not managers:
-        await async_stop_hub_client(hass)
-        return
-
     # 审计 2026-09-30 C-2：停机闩锁。STOP 之后条目还会逐个 unload，每条 unload
     # 尾部都调本函数；没有这把锁就会在关机过程中把刚停掉的长连**重新拉起**
     # （HubClient.async_start 里是 ensure_future(_run_forever)），而它的 STOP
@@ -270,6 +263,22 @@ async def async_ensure_hub_client(hass: HomeAssistant) -> None:
     # instance 抖动。同形状的 WS 网关早已定案必须加锁（ws_gateway.py:977-980
     # 的注释："若无此闩锁会把刚停掉的服务器在关机过程中重新拉起"）。
     if domain_data.get(HUB_STOPPED_KEY):
+        return
+
+    managers = _hub_managers(hass)
+    current = domain_data.get(HUB_DATA_KEY)
+
+    if not managers:
+        # v2.0.10（审计 Q-09）：reload 窗口不得停长连。旧判据"零 manager ⇒
+        # 停"把 entry unload 的中间态当成"网关全没了"：单网关安装保存任意
+        # 选项（含小程序改令牌写全部条目）都会让云端长连断一次再重建，期间
+        # 远程控制不可用、在途云命令可能丢。与 WS 通道同判据：只要 config
+        # entries 里仍有启用且带 SN 的条目，就保留长连（manager 待 setup 补挂）；
+        # 条目真被删除/禁用时期望数同步归零，仍会走 stop。
+        if _hub_expected_manager_count(hass) > 0 and current is not None:
+            current.attach_managers([])
+            return
+        await async_stop_hub_client(hass)
         return
 
     # v1.8.6（审计 G-10）：attach 支此前**只挂集合、不比对端点与密钥**。base/install_key

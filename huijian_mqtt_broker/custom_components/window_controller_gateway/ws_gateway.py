@@ -37,11 +37,13 @@ Mosquitto@2022 与 nginx@8099，"能看到但连不上"即因 9001 无监听者�
   - type：gateway_list / device_list / control_ack / pair_ack /
     unbind_ack / pong / set_token_ack / error；主动推送 device_update
     （含 windLockMode；-1 = 未知约定）。
-  - 会话：并发 ≤4（认证成功才占槽，固件 M4 定式）；空闲 300s 断连
+  - 会话：并发 ≤8（v1.9.5 与云端成员上限对齐；固件 4 是 ESP32 资源约束）；
+    认证成功才占槽；空闲 300s 断连
     （小程序 60s get_gateways 心跳保活）。
 """
 from __future__ import annotations
 
+import copy
 import asyncio
 import hmac
 import json
@@ -397,6 +399,12 @@ class WsGatewayServer:
         # 的任务无持有者，GC 时机不定时报 "Task was destroyed but it is
         # pending!"；统一登记并在 async_stop 时取消。
         self._bg_tasks: set = set()
+        # v2.0.10（审计 Q-08）：最近一次**完整**的列表快照。条目 reload 期间
+        # hass.data 里的条目数据会短暂消失，而下述两个响应在小程序侧是"全局
+        # 权威快照"（不在名单里的设备即已删除）——空/残缺快照会让它把设备整批
+        # 剪掉。条目未挂齐时回上一份完整快照，等 setup 完成再恢复实时视图。
+        self._last_good_gateways: Optional[Dict[str, Any]] = None
+        self._last_good_devices: Optional[Dict[str, Any]] = None
 
     # ---------- 生命周期 ----------
 
@@ -535,6 +543,8 @@ class WsGatewayServer:
         # 静默 15 分钟的网关即显示离线，插件不得比固件"更乐观"。
         # last_gateway_report_time 是 monotonic 时钟（收报即刷新，含
         # 001/002 心跳），None = 从未收报。
+        if self._snapshot_incomplete() and self._last_good_gateways is not None:
+            return copy.deepcopy(self._last_good_gateways)
         now = time.monotonic()
         gateways = []
         for gw, data in self._entries_data():
@@ -544,9 +554,14 @@ class WsGatewayServer:
                 and now - handler.last_gateway_report_time < WS_GATEWAY_ONLINE_STALE_SECONDS
             )
             gateways.append({"sn": gw, "online": bool(handler.connected and fresh)})
-        return {"type": "gateway_list", "gateways": gateways}
+        payload = {"type": "gateway_list", "gateways": gateways}
+        if not self._snapshot_incomplete():
+            self._last_good_gateways = copy.deepcopy(payload)
+        return payload
 
     def _device_list_payload(self) -> Dict[str, Any]:
+        if self._snapshot_incomplete() and self._last_good_devices is not None:
+            return copy.deepcopy(self._last_good_devices)
         devices: List[Dict[str, Any]] = []
         for gw, data in self._entries_data():
             manager = data["device_manager"]
@@ -559,7 +574,34 @@ class WsGatewayServer:
                 if name:
                     view["name"] = name
                 devices.append(view)
-        return {"type": "device_list", "devices": devices}
+        payload = {"type": "device_list", "devices": devices}
+        if not self._snapshot_incomplete():
+            self._last_good_devices = copy.deepcopy(payload)
+        return payload
+
+    def _expected_gateway_count(self) -> Optional[int]:
+        """启用中且带 SN 的条目数（reload 期间的"应有"口径）。取不到返回 None。"""
+        try:
+            entries = self.hass.config_entries.async_entries(DOMAIN)
+        except Exception:  # noqa: BLE001 — 测试替身/极早期：不做残缺判定
+            return None
+        count = 0
+        for entry in entries:
+            if getattr(entry, "disabled_by", None):
+                continue
+            try:
+                if (entry.data or {}).get("gateway_sn"):
+                    count += 1
+            except Exception:  # noqa: BLE001 — 单条目异常不影响计数
+                continue
+        return count
+
+    def _snapshot_incomplete(self) -> bool:
+        """已挂上的条目数 < 应有条目数 ⇒ 本批不是全量（v2.0.10 Q-08）。"""
+        expected = self._expected_gateway_count()
+        if expected is None:
+            return False
+        return len(self._entries_data()) < expected
 
     # ---------- 命令分发（纯 JSON 进出，便于单测直接驱动） ----------
 
@@ -680,16 +722,25 @@ class WsGatewayServer:
         entries = self._entries_data()
         if not entries:
             # v1.7.33（全量审计）：空集上的"广播成功"与 control 同属假成功，
-            # 如实拒绝；条目存在时仍按固件 P2 广播语义恒 ok（下方不动）。
+            # 如实拒绝。
             return {"type": "pair_ack", "ok": False,
                     "msg": "no gateway registered"}
+        # v2.0.10（审计 Q-03）：广播结果必须如实。固件 app_ws_gateway.c
+        # 的无 gwSn 分支是 `ok = start_pairing()`，零在线/全部下发失败时回
+        # ok:false "no online gateway registered"；旧实现丢弃 send_command
+        # 的 False 返回恒回 ok:true，小程序白等 60s 配对轮询。
+        published = False
         for _gw, edata in entries:
             handler = edata["mqtt_handler"]
             try:
-                await handler.send_command(handler.gateway_sn, "start_pairing")
+                if await handler.send_command(handler.gateway_sn, "start_pairing"):
+                    published = True
             except Exception as e:  # noqa: BLE001
                 _LOGGER.warning("pair 广播下发失败（gw=%s）: %s", _gw, e)
-        return {"type": "pair_ack", "ok": True}
+        if published:
+            return {"type": "pair_ack", "ok": True}
+        return {"type": "pair_ack", "ok": False,
+                "msg": "no online gateway registered"}
 
     async def _cmd_unbind(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         """固件 unbind：gwSn+devSn 必填；网关须已注册且在线、设备须在该

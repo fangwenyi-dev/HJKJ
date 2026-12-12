@@ -35,7 +35,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import InvalidData
 from homeassistant.exceptions import ConfigEntryNotReady
 
-from .const import DOMAIN
+from .const import DOMAIN, MQTT_PORT
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,7 +48,9 @@ ENDPOINT_FILENAME = "window_controller_gateway_mqtt_endpoint.json"
 
 #: 内置 broker 定值（mosquitto.conf listener 2022 / run.sh 写标记同源）。
 BUILTIN_BROKER = "127.0.0.1"
-BUILTIN_PORT = 2022
+#: v2.0.10（审计 Q-18）：端口单一真源。旧实现此处另写一份 2022，const.MQTT_PORT
+#: 的"改一处全链路生效"并不成立；BUILTIN_PORT 保留为兼容别名（测试/旧引用）。
+BUILTIN_PORT = MQTT_PORT
 
 
 def _usable_mqtt_entries(entries) -> list:
@@ -436,11 +438,11 @@ async def ensure_mqtt_connection(hass: HomeAssistant) -> Optional[bool]:
     try:
         # v1.6.3：内置 Broker 固定监听 2022（见 mosquitto.conf/run.sh），
         # 旧回退值 1883 指向根本不监听的端口，属死配置
-        port = int(data.get("port") or 2022)
+        port = int(data.get("port") or MQTT_PORT)
     except (TypeError, ValueError, OverflowError):
         # v1.7.61 对抗复核 S4：标记被手改出 1e999 同型缺口——溢出逃出 ensure
         # 会被上层吞成"连不上"（假归因）。按默认口回落。
-        port = 2022
+        port = MQTT_PORT
     username = data.get("username") or None
     password = data.get("password") or None
 

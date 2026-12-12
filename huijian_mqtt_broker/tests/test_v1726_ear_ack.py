@@ -139,12 +139,14 @@ class TestWiring:
 
     def test_protocol_other_sn_branch_acks_inside_not_configured(self):
         src = (PKG / "mqtt_handler" / "_protocol.py").read_text(encoding="utf-8")
-        # v1.7.31（A-3）：三态门形态——"未配置分支"= _st != "configured"
-        i_branch = src.index('if _st != "configured":')
+        # v2.0.10（Q-07）：判定链整体搬进事件循环内的 _handle_foreign_gateway_report，
+        # 结构从"if _st != configured"改为"configured 早退"。语义不变：
+        # 代答必须落在 configured 早退之后、发现触发之前。
+        i_branch = src.index('if _st == "configured":')
         i_ack = src.index("should_ear_ack_001(ctype, data)")
         i_disc = src.index("from ..discovery import async_discover_gateway")
         assert i_branch < i_ack < i_disc, \
-            "代答必须圈在未配置分支内（已配置他网关由其自身 handler 应答）"
+            "代答必须在 configured 早退之后、发现触发之前（已配置他网关由其自身 handler 应答）"
         assert "async_ear_ack_001_arbitrated" in src[i_ack:i_disc], \
             "v1.7.30 ②：本耳必须走仲裁统一入口"
         # v1.7.34：短路条件从 `== "disabled"` 扩为两态元组（disabled +

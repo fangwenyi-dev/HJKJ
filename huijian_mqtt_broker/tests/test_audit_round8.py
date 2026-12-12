@@ -603,7 +603,9 @@ class TestVersionFields:
         config.yaml 权威版本一致（bump 忘改 query 当场红）。"""
         cfg = (ROOT / "config.yaml").read_text(encoding="utf-8")
         want = re.search(r'^version: "([\d.]+)"', cfg, re.M).group(1)
-        for res in ("css/huijian.css", "js/starsky.js", "js/huijian.js"):
+        # v2.0.10（审计 Q-18）：qr.js 自 v1.7.38 起也带 ?v=，旧清单漏它 ⇒
+        # 下个版本漏改时无门禁（旧 qr.js 与新 huijian.js 混跑正是本测试要防的形态）。
+        for res in ("css/huijian.css", "js/starsky.js", "js/huijian.js", "js/qr.js"):
             assert f'{res}?v={want}"' in INDEX, f"{res} 缺 ?v={want} cache-bust"
         bare = re.findall(r'(?:href|src)="((?:css|js)/[\w.]+)"', INDEX)
         assert not bare, f"裸引用（无版本 query）会被客户端缓存钉死: {bare}"

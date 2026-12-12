@@ -73,6 +73,13 @@ class WindowControllerDeviceManager:
         # hub 会按本批键集删掉该网关的全部设备。销毁位是唯一能区分
         # "真没有设备"与"这个对象已被清空"的判据。
         self._closed = False
+        # v2.0.10（审计 Q-14）：HA「设置→设备」删除子设备 → 注册表条目消失，
+        # 但本集成旧实现无任何监听：映射仍在，002 上报命中"设备已存在"分支
+        # 不再建实体（面板留下无实体的卡片），HA 重启后 setup() 又按映射回填
+        # 并重建注册表 —— 用户的删除被无声撤销。监听 remove 事件，把该 SN
+        # 记入既有的"手动删除名单"，与自带删除按钮/WS 解绑走同一闭环。
+        self._device_registry_unsub = None
+        self._device_id_to_sn: Dict[str, str] = {}
     
     def _load_manually_removed_devices(self) -> set:
         """从持久化存储中加载手动删除的设备SN列表"""
@@ -216,6 +223,7 @@ class WindowControllerDeviceManager:
         """设置设备管理器"""
         start_time = time.time()
         _LOGGER.info("=== 设备管理器初始化: %s ===", self.gateway_sn)
+        self._register_device_registry_listener()
         
         processed_count = 0
         
@@ -322,7 +330,7 @@ class WindowControllerDeviceManager:
             # v1.6.3 收口：registry 写操作一律经 call_registry_method（约定见 utils.py）
             # v1.7.31（现场实锤 F-B）：via_device 入参弃用改 via_device_id
             from .utils import call_registry_method as _call_reg, via_device_kwargs
-            await _call_reg(
+            device = await _call_reg(
                 device_registry.async_get_or_create,
                 config_entry_id=self.entry.entry_id,
                 identifiers={(DOMAIN, device_sn)},
@@ -331,11 +339,67 @@ class WindowControllerDeviceManager:
                 model="开窗器",
                 **via_device_kwargs(device_registry, self.gateway_sn)
             )
-            
+            # v2.0.10（审计 Q-14）：登记 设备注册表 id → 子设备 SN，供删除
+            # 事件反查（事件只带 device_id，注册表条目此时已消失）。
+            dev_id = getattr(device, "id", None)
+            if dev_id:
+                self._device_id_to_sn[dev_id] = device_sn
+
             _LOGGER.debug("异步注册设备完成: %s", device_sn)
             
         except Exception as e:
             _LOGGER.debug("异步注册设备失败（可忽略）: %s", e)
+
+    # ---------- v2.0.10（审计 Q-14）：用户从 HA UI 删除子设备 ----------
+
+    def _register_device_registry_listener(self) -> None:
+        """订阅设备注册表删除事件（幂等；无 bus 的测试替身直接跳过）。"""
+        if self._device_registry_unsub is not None:
+            return
+        bus = getattr(self.hass, "bus", None)
+        if bus is None:
+            return
+        try:
+            from homeassistant.helpers.device_registry import (
+                EVENT_DEVICE_REGISTRY_UPDATED)
+        except Exception:  # noqa: BLE001 — 老 core/测试替身：用字面量（值是公开契约）
+            EVENT_DEVICE_REGISTRY_UPDATED = "device_registry_updated"
+        try:
+            self._device_registry_unsub = bus.async_listen(
+                EVENT_DEVICE_REGISTRY_UPDATED,
+                self._on_device_registry_updated)
+        except Exception as e:  # noqa: BLE001 — 可见性面失败不阻断设备管理
+            _LOGGER.debug("设备注册表删除监听注册失败（可忽略）: %s", e)
+
+    def _on_device_registry_updated(self, event) -> None:
+        """用户删除子设备 ⇒ 记入手动删除名单，防止 002/重启把它复活。
+
+        只处理 action=remove 且命中本网关子设备映射的事件；网关父设备、
+        条目整体卸载（cleanup 已置 `_closed`）与我们自己的删除流程
+        （已先写名单/已 pop 映射）都不在此重复处理。
+        """
+        try:
+            data = getattr(event, "data", None) or {}
+            if data.get("action") != "remove":
+                return
+            device_sn = self._device_id_to_sn.pop(data.get("device_id"), None)
+            if not device_sn or self._closed:
+                return
+            if device_sn in self._manually_removed_devices:
+                return
+            if device_sn not in self.devices:
+                return
+            self._manually_removed_devices.add(device_sn)
+            self._save_manually_removed_devices()
+            mapping = self._load_device_to_gateway_mapping()
+            if mapping.pop(device_sn, None) is not None:
+                self._save_device_to_gateway_mapping()
+            self.devices.pop(device_sn, None)
+            _LOGGER.info(
+                "检测到用户在 HA 中删除子设备 %s——已记入手动删除名单并清除"
+                "映射/缓存（防止重启后按映射复活）", device_sn)
+        except Exception as e:  # noqa: BLE001 — 事件回调不得抛出
+            _LOGGER.warning("处理设备注册表删除事件失败: %s", e)
     
     async def _trigger_immediate_status_query(self):
         """立即触发设备状态查询
@@ -1230,6 +1294,10 @@ class WindowControllerDeviceManager:
         target_entry_id = None
         old_entry_id = None
         for entry in self.hass.config_entries.async_entries(DOMAIN):
+            # v2.0.10（审计 Q-19）：禁用条目不是有效落点——旧实现照选，
+            # 映射改过去后该条目不会加载，设备丢掉全部 HA 实体而服务返回成功。
+            if getattr(entry, "disabled_by", None):
+                continue
             entry_gw_sn = entry.data.get(CONF_GATEWAY_SN, "")
             if entry_gw_sn.lower() == new_gateway_sn.lower():
                 target_entry_id = entry.entry_id
@@ -1315,8 +1383,13 @@ class WindowControllerDeviceManager:
             for entity_id, entity_entry in list(entity_registry.entities.items()):
                 if entity_entry.platform != DOMAIN or not entity_entry.unique_id:
                     continue
-                if (entity_entry.unique_id.startswith(f"{old_gateway_sn}_{device_sn}_")
-                        or entity_entry.unique_id == f"{old_gateway_sn}_remove_{device_sn}"):
+                # v2.0.10（审计 Q-19）：unique_id 前缀与映射值可能大小写不同
+                # （服务入参原样入库，而其它 SN 比较全走 lower）——大小写敏感
+                # 匹配会漏删旧前缀实体，重载后同设备两套实体并存。
+                uid = entity_entry.unique_id.lower()
+                old_prefix = f"{old_gateway_sn}_{device_sn}_".lower()
+                if (uid.startswith(old_prefix)
+                        or uid == f"{old_gateway_sn}_remove_{device_sn}".lower()):
                     await _call_reg(entity_registry.async_remove, entity_id)
                     _LOGGER.info("转移时删除旧前缀实体: %s", entity_id)
         except Exception as e:
@@ -1358,6 +1431,17 @@ class WindowControllerDeviceManager:
         # 可能被取消，之后条目卸载仍可能失败；只要本对象已被清过，就不能再
         # 被 hub 当成"设备表为空的权威快照"（否则云端会把设备全删）。
         self._closed = True
+        # v2.0.10（审计 Q-14）：注销设备注册表删除监听（否则条目 unload 后
+        # 仍持有 manager 引用，且 cleanup 期设备被删会被误记成"用户删除"）。
+        # getattr：`_bare_dm()`/旧夹具可能没走 __init__（v2.0.10 回归测试实锤）
+        _unsub = getattr(self, "_device_registry_unsub", None)
+        if _unsub is not None:
+            try:
+                _unsub()
+            except Exception as e:  # noqa: BLE001
+                _LOGGER.debug("注销设备注册表监听失败（可忽略）: %s", e)
+            self._device_registry_unsub = None
+        getattr(self, "_device_id_to_sn", {}).clear()
         # P1 修复：取消并 await 所有后台任务，避免任务在 cleanup 后访问已清理的状态
         # v1.6.11（审计 #3）：两个循环都遍历**快照**——任务完成时的
         # add_done_callback(remove)（见 :166）会在第二个循环 await 让出控制权

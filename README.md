@@ -110,7 +110,8 @@ Matter 网关固件（matter-broker `app_ws_gateway.c`）1:1 对等的 WS 协议
 - 命令：`get_gateways` / `get_devices` / `control`（透传 004，不校验值域）/
   `pair` / `unbind` / `ping` / `set_token`；推送 `device_update`（七键，
   `-1` = 未知约定）
-- 会话约束：并发 ≤4、入站帧 ≤1024B（超限 `command too long` 断开）、
+- 会话约束：并发 ≤8（与云端成员上限对齐，`WS_MAX_CLIENTS`）、入站帧 ≤1024B
+  （超限 `command too long` 断开）、
   空闲 300s 断开（小程序 60s 心跳保活）
 - control 路由：设备→网关映射命中定向；未命中广播全部在线网关（固件同语义）
 

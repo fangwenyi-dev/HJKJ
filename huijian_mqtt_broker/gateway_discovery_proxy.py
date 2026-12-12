@@ -48,10 +48,17 @@ DOMAIN = "window_controller_gateway"
 # 与 SUPERVISOR_TOKEN，与 nginx /api/ha/ 同源）；E2E/调试用环境变量覆盖直连。
 DEFAULT_API = "http://supervisor/core/api"
 RETRY_HTTP_FAIL = 30.0
+#: 单条上报的字节上限（与集成侧 inbound_payload_ok 的 64KB 同量级）。
+#: mosquitto_sub 默认不限 message_size_limit：一条 50–100MB 的 rpt_rsp 若整行进
+#: 内存会把加载项容器打爆（broker 同容器，连网关一起掉线）。
+MAX_LINE_BYTES = 64 * 1024
 # v1.7.18（第 7 轮审计 BUG-4）：建耳成功/判定已存在后的再检查冷却——
 # 替代旧"_ears_confirmed 永久缓存"（见 has_entries），既防每条上报都打
 # create 流程，又保证用户删除/禁用条目后 ≤30s 自动补种。
 SEED_RETRY_COOLDOWN = 30.0
+#: 存在被禁用的等待条目时的重试间隔（v2.0.10 Q-10）：这是用户侧决策，
+#: 数据面每 30s 重试没有意义，且会把"请启用/删除"的提示刷屏。
+BLOCKED_RETRY = 600.0
 
 
 class EntriesQueryFailed(RuntimeError):
@@ -133,6 +140,7 @@ class DiscoveryProxy:
         self._self_acked = {}    # (sn, id) -> 本代理代答时间（TTL 内防重发）
         self._ha_deaf = {}       # sn -> True：连续两轮零应答后判"HA 失聪"
         self._ack_warn_at = {}   # sn -> 上次"HA 零应答"留痕时间
+        self._blocked_warn_at = 0.0  # 上次"被禁用等待条目"留痕时间
 
     # ---------- v1.7.60：必 ack 上报的兜底应答 ----------
     #: 应答证据/请求记录的保鲜期（秒）：网关重启后 id 会从 100 重来，旧证据
@@ -304,10 +312,31 @@ class DiscoveryProxy:
         # 认证被拒/broker 拒连的根因，只剩"异常退出 (code N)"，看门狗每 5s
         # 空转静默半瘫（与 run.sh:481 自立的"不再 2>/dev/null 吞启动错误"相悖）。
         # 非触发行由既有的行过滤逻辑丢弃，不污染发现主流程。
+        # v2.0.10（审计 Q-02/Q-12）：二进制有界读行。
+        # 旧实现 `text=True` 走严格 UTF-8 解码：任一非 UTF-8 载荷在
+        # `for line in proc.stdout` 迭代处抛 UnicodeDecodeError（不在内层
+        # try 内），直接杀死唯一发现代理；且无长度闸，超长行整行进内存。
+        # 现在：readline(上限+1) 先截断，超长行丢弃并吞到行尾；其余字节按
+        # errors="replace" 解码（畸形字节只会让该行 JSON 解析失败而忽略）。
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, bufsize=1)
+                                stderr=subprocess.STDOUT, bufsize=0)
         try:
-            for line in proc.stdout:
+            stdout = proc.stdout
+            while True:
+                raw = stdout.readline(MAX_LINE_BYTES + 1)
+                if not raw:
+                    break
+                if len(raw) > MAX_LINE_BYTES:
+                    # 未带换行 ⇒ 该行还没读完，吞到行尾再丢弃
+                    while True:
+                        tail = stdout.readline(MAX_LINE_BYTES + 1)
+                        if not tail or tail.endswith(b"\n"):
+                            break
+                    self._log(
+                        f"[发现代理] 单条上报超过 {MAX_LINE_BYTES} 字节，已丢弃"
+                        f"（防超长行/恶意载荷打爆容器内存）")
+                    continue
+                line = raw.decode("utf-8", "replace")
                 try:
                     self.handle_line(line)
                 except Exception as e:  # 单行毒数据不杀循环
@@ -356,6 +385,20 @@ class DiscoveryProxy:
                 return  # 耳朵早已在（或用户自己加了条目）——纯观察，不重放
             # 1) 建等待条目（无 SN）
             outcome = self._create()
+            if outcome == "blocked":
+                # v2.0.10（审计 Q-10）：HA 里存在一个被禁用的零功能「等待
+                # 条目」——它不会加载、没有任何心跳监听器，而 config_flow 的
+                # 空 SN 查重仍会 abort 掉新建。旧实现把任意 abort 当"耳朵已
+                # 在"，于是每 30s 谎报一次"耳朵就位"、发现卡永不出现。
+                self._next_try = now + BLOCKED_RETRY
+                if now - getattr(self, "_blocked_warn_at", 0.0) > 600.0:
+                    self._blocked_warn_at = now
+                    self._log(
+                        f"[发现代理] 无法装耳朵：HA 里存在被禁用的「等待配置」"
+                        f"条目（无 SN），它没有监听器且挡住了新建——请到 "
+                        f"设置→设备与服务 启用或删除该条目；在此之前网关 {sn} "
+                        f"的自动发现卡不会出现。每 10 分钟提示一次")
+                return
             if outcome not in ("created", "exists"):
                 self._next_try = now + RETRY_HTTP_FAIL
                 return
@@ -458,7 +501,8 @@ def list_entries_impl():
 
 def create_ears_impl():
     """REST 建流 + 提交空 SN。返回 "created"（真的新建了耳朵）/ "exists"
-    （abort：条目已在，无需再建）/ False（可重试的失败）。"""
+    （abort：条目已在，无需再建）/ "blocked"（存在被禁用的等待条目，建不出
+    新耳朵，需用户启用/删除）/ False（可重试的失败）。"""
     try:
         fl = ha_api("/config/config_entries/flow", "POST", {"handler": DOMAIN})
         fid = (fl or {}).get("flow_id")
@@ -471,8 +515,31 @@ def create_ears_impl():
         if rtype == "create_entry":
             return "created"
         if rtype == "abort":
-            # already_configured（空条目全局唯一保证/并发）→ 耳朵已在
-            return "exists"
+            # v2.0.10（审计 Q-10）：abort 必须看 reason 与条目真实状态。
+            # 旧实现"任意 abort ⇒ exists"：被禁用的等待条目（state 非
+            # loaded、无任何监听器）会永久挡住新建，而代理却谎报耳朵就位。
+            if (res or {}).get("reason") != "already_configured":
+                return False
+            try:
+                entries = list_entries_impl()
+            except EntriesQueryFailed:
+                return False       # 读不到就不下结论，30s 后重试
+            disabled_blocked = False
+            for e in entries or []:
+                if not isinstance(e, dict):
+                    continue
+                if e.get("domain") != DOMAIN:
+                    continue
+                if (e.get("data") or {}).get("gateway_sn"):
+                    continue
+                # v2.0.10 复审：只有"禁用"才算阻塞。加载中/重试中的等待条目
+                # 本身就是要的耳朵（state 尚未 loaded 时也按 exists，不能因
+                # 一次 setup 窗口把它判成永久阻塞）。
+                if e.get("disabled_by"):
+                    disabled_blocked = True
+                    continue
+                return "exists"
+            return "blocked" if disabled_blocked else False
         return False  # form（意外形态）等 → 重试
     except urllib.error.HTTPError as e:
         # 400/404：集成代码尚未随 HA 重启加载——可重试失败

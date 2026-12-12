@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 from typing import Dict, Any, Optional, Tuple
@@ -16,6 +17,12 @@ from .const import (DOMAIN, PROTOCOL_HEAD, TOPIC_GATEWAY_REQ_FORMAT,
                     ATTRIBUTE_WIND_LOCK_MODE, CONTROL_ATTR_DOMAINS)
 
 _LOGGER = logging.getLogger(__name__)
+
+#: `log_throttled` 的簿记锁。MQTT 回调是 HA 的 Executor 线程（与事件循环并发），
+#: 而节流表存在 hass.data 里：旧实现无锁，风暴期"遍历/过期清理 + 写入"与
+#: loop 侧调用并发时可能抛 "dictionary changed size during iteration"——
+#: 留痕工具反而把主流程炸掉（本函数 docstring 明令禁止的形态）。
+_LOG_THROTTLE_LOCK = threading.Lock()
 
 
 def iter_devices(device_registry) -> list:
@@ -154,11 +161,13 @@ def log_throttled(hass: HomeAssistant, bucket: str, key: str, ttl: float,
         log_fn(msg, *args, **kwargs)
         return
     now = time.monotonic()
-    for stale in [k for k, ts in seen.items() if now - ts > ttl]:
-        seen.pop(stale, None)
-    if key in seen:
-        return
-    seen[key] = now
+    # v2.0.10（审计 Q-07 配套）：簿记在锁内，log_fn 在锁外（不持锁做日志 IO）
+    with _LOG_THROTTLE_LOCK:
+        for stale in [k for k, ts in seen.items() if now - ts > ttl]:
+            seen.pop(stale, None)
+        if key in seen:
+            return
+        seen[key] = now
     log_fn(msg, *args, **kwargs)
 
 
@@ -913,4 +922,3 @@ def wind_lock_mode_or_unknown(raw: Any) -> int:
     if value in extra or lo <= value <= hi:
         return value
     return -1
-

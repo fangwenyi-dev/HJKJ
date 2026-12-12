@@ -1149,6 +1149,19 @@ body.sheet-locked { overflow: hidden; }
 .icon-btn:active { transform: scale(.94); }
 .icon-btn .icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .icon-btn:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 3px; }
+/* v2.0.10（审计 Q-04）：升级徽章不再写 textContent（会删 SVG），改用绿点 + 绿色描边 */
+.icon-btn.has-update {
+    color: var(--green, #34d399);
+    border-color: rgba(52, 211, 153, .48);
+    background: rgba(52, 211, 153, .13);
+}
+.icon-btn.has-update::after {
+    content: '';
+    position: absolute; top: 6px; right: 6px;
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--green, #34d399);
+    box-shadow: 0 0 0 2px rgba(7, 20, 38, .92);
+}
 
 .layout { display: grid; grid-template-columns: minmax(0,1fr) 318px; gap: 22px; align-items: start; }
 .main { min-width: 0; display: flex; flex-direction: column; gap: 20px; }
@@ -1479,8 +1492,9 @@ body.sheet-locked { overflow: hidden; }
 
 /* 滚动期间暂停装饰动画（流星/星点闪烁）：少一份合成器负担，
    松手 160ms 后自动恢复，视觉上看不出被打断。 */
-body.is-scrolling .sky span,
-body.is-scrolling .sky div { animation-play-state: paused !important; }
+/* v2.0.10（审计 Q-11）：装饰层容器是 .star-bg（.sky 不存在，旧选择器恒不命中） */
+body.is-scrolling .star-bg span,
+body.is-scrolling .star-bg div { animation-play-state: paused !important; }
 
 /* 备注：这里原本还加了 content-visibility: auto 做屏外跳过绘制，实测收益接近 0
    （去掉 backdrop-filter 后已是满帧），却会让首屏滚动条按 contain-intrinsic-size

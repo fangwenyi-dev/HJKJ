@@ -135,7 +135,7 @@
     },
     "refresh_devices": {
       "name": "Refresh devices",
-      "description": "Trigger device rediscovery"
+      "description": "Compatibility no-op: the device list is pushed by the gateway (002/005); this service only logs"
     },
     "set_position": {
       "name": "Set position",

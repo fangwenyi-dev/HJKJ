@@ -3,6 +3,80 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.0.10] - 2026-12-13 · 第九轮逐行审计修复（协议/发现/面板 15 项）
+
+### 一、协议与设备状态（真实缺陷）
+
+- **复审排除（不是缺陷）**：审计初稿把 `r_travel=255`（未校准）派生成"打开"
+  列为缺陷；但这是 v1.7.20 用户拍板的"方案 a"（未校准按开/关物理端点近似，
+  open ⇒ `current_position=100`），真栈 e2e `ha_e2e_driver.py:349-353` 逐字
+  钉住。故**保持原语义不改**，并补测试正向钉住（防后续把方案 a 当 bug 改掉）。
+- **HA 里删除子设备不再复活**：新增设备注册表删除监听，把用户删除的 SN 记入
+  既有"手动删除名单"并清映射/缓存；旧实现无监听，重启后 `setup()` 按残留映射
+  把设备与实体整套重建。
+- **`set_position`/`set_speed`/`set_strength` 缺参拒绝下发**：旧实现缺参回退 0
+  （0=关窗/最弱档），与 v1.6.19"越界拒绝"的定案相反。
+
+### 二、MQTT 协议层
+
+- **去重命中补 ACK**（001/002/005）：网关以收 ACK 才停止每 2s 重发；旧实现
+  重复帧只丢弃不确认，首条 ACK 一丢就空转到 5s 去重窗过期。与固件
+  `app_protocol_bridge.cpp` 的 B14 修复同口径。
+- **他网关上报表移入事件循环**：`handle_gateway_response` 是 Executor 线程
+  回调，旧实现直接遍历 `config_entries`/`flow.async_progress`，并发增删时
+  `RuntimeError` 丢整帧、四态门兜底 none 还会重复代答 001。发现/代答链整体
+  调度进 loop，`log_throttled` 的簿记加线程锁。
+
+### 三、发现代理
+
+- **非 UTF-8/超长载荷不再杀死唯一发现代理**：旧实现 `text=True` 严格解码，
+  任一坏字节在 `for line` 迭代处抛 `UnicodeDecodeError` 直接退出（retained
+  形态每 5s 崩一次）。改为二进制有界读行（64KB 上限、超长整行丢弃、
+  `errors="replace"` 解码）。
+- **被禁用的「等待配置」条目不再被谎报"耳朵就位"**：abort 分支现在检查
+  `reason` 与条目真实加载态；禁用阻塞时返回新结局 `blocked`，600s 冷却并
+  每 10 分钟提示一次"请启用或删除该条目"。
+- **看门狗退避**：异常退出从恒定 5s 改为 5→600s 指数退避（与 mDNS 段同构）。
+
+### 四、小程序 WS 网关
+
+- **`pair` 广播如实 ack**：旧实现丢弃 `send_command` 的 False 返回恒回
+  `ok:true`，小程序白等 60s 配对轮询；固件同路径按"是否有在线网关"回
+  `ok:false`。现在任一网关下发成功才 `ok:true`。
+- **reload 窗口返回上一份完整快照**：条目 reload 时 `hass.data` 短暂缺数据，
+  旧实现回空 `gateway_list`/`device_list`，小程序按"全局权威快照"把设备整批
+  剪掉。现在"已挂条目数 < 应有条目数"时回上一份完整快照，条目真删完仍如实回空。
+
+### 五、云 hub 与面板
+
+- **保存选项不再抖断云端长连**：单网关安装每次 reload 都会让 `managers` 短暂
+  为空，旧判据据此停掉安装级长连再重建。现在只要 config entries 里仍有启用
+  且带 SN 的条目就保留长连（与 WS 通道同判据），条目真删完才停。
+- **页头升级徽章不再写坏图标按钮**：v2.0.5 把按钮改成 44×44 `.icon-btn` 后，
+  旧徽章用 `textContent` 删掉 SVG、文字溢出压住"刷新"，绿色也被 `.icon-btn`
+  覆盖。改为 `has-update` 类 + 右上角绿点 + `title/aria-label`，图标不动。
+- **设备设置抽屉**：模式切换成功后即时重渲染高亮（旧版 toast 说已切换、内倒仍
+  高亮）；删除成功后关闭抽屉（旧版停在空壳且锁滚）；位置大号数字拖动中不再被
+  轮询写回旧值；`set_position` 失败补一次读取回滚乐观显示。
+- **滚动暂停装饰动画的选择器修正**：`.sky` 容器不存在（实际是 `.star-bg`），
+  v2.0.9 宣称的"滚动暂停星点/流星"此前完全没生效。
+
+### 六、其它
+
+- `/devices` 只为目标设备构造实体视图（旧实现每网关每轮扫全注册表并深拷贝
+  全屋实体属性）；`transfer_device` 跳过禁用目标条目、旧前缀实体匹配统一
+  忽略大小写；`MQTT_PORT` 收为单一真源（`BUILTIN_PORT` 变为别名）。
+- 文档/守卫同步：WS 并发 4→8（README/CLAUDE/docstring）、nginx"listen
+  0.0.0.0 + allow 列表"、`refresh_devices`/`check_gateway_status` 文案、
+  `qr.js` 纳入 cache-buster 守卫、`persist` 失败契约注释订正、
+  `ha_mqtt` 同密码的安全口径订正。
+
+### 七、验证
+
+- 本地全量：**2035 passed**（新增 24 条回归钉）；17 条环境性红与基线一致
+  （Windows→WSL bash 路径/`/proc` 夹具/peer 仓不可见），Linux CI 为准。
+- `compileall`、`bash -n run.sh`、`node --check huijian.js`、ruff `F,E9,B` 通过。
+
 ## [2.0.9] - 2026-12-12 · 配置说明默认收起 + 滚动掉帧修复（去掉 25 处毛玻璃）
 
 ### 一、插件配置项中文说明默认收起

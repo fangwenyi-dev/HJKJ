@@ -141,16 +141,6 @@ class WindowGatewayDevicesView(http.HomeAssistantView):
                 if mqtt_handler is not None:
                     gateway_online = bool(getattr(mqtt_handler, "connected", False))
 
-        # 按 device_id 聚合实体（一次遍历完成，避免为每个设备再扫全表）
-        entities_by_device: dict = {}
-        for entity_entry in entity_registry.entities.values():  # EntityRegistry 无 async_entries（E2E 实锤），且 entities 未被弃用
-            did = entity_entry.device_id
-            if not did:
-                continue
-            entities_by_device.setdefault(did, []).append(
-                _entity_view(hass, entity_entry)
-            )
-
         all_devices = []
         for device in iter_devices(registry):  # v1.7.28：双形态兼容遍历（iter_devices 单一出口）
             # v1.9.2：两代取值收口进 utils 出口。此处原是第三份"两代都读"的抄本，
@@ -164,10 +154,13 @@ class WindowGatewayDevicesView(http.HomeAssistantView):
                 "via_device_id": getattr(device, "via_device_id", None),
                 "identifiers": [[i[0], i[1]] for i in (device.identifiers or [])],
                 "config_entries": list(entry_ids),
-                "entities": entities_by_device.get(device.id, []),
+                "entities": [],
                 "gateway_online": gateway_online,
             })
 
+        # v2.0.10（审计 Q-21）：先收窄目标设备，再只为它们构造实体视图。
+        # 旧实现先为**全注册表**每个实体取 hass.states + 深拷贝 attributes，
+        # 最后才按条目过滤——大安装（数千实体）下每网关每轮白付一次全表拷贝。
         if not config_entry_id:
             # v1.7.12（第 6 轮审计 L-11）：缺参此前返回全设备注册表——本视图
             # 语义是"本集成的设备"，把他集成的设备/实体明细整体泄给 Web 调用
@@ -175,6 +168,7 @@ class WindowGatewayDevicesView(http.HomeAssistantView):
             # 返回结构不变，对现有消费者零破坏。
             own = [d for d in all_devices
                    if any(i[0] == DOMAIN for i in d["identifiers"])]
+            _attach_entity_views(hass, entity_registry, own)
             return self.json(own)
 
         parent_ids = {
@@ -185,7 +179,29 @@ class WindowGatewayDevicesView(http.HomeAssistantView):
             vid = d.get("via_device_id")
             if vid and vid in parent_ids and d["id"] not in parent_ids:
                 result.append(d)
+        _attach_entity_views(hass, entity_registry, result)
         return self.json(result)
+
+
+def _attach_entity_views(hass, entity_registry, devices: list) -> None:
+    """只为给定设备补实体视图（v2.0.10 审计 Q-21）。
+
+    旧实现先扫**全实体注册表**构造视图再按条目过滤：大安装下每次
+    `/devices`（每网关每轮 + 2s 落定期）都白拷一遍全屋实体属性。
+    """
+    target_ids = {d["id"] for d in devices}
+    if not target_ids:
+        return
+    entities_by_device: dict = {}
+    # EntityRegistry 无 async_entries（E2E 实锤），且 entities 未被弃用
+    for entity_entry in entity_registry.entities.values():
+        did = entity_entry.device_id
+        if did not in target_ids:
+            continue
+        entities_by_device.setdefault(did, []).append(
+            _entity_view(hass, entity_entry))
+    for d in devices:
+        d["entities"] = entities_by_device.get(d["id"], [])
 
 
 def _hub_client(hass):

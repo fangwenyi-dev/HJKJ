@@ -57,7 +57,7 @@ set_position:
 
 check_gateway_status:
   name: 检查网关状态
-  description: 查询并记录网关在线状态（依据最近上报时间判定），不改变任何实体/连接状态；结果写入日志（device_id 与 gateway_sn 至少提供一个）
+  description: 检查并记录网关链路状态（device_id 与 gateway_sn 至少提供一个）。注意：MQTT 客户端未连接时会把网关状态如实标记为离线（不是纯只读检查）
   fields:
     device_id:
       name: 设备ID

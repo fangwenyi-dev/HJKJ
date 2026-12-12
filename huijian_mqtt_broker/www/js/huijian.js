@@ -1669,9 +1669,14 @@
                     const pos = coverEntity.attributes.position;
                     const state = coverEntity.state;
                     const devStatus = coverEntity.attributes.device_status;
+                    // v2.0.10（审计 Q-11）：滑块与大号数字共用同一个"用户正在
+                    // 拖动"判据——旧实现只给滑块加了 USER_INPUT 守卫，数字在
+                    // 拖动中会被 2s/30s 轮询写回旧值，与拇指位置来回跳。
+                    const slider = document.querySelector('#dev-' + dev.id + ' .position-slider');
+                    const interacting = slider ? userInteracting(slider) : false;
                     // v2.0.5：大号位置读数与滑块同源；空值显示 --，不伪造 0%。
                     const posNumEl = document.getElementById('dev-pos-' + dev.id);
-                    if (posNumEl) {
+                    if (posNumEl && !interacting) {
                         setTextIfChanged(posNumEl,
                             (pos !== undefined && pos !== null && pos !== '') ? String(pos) : '--');
                     }
@@ -1700,7 +1705,6 @@
                     // 是前端侧的同判据收口——两层都判，防任一侧回潮）。
                     // v2.0.6：位置由上方大号数字承担，状态行不再重复一遍
                     // （旧版「状态: 打开 | 位置: 65%」与大数字 65% 并排出现两次）。
-                    const slider = document.querySelector('#dev-' + dev.id + ' .position-slider');
                     if (slider && pos !== undefined && pos !== null && pos !== ''
                             && !userInteracting(slider)) {
                         setValueIfChanged(slider, pos);
@@ -1895,6 +1899,9 @@
                         // 也改掉高亮——用户看到"已切换"却发现窗没动，比没有高亮更坏。
                         // 也只记这一台（deviceId 为键），别台的窗不受影响。
                         WIND_LOCK_MEMO[deviceId] = command === 'wind_lock_tilt' ? 'tilt' : 'flat';
+                        // v2.0.10（审计 Q-11）：抽屉开着时按钮就在眼前——不重渲染
+                        // 会出现"toast 说已切到平开、内倒仍高亮"的同屏矛盾。
+                        if (_drawerDevId === deviceId) renderDeviceSettings();
                         showToast('模式切换: ' + (command === 'wind_lock_tilt' ? '内倒' : '平开'), 'ok');
                     } else {
                         showToast('未找到模式按钮实体', 'warn');
@@ -1918,6 +1925,9 @@
                     if (btnEntity) {
                         const r = await haApi('/services/button/press', 'POST', { entity_id: btnEntity.entity_id });
                         if (!r.ok) throw new Error(await haErrDetail(r));
+                        // v2.0.10（审计 Q-11）：设备随即消失，抽屉不关会停在
+                        // 空壳、body 仍被锁滚。与改名同口径：成功即关。
+                        closeDeviceSettings();
                         showToast('删除命令已发送', 'ok');
                     } else {
                         showToast('未找到删除按钮实体', 'warn');
@@ -1990,6 +2000,9 @@
                 }
             } catch (e) {
                 showToast('位置设置失败: ' + e.message, 'err');
+                // v2.0.10（审计 Q-11）：失败必须回滚乐观显示——补一次读取，
+                // 让滑块/大号数字回到服务端真值，而不是等 30s 轮询。
+                updateGatewayDevices(entryId, GATEWAY_SN_BY_ENTRY[entryId] || '');
             }
         }
 
@@ -2255,20 +2268,24 @@
             return { latestVersion, latestRelease };
         }
 
-        // 头部「检查更新」按钮徽章：发现新版变绿显示「⬆️ 有可用升级 vX.Y.Z」
+        // 头部「检查更新」按钮徽章：发现新版时变绿 + 右上角圆点。
+        // v2.0.10（审计 Q-04）：v2.0.5 起该按钮是 44×44 `.icon-btn`（内含 SVG），
+        // 旧实现用 textContent 赋值会**删掉 SVG** 并把文字溢出圆钮压住"刷新"；
+        // `.icon-btn` 又覆盖同特异度的 `.btn-success`，绿色也不生效。徽章改为
+        // 纯 class + title/aria-label，图标与命中区域保持不变。
         function renderUpdateBadge(latestVersion) {
             const btn = document.getElementById('checkUpdateBtn');
             if (!btn) return;
-            if (latestVersion && compareVersions(latestVersion, CURRENT_VERSION) > 0) {
-                btn.textContent = '⬆️ 有可用升级 v' + latestVersion;
-                btn.classList.remove('btn-primary');
-                btn.classList.add('btn-success');
-                btn.title = '点击查看详情与升级引导';
+            const hasUpdate = !!(latestVersion
+                && compareVersions(latestVersion, CURRENT_VERSION) > 0);
+            btn.classList.toggle('has-update', hasUpdate);
+            btn.classList.remove('btn-primary', 'btn-success');
+            if (hasUpdate) {
+                btn.title = '有可用升级 v' + latestVersion + '（点击查看详情与升级引导）';
+                btn.setAttribute('aria-label', '有可用升级 v' + latestVersion + '，点击查看');
             } else {
-                btn.textContent = '检查更新';
-                btn.classList.remove('btn-success');
-                btn.classList.add('btn-primary');
-                btn.title = '';
+                btn.title = '检查更新';
+                btn.setAttribute('aria-label', '检查更新');
             }
         }
 

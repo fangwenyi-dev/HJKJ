@@ -13,7 +13,7 @@ flowchart TB
     subgraph HAOS["Home Assistant OS"]
         subgraph ADDON["慧尖加载项容器 (host_network)"]
             BROKER["内置 Mosquitto :2022<br/>allow_anonymous false<br/>passwd: huijian / ha_mqtt / huijian_z2m<br/>ACL: 三账号最小权限"]
-            NGINX["nginx :10998<br/>(Web UI 静态 + /api/* 代理<br/>仅监听 127.0.0.1 + ingress 子网)"]
+            NGINX["nginx :10998<br/>(Web UI 静态 + /api/* 代理<br/>listen 0.0.0.0，仅放行 127.0.0.1 与 172.30.32.0/24)"]
             RUNSH["run.sh<br/>凭据生成 · 集成落盘 · 自愈循环<br/>共存桥 watchdog(探测1883) · status.json"]
             BOOT["bootstrap 标记文件<br/>/homeassistant/…_mqtt_bootstrap.json"]
         end
