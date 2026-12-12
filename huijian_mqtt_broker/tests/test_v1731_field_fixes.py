@@ -641,8 +641,10 @@ class TestConstAndWebuiPins:
             "G-4：必须显式区分空 states（读不到）与 position_capable=false（不支持）；" \
             "v2.0.4 起还要把「内嵌 state 已找到 cover 实体」排除在读取失败之外"
         assert "读取中…" in js, "G-4：读不到时应给占位文案而非能力判词"
-        # 反向臂：状态文本那半行必须带 posCapable 前置（否则无能力机型并排矛盾）
-        idx = js.index("statusText += ' | 位置: '")
-        head = js[max(0, idx - 200):idx]
-        assert "if (posCapable &&" in head, \
-            "G-4 回潮：『不支持百分比定位』＋『位置: N%』并排矛盾又回来了"
+        # 反向臂（v2.0.6 改判据）：位置改由卡片大号数字承担，状态行不再拼
+        # 「位置: N%」——两处并排重复也正是当初"自相矛盾"的另一面。
+        # 现在守两件事：① 状态行不得再拼位置半行；② 无能力机型的能力判词还在。
+        assert "statusText += ' | 位置: '" not in js, \
+            "状态行又把位置拼回去了（与大号数字重复）"
+        assert "不支持百分比定位" in js, \
+            "G-4 回潮：无百分比能力机型的说明文案被删"

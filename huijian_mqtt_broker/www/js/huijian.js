@@ -1481,7 +1481,10 @@
             const _svgStop = '<svg class="ctrl-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>';
             const _svgGear = '<svg class="mini-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1 1.55V21h-4v-.08a1.7 1.7 0 0 0-1.1-1.55 1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3v-4h.08a1.7 1.7 0 0 0 1.55-1.1 1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3h4v.08a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9c.24.6.82 1 1.47 1H21v4h-.08c-.66 0-1.24.4-1.52 1Z"/></svg>';
             const _svgPencil = '<svg class="mini-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3Z"/><path d="m13.5 6.5 4 4"/></svg>';
-            const _svgWind = '<svg class="mini-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h11a3 3 0 1 0-3-3M3 12h15a3 3 0 1 1-3 3M3 16h8"/></svg>';
+            // v2.0.6：内倒沿用「风」图标——内倒的用途就是上沿通风，这是控制语境里
+            // 最容易被读懂的隐喻（icons.md › Best practices「familiar visual metaphors」），
+            // 具体语义由 aria-label / title 补足（同页「Provide alternative text labels」）。
+            const _svgTilt = '<svg class="ctrl-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h11a3 3 0 1 0-3-3M3 12h15a3 3 0 1 1-3 3M3 16h8"/></svg>';
             let html = '<div class="device-item" id="dev-' + safeDevId + '" data-devstate="unknown">' +
                 '<div class="device-top">' +
                 '<div class="device-info"><div class="device-name dev-name" title="双击打开设置" ondblclick="openDeviceSettings(\'' + jsAttr(devId) + '\')">' +
@@ -1492,7 +1495,7 @@
                 '<button class="btn btn-slate btn-icon" type="button" data-device-settings="1" title="设置：速度 / 力度 / 模式 / 移除" aria-label="设置" onclick="openDeviceSettings(\'' + jsAttr(devId) + '\')">' + _svgGear + '<span class="sr-only">设置</span></button>' +
                 '<button class="btn btn-slate btn-icon" type="button" title="重命名设备" aria-label="改名" onclick="renameDevice(\'' + jsAttr(devId) + '\',\'' + jsAttr(entryId) + '\',\'' + jsAttr(devName) + '\')">' + _svgPencil + '<span class="sr-only">改名</span></button>' +
                 '</div></div>' +
-                '<div class="device-status" id="dev-state-' + safeDevId + '">状态: 加载中' + (batteryText ? ' | ' + batteryText : '') + '</div>';
+                '<div class="device-status" id="dev-state-' + safeDevId + '">加载中' + (batteryText ? ' | ' + batteryText : '') + '</div>';
 
             // === 位置主读数：Apple 风格的大号数字承担第一眼信号 ===
             html += '<div class="dev-hero" aria-live="polite">' +
@@ -1535,7 +1538,13 @@
             html += '</div>';
 
             // === 参数摘要行：只读回显速度/力度，点整行进设置 ===
-            const hasSpeedCtl = !!speedEntity || !!strengthEntity;
+            // v2.0.6：两台实体都还没上报时整行不渲染——旧版会画出一整行
+            // 「速度 -- · 力度 --」，既占高又制造"设备好像坏了"的错觉。
+            const speedKnown = !!(speedEntity && speedEntity.state
+                && speedEntity.state !== 'unknown' && speedEntity.state !== 'unavailable');
+            const strengthKnown = !!(strengthEntity && strengthEntity.state
+                && strengthEntity.state !== 'unknown' && strengthEntity.state !== 'unavailable');
+            const hasSpeedCtl = speedKnown || strengthKnown;
             if (hasSpeedCtl) {
                 html += '<button class="device-hint" type="button" title="打开设置：速度 / 力度 / 模式"' +
                     ' onclick="openDeviceSettings(\'' + jsAttr(devId) + '\')">' +
@@ -1545,20 +1554,23 @@
                     '<span class="device-hint-go">›</span></button>';
             }
 
-            // === 主控制区：三个 44px 圆钮 + 5005 的整行内倒 ===
-            // 195px 瓦片内宽放不下 4×44（176 + 间距），所以 5005 的内倒也
-            // 不走"缩小圆钮"的假方案，而是独立一行 44px 次级动作——既保住
-            // 命中区，也一眼看得出来这台支持内倒。
-            html += '<div class="dev-controls">' +
-                '<button class="ctrl-btn primary" type="button" aria-label="打开" title="打开" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'open\',\'' + jsAttr(entryId) + '\')">' + _svgUp + '<span>开</span></button>' +
-                '<button class="ctrl-btn" type="button" aria-label="停止" title="停止" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'stop\',\'' + jsAttr(entryId) + '\')">' + _svgStop + '<span>停</span></button>' +
-                '<button class="ctrl-btn danger" type="button" aria-label="关闭" title="关闭" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'close\',\'' + jsAttr(entryId) + '\')">' + _svgDown + '<span>关</span></button>' +
+            // === 主控制区：纯符号圆钮 ===
+            // v2.0.6（用户令「控制按钮只要符号」）：圆钮里不再放「开/停/关」
+            // 文字，只留 ↑ ■ ↓——图标本身在控制语境里已是通用语汇
+            // （icons.md › Best practices「familiar visual metaphors」），
+            // 文字语义改由 aria-label / title 承担（同页「Provide alternative
+            // text labels for custom interface icons」），读屏与悬停都能读出来。
+            // 命中区不缩水：桌面 44×44；手机 4 颗均分仍有 41×41（> 28 下限）。
+            // 5005 的「内倒」不再是另起一行的次级动作，而是第 4 颗同规格圆钮
+            // ——两行结构此前让同排卡片按钮对不齐（高一行的那张把三颗圆钮顶高）。
+            html += '<div class="dev-controls" data-cols="' + (supportsWindLock ? 4 : 3) + '">' +
+                '<button class="ctrl-btn primary" type="button" aria-label="打开" title="打开" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'open\',\'' + jsAttr(entryId) + '\')">' + _svgUp + '</button>' +
+                '<button class="ctrl-btn" type="button" aria-label="暂停" title="暂停" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'stop\',\'' + jsAttr(entryId) + '\')">' + _svgStop + '</button>' +
+                '<button class="ctrl-btn danger" type="button" aria-label="关闭" title="关闭" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'close\',\'' + jsAttr(entryId) + '\')">' + _svgDown + '</button>' +
+                (supportsWindLock
+                    ? '<button class="ctrl-btn tilt" type="button" aria-label="内倒" title="内倒（上沿内倾通风）" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'a\',\'' + jsAttr(entryId) + '\')">' + _svgTilt + '</button>'
+                    : '') +
                 '</div>';
-            if (supportsWindLock) {
-                html += '<div class="sub-actions">' +
-                    '<button class="sub-action tilt" type="button" title="内倒" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'a\',\'' + jsAttr(entryId) + '\')">' + _svgWind + '内倒</button>' +
-                    '</div>';
-            }
 
             html += '</div>'; // close device-item
             return html;
@@ -1658,20 +1670,20 @@
                         setTextIfChanged(posNumEl,
                             (pos !== undefined && pos !== null && pos !== '') ? String(pos) : '--');
                     }
-                    if (state === 'open') statusText = '状态: 打开';
-                    else if (state === 'closed' || state === 'close') statusText = '状态: 关闭';
-                    else if (state === 'opening') statusText = '状态: 正在打开';
-                    else if (state === 'closing') statusText = '状态: 正在关闭';
+                    if (state === 'open') statusText = '打开';
+                    else if (state === 'closed' || state === 'close') statusText = '关闭';
+                    else if (state === 'opening') statusText = '正在打开';
+                    else if (state === 'closing') statusText = '正在关闭';
                     // v1.6.8：state 为 unknown 时按 device_status 属性兜底，
                     // 避免直接暴露英文 unknown/unavailable 给用户
-                    else if (devStatus === 'open') statusText = '状态: 打开';
-                    else if (devStatus === 'closed') statusText = '状态: 关闭';
+                    else if (devStatus === 'open') statusText = '打开';
+                    else if (devStatus === 'closed') statusText = '关闭';
                     // 用户定案：状态与位置同步——status 缺失但上报了 position 时，
                     // 按位置推导（0=关闭，>0=打开），避免「待上报 + 位置 65%」矛盾
-                    else if (pos !== undefined && pos !== null && pos !== '') statusText = '状态: ' + (Number(pos) > 0 ? '打开' : '关闭');
-                    else if (state === 'unavailable') statusText = '状态: 离线';
-                    else if (devStatus === 'connected' || state === 'unknown' || devStatus === 'unknown') statusText = '状态: 待上报';
-                    else statusText = '状态: ' + state;
+                    else if (pos !== undefined && pos !== null && pos !== '') statusText = (Number(pos) > 0 ? '打开' : '关闭');
+                    else if (state === 'unavailable') statusText = '离线';
+                    else if (devStatus === 'connected' || state === 'unknown' || devStatus === 'unknown') statusText = '待上报';
+                    else statusText = state;
                     // v1.7.12（审计 L-2）：position=null 实体（unavailable 时属性
                     // 可为 null）旧判只挡 undefined，会渲染成"位置: null%"并把
                     // slider.value 置成 "null"（数字输入被浏览器钳成 0）——同族
@@ -1681,9 +1693,8 @@
                     // 常态并排显示「不支持百分比定位」＋「位置: 65%」自相矛盾
                     //（服务侧同批已让 cover.py 不再给无能力机型写 position，这里
                     // 是前端侧的同判据收口——两层都判，防任一侧回潮）。
-                    if (posCapable && pos !== undefined && pos !== null && pos !== '') {
-                        statusText += ' | 位置: ' + pos + '%';
-                    }
+                    // v2.0.6：位置由上方大号数字承担，状态行不再重复一遍
+                    // （旧版「状态: 打开 | 位置: 65%」与大数字 65% 并排出现两次）。
                     const slider = document.querySelector('#dev-' + dev.id + ' .position-slider');
                     if (slider && pos !== undefined && pos !== null && pos !== ''
                             && !userInteracting(slider)) {
@@ -1693,17 +1704,17 @@
                         }
                     }
                 } else {
-                    statusText = '状态: 无数据';
+                    statusText = '无数据';
                 }
-                if (onlineEntity) statusText += ' | ' + (onlineEntity.state === 'on' ? '在线' : '离线');
+                if (onlineEntity) statusText += ' · ' + (onlineEntity.state === 'on' ? '在线' : '离线');
                 // v1.9.8：电池改百分比口径（换算与兜底统一在 batteryTextOf /
                 // batteryPercent 里，面板只此一处出口——旧版这里与首屏占位各拼
                 // 一份"电压: xV"，改口径要改两处，漏一处就两种文案并存）
                 const batteryText = batteryTextOf(batteryEntity, coverEntity);
-                if (batteryText) statusText += ' | ' + batteryText;
+                if (batteryText) statusText += ' · ' + batteryText;
                 setTextIfChanged(stateEl, statusText);
             } catch (e) {
-                setTextIfChanged(stateEl, '状态: 加载失败');
+                setTextIfChanged(stateEl, '加载失败');
             }
         }
 

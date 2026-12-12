@@ -99,7 +99,7 @@ def test_render_device_has_position_hero_and_actions():
 def test_render_device_5005_tilt_is_conditional_and_reachable():
     body = _body("renderDevice")
     assert "supportsWindLock" in body, "5005 能力判据丢失"
-    assert "sub-action tilt" in body and "controlDevice(" in body, "内倒动作没有渲染"
+    assert "ctrl-btn tilt" in body and "controlDevice(" in body, "内倒动作没有渲染"
     assert "\\'a\\'" in body, "内倒仍要发 command 'a'（w_travel=200）"
 
 
@@ -121,12 +121,12 @@ function dev(sn) {
            ents: { cover: cover, battery: { state: '80' }, speed: { state: '60' }, strength: { state: '70' } } };
 }
 const five = renderDevice(dev('5005ABC'), 'cfg', []);
-want(five.indexOf('内倒') >= 0, '5005 卡片没有内倒文字');
-want(five.indexOf('sub-action tilt') >= 0, '5005 卡片没有内倒按钮');
+want(five.indexOf('aria-label="内倒"') >= 0, '5005 卡片没有内倒的无障碍名');
+want(five.indexOf('ctrl-btn tilt') >= 0, '5005 卡片没有内倒圆钮');
 want(five.indexOf("controlDevice('5005ABC','a','cfg')") >= 0, '内倒没有发 command a/w_travel=200');
 want(five.indexOf('dev-position-num') >= 0, '缺位置大读数');
 const non = renderDevice(dev('5006ABC'), 'cfg', []);
-want(non.indexOf('sub-action tilt') < 0 && non.indexOf('内倒') < 0, '非 5005 出现了内倒');
+want(non.indexOf('ctrl-btn tilt') < 0 && non.indexOf('内倒') < 0, '非 5005 出现了内倒');
 want(non.indexOf('position-slider') >= 0, '非 5005 位置滑块没了');
 if (bad.length) { console.log('v2.0.5 设备卡不符: ' + bad.join(' / ')); process.exit(1); }
 console.log('OK');

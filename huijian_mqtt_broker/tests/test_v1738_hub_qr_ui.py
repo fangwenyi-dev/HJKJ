@@ -73,9 +73,14 @@ def test_qr_lives_in_remote_card_on_the_right():
     card = _element(HTML, 'id="remoteCard"')
     assert 'id="hubQr"' in card, "二维码块不在「远程控制」卡里（v1.7.39 用户令：从页头挪进卡右侧）"
     assert 'id="hubQrBox"' in card and 'id="hubQrTip"' in card, "二维码容器/码值标签丢失"
-    assert card.index('id="hubQr"') > card.index('class="hub-main"'), \
-        "二维码块在内容区之前（应在卡右侧，排在 hub-main 之后）"
-    assert "hub-row" in card, "卡片缺 .hub-row 两栏容器（左侧状态+说明 / 右侧二维码）"
+    # v2.0.6：右栏 340px 时「左侧正文 + 右侧 132px 二维码」的横向两栏把说明
+    # 压成每行 2~3 字（真机截图实锤）⇒ 改为「统计 → 绑定码整行 → 二维码居中
+    # → 说明折叠」。二维码仍在卡内、仍在正文之后，只是不再与正文抢宽度。
+    assert card.index('id="hubQr"') > card.index('id="hubCode"'), \
+        "二维码块排在绑定码之前（应在绑定码之后，单独一行居中）"
+    assert "hub-code-box" in card, "卡片缺 .hub-code-box（绑定码独占一行）"
+    assert "hub-how" in card, "说明没有折叠成「怎么绑定？」"
+    assert "hub-row" not in card, "旧的横向两栏 .hub-row 还在（会把正文挤窄）"
     header = _element(HTML, 'class="header"')
     assert "hubQr" not in header, "页头仍残留二维码块（用户在 v1.7.38 明确说那里太突兀）"
     assert "brand-qr" not in HTML, "旧 .brand-qr 残留"

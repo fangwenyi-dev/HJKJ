@@ -1303,3 +1303,126 @@ input[type="range"]::-webkit-slider-thumb { width: 20px; height: 20px; border-wi
 @media (max-width: 640px) {
     #statusCard { padding: 14px 13px 13px; border-radius: 20px; }
 }
+/* =====================================================================
+ * v2.0.6 · 宽屏铺满 / 纯符号控制钮 / 右栏解除挤压
+ * 依据：layout.md › Best practices（按可用空间布局、分组）、
+ * buttons.md › Best practices（44×44 命中区、按下反馈）、
+ * icons.md › Best practices（图标承担意义 + 必须有文字替代）、
+ * accessibility.md › Mobility（控件尺寸）。
+ * 只覆盖视觉；命令值、实体 id、onclick 与结构契约不变。
+ * ===================================================================== */
+.page { max-width: 1800px; padding: 18px 30px 48px; }
+.layout { grid-template-columns: minmax(0,1fr) 340px; gap: 20px; }
+.rail { gap: 14px; }
+
+/* 设备瓦片：202px 起自适应，宽屏 6 列、手机 2 列 */
+.device-list { grid-template-columns: repeat(auto-fill, minmax(202px, 1fr)); gap: 9px; margin-top: 10px; }
+.device-item { padding: 12px; border-radius: 19px; gap: 0; min-height: 0; }
+.device-top { gap: 4px; }
+.device-name { font-size: 14px; }
+.device-sn { font-size: 10px; margin-top: 3px; }
+/* 状态行降级为一行小字：位置已由下方大号数字承担，不再重复 */
+.device-status {
+    margin-top: 7px; padding: 0; min-height: 0; line-height: 1.35;
+    background: none; border: 0; border-radius: 0;
+    font-size: 10.8px; color: var(--text-secondary);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block;
+}
+.dev-hero { display: flex; align-items: baseline; gap: 3px; margin-top: 6px; min-height: 34px; }
+.dev-position-num { font-size: 30px; }
+.dev-position-unit { font-size: 12.5px; }
+.dev-position-cap { font-size: 10px; }
+.slider-row input[type="range"] { height: 26px; padding: 8px 0; }
+input[type="range"]::-webkit-slider-thumb { width: 18px; height: 18px; border-width: 2px; }
+
+/* 速度/力度：一行小字，点了才进设置 */
+.device-hint {
+    margin-top: 5px; padding: 0; min-height: 13px; border: 0; background: none;
+    box-shadow: none; display: flex; align-items: center; gap: 6px;
+    font-size: 10px; color: var(--text-secondary); text-align: left;
+}
+.device-hint:hover { background: none; color: var(--text-primary); }
+.device-hint-kv b { font-weight: 650; }
+.device-hint-sep { opacity: .4; }
+.device-hint-go { display: none; }
+
+/* 控制区：纯符号圆钮，3/4 等分（5005 多一颗内倒，各自均匀分布） */
+.dev-controls {
+    display: grid; grid-template-columns: repeat(4, minmax(0,1fr));
+    gap: 6px; margin-top: auto; padding-top: 10px;
+}
+.dev-controls[data-cols="3"] { grid-template-columns: repeat(3, minmax(0,1fr)); }
+.ctrl-btn {
+    width: min(44px, 100%); aspect-ratio: 1 / 1; height: auto; min-width: 0;
+    justify-self: center; border-radius: 50%; padding: 0;
+    display: grid; place-items: center; cursor: pointer;
+    color: var(--text-primary); background: rgba(255,255,255,.065);
+    border: 1px solid rgba(255,255,255,.09);
+    transition: background .16s, transform .12s, border-color .16s;
+}
+.ctrl-btn:hover { background: rgba(255,255,255,.11); }
+.ctrl-btn:active { transform: scale(.92); }
+.ctrl-btn:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 3px; }
+.ctrl-btn.primary {
+    color: #062132; background: var(--primary-light); border-color: rgba(255,255,255,.14);
+    box-shadow: 0 5px 16px rgba(56, 189, 248, .22);
+}
+.ctrl-btn.primary:hover { background: #7dd3fc; }
+.ctrl-btn.danger { color: var(--red); }
+.ctrl-btn.tilt {
+    color: var(--accent); background: rgba(34, 211, 238, .12);
+    border-color: rgba(34, 211, 238, .22);
+}
+.ctrl-btn.tilt:hover { background: rgba(34, 211, 238, .18); }
+.ctrl-btn .ctrl-icon { width: 20px; height: 20px; fill: none; stroke: currentColor;
+    stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ctrl-btn span { display: none; }
+
+/* 远程控制卡：统计两格 → 绑定码整行 → 二维码居中 → 说明折叠 */
+.hub-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 10px; }
+.hub-code-box {
+    margin-top: 12px; padding: 11px 12px; border-radius: 14px;
+    background: rgba(56, 189, 248, .07); border: 1px solid rgba(56, 189, 248, .14);
+}
+.hub-code-k { font-size: 10.5px; color: var(--text-secondary); font-weight: 600; }
+.hub-code-row { display: flex; align-items: center; gap: 9px; margin-top: 5px; flex-wrap: wrap; }
+.hub-code { font-size: 25px; letter-spacing: .12em; padding: 0; background: none; border: 0; }
+.hub-copy { margin-left: auto; min-height: 30px; padding: 0 10px; }
+.hub-code-ttl { font-size: 10.5px; color: var(--text-secondary); margin-top: 7px; line-height: 1.5; }
+.hub-qr { width: fit-content; align-self: center; margin: 12px auto 0; }
+.hub-how { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--card-border); }
+.hub-how summary {
+    display: flex; align-items: center; gap: 6px; cursor: pointer;
+    font-size: 12px; font-weight: 650; color: var(--primary-light); list-style: none;
+}
+.hub-how summary::-webkit-details-marker { display: none; }
+.hub-how summary::before { content: "›"; transition: transform .15s; }
+.hub-how[open] summary::before { transform: rotate(90deg); }
+.hub-how ol { margin: 9px 0 0; padding-left: 17px; font-size: 11.5px; line-height: 1.7;
+    color: var(--text-secondary); }
+.hub-how li { margin-bottom: 3px; }
+.hub-how b { color: var(--text-primary); }
+.members-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.members-title { font-size: 12.5px; font-weight: 650; }
+.members-title .value { font-size: 12px; color: var(--text-secondary); margin-left: 4px; }
+
+@media (max-width: 1200px) {
+    .page { padding: 16px 20px 44px; }
+    /* v2.0.6：本层 .layout 写在文件末尾且无媒体查询，特异性相同、顺序在后，
+       会把 v2.0.5 的 980px 单列规则压掉 => 手机必定两列 340px、正文被挤成竖条
+       （本地 430px 渲染实测）。断点与单列/收栏规则必须在本层一起重写。 */
+    .layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+    .rail { position: static; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .rail > .card:first-child { grid-column: 1 / -1; }
+}
+@media (max-width: 640px) {
+    .page { padding: 12px 14px 42px; }
+    .layout { gap: 14px; }
+    .rail { grid-template-columns: 1fr; }
+    .device-list { grid-template-columns: 1fr 1fr; gap: 8px; }
+    .device-item { padding: 10px; border-radius: 17px; }
+    .dev-hero { min-height: 31px; }
+    .dev-position-num { font-size: 27px; }
+    .ctrl-btn { width: min(44px, 100%); }
+    .hub-qr { margin-top: 10px; }
+}
