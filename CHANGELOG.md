@@ -3,6 +3,58 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.0.4] - 2026-12-12 · Web 面板同步优化：状态内嵌 / 探针并行 / DOM 去重
+
+**动集成 `/devices` 视图（只加字段）与 Web 面板刷新链，不动协议命令值、实体 ID、
+配对流程、5002/5005 能力与任何配置项。** 升级后重启 HA；浏览器强刷一次。
+
+### 背景
+
+v2.0.3 发布后复盘面板同步：`silentRefresh` 按网关逐台拉 `/devices` + **全量**
+`/api/states`；3 台网关的 24s 落定期 ≈ 72 个请求、其中 36 次全量 states。
+状态 JSON 与全屋实体数成正比（常见几百 KB~数 MB），落定期每 2s 在手机主线程
+解析一次，是"进度条附近发卡"的主因。另有三个独立探针串行 await、四块状态探针
+串行 await，慢请求会把整轮刷新拖后；`loadDeviceState` 每 2s 无条件重写
+textContent/class/value，也会触发无谓布局/绘制。
+
+### A. 状态内嵌 `/devices`（消除全量 states）
+
+- 实体列表每条新增 `state` 与 `attributes`（同一快照，来自 `hass.states.get`）；
+  `state` 键**恒存在**（无状态为 null）＝新旧协议能力标记。
+- 面板 `findEntityState` 优先用内嵌值；响应里没有 `state` 键（老集成）才回退
+  拉全量 `/states`。旧面板忽略新增字段，滚动升级零破坏。
+- 新面板 + 新集成：每台网关每轮只 1 个请求，不再拉全量 states；设备列表与状态
+  同源，不会出现跨请求错位。
+- 首屏 `renderDevice` 的「读取中…」判据同步修正：`states=[]` 但已从内嵌实体
+  找到 cover 时不得判成读取失败（否则新集成每次整建都会丢位置滑块）。
+
+### C. 探针并行
+
+- `checkServiceStatus` 的 Broker / 集成 / 客户端数 / HA MQTT 条目四探针并行；
+  旧实现串行，任一 8s 超时会把后面的状态项一起拖后。
+- `silentRefresh` 的「状态 / hub / 条目集合」三探针并行；`_entrySetNeedsRebuild`
+  独立成异步探针，响应回来后再取 DOM 比对，保持原重建语义。
+- `refreshAll` 的「状态 / hub / 网关列表」三探针并行，首屏不再被慢状态探针串行拖住。
+
+### D. DOM 写入去重
+
+- 新增 `setTextIfChanged` / `setClassIfChanged` / `setValueIfChanged` /
+  `setAttrIfChanged`；`loadDeviceState`、`updateGatewayStatus`、`renderSyncTip`、
+  `setStatusDot` 改为"值变才写"。落定期同值不再触发布局/绘制，显示语义不变。
+
+### 验证
+
+- 新增 `tests/test_v204_panel_sync_optimizations.py` 9 钉：后端 `_entity_view`
+  内嵌/缺状态两态、node 真跑内嵌优先与老响应回退、两条刷新路径都按
+  `payloadHasStates` 决定是否拉 `/states`、四探针并发计数（maxActive≥4）、
+  `silentRefresh`/`refreshAll` 并行入口、DOM 四 helper 同值不重写、
+  `loadDeviceState` 四处守卫。
+- `test_v1755` 新增场景 F：内嵌 states 时不得再拉 `/states`，且逐设备更新、
+  网关徽标照常；老响应的 A~E 场景继续覆盖回退路径。
+- 本地全量：**2000 passed / 17 failed**，17 条与 2.0.3 同机基线逐条同名
+  （Windows bash 桩 / `/proc` / peer 仓库缺失的环境性失败）；定向套件、ruff、
+  compileall、node --check、git diff --check 全绿。
+
 ## [2.0.3] - 2026-12-12 · 第八轮审计修复：卸载链/云端快照/面板真实性 + 8 条 P3
 
 **动集成 Python（卸载链 / hub 快照 / ack / 持久化 / legacy 键）与 Web 面板

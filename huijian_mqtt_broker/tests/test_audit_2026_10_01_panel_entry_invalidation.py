@@ -49,7 +49,7 @@ JS_PATH = ROOT / "www" / "js" / "huijian.js"
 SRC = JS_PATH.read_text(encoding="utf-8")
 
 EXTRACTED = ["entryRenderSig", "escapeHtml", "jsQuote", "jsAttr", "renderGateway",
-             "renderGatewayDisabled", "loadGateways", "silentRefresh"]
+             "renderGatewayDisabled", "loadGateways", "_entrySetNeedsRebuild", "silentRefresh"]
 
 
 def _node():
@@ -275,12 +275,14 @@ function catchShown() {
 """
 
 
-def _script(extra_head="", silent_body=None, loadg_body=None):
+def _script(extra_head="", silent_body=None, loadg_body=None, entry_body=None):
     parts = [_body(n) for n in EXTRACTED]
     if silent_body is not None:
         parts[EXTRACTED.index("silentRefresh")] = silent_body
     if loadg_body is not None:
         parts[EXTRACTED.index("loadGateways")] = loadg_body
+    if entry_body is not None:
+        parts[EXTRACTED.index("_entrySetNeedsRebuild")] = entry_body
     return HARNESS_HEAD + extra_head + "\n".join(parts) + "\n" + HARNESS_TAIL
 
 
@@ -308,8 +310,11 @@ def test_extracted_functions_are_real():
     assert "delete ENTRY_SIG[k]" in loadg, "loadGateways 不再清形态签名映射"
 
     silent = _extract("silentRefresh")
-    assert "ENTRY_SIG[e.entry_id] !== entryRenderSig(e)" in silent, \
-        "silentRefresh 不再比形态签名——本文件的回收场景全部失去被测对象，必须重写"
+    assert "_entrySetNeedsRebuild()" in silent, \
+        "silentRefresh 不再驱动条目形态探针——本文件的回收场景全部失去被测对象，必须重写"
+    entry = _extract("_entrySetNeedsRebuild")
+    assert "ENTRY_SIG[e.entry_id] !== entryRenderSig(e)" in entry, \
+        "条目形态探针不再比签名——本文件的回收场景全部失去被测对象，必须重写"
 
 
 def test_maps_cleared_before_empty_list_early_return():
@@ -342,16 +347,16 @@ def test_state_change_rebuilds_and_recovers_the_card():
 
 # ── 自变异核验：钉子自己证明自己不是假绿钉 ─────────────────────────
 def test_probe_catches_the_missing_signature_comparison():
-    """摘掉 silentRefresh 里"比签名"那半步 ⇒ 回收场景必须变红。"""
-    silent = _extract("silentRefresh")
-    mutant = silent.replace(
+    """摘掉条目探针里"比签名"那半步 ⇒ 回收场景必须变红。"""
+    entry = _extract("_entrySetNeedsRebuild")
+    mutant = entry.replace(
         "if (same) for (const e of entries) {\n"
-        "                        if (ENTRY_SIG[e.entry_id] !== entryRenderSig(e)) "
+        "                    if (ENTRY_SIG[e.entry_id] !== entryRenderSig(e)) "
         "{ same = false; break; }\n"
-        "                    }", "")
-    assert mutant != silent, \
-        "变异没生效：silentRefresh 里已无签名比对那一段——补口被改名/挪走，钉与修复一起失效，必须重写"
-    rc, out, err = _run(_script(silent_body=mutant))
+        "                }", "")
+    assert mutant != entry, \
+        "变异没生效：条目探针里已无签名比对那一段——补口被改名/挪走，钉与修复一起失效，必须重写"
+    rc, out, err = _run(_script(entry_body=mutant))
     assert not (rc == 0 and "OK" in out), \
         "摘掉签名比对后回收场景仍通过：这条钉是假绿，必须重写探针\n%s" % out
 

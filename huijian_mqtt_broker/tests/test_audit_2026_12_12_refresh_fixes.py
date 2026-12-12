@@ -85,7 +85,9 @@ def test_silent_refresh_only_marks_when_all_ok():
 
 def test_manual_refresh_marks_on_success():
     body = _body("refreshAll")
-    assert "const loaded = await loadGateways();" in body
+    assert "Promise.all([" in body, \
+        "手动刷新没有并行化（v2.0.4 C）——状态/hub/网关三个探针串行等待"
+    assert "loadGateways()" in body
     assert "if (loaded) markPanelSynced();" in body, \
         "手动刷新成功后新鲜度不推进——刚刷完仍显示「已过期」"
 

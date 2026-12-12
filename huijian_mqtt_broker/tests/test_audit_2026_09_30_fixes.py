@@ -2567,6 +2567,10 @@ function renderGatewayDisabled(name, sn, entryId) { return '<div class="gateway-
 async function loadGatewayDevices(entryId, sn) { loaded.push(entryId); }
 function deviceSnOf() { return null; }
 function findEntityByUniqueId() { return null; }
+// v2.0.4：loadGatewayDevices 现在先判「响应是否内嵌 state」；桩缺这两只
+// 会被外层 catch 吞成“加载失败”，B-7 的未禁用反向半条就只在数调用次数。
+function payloadHasStates() { return false; }
+function findEntityState() { return null; }
 function updateGatewayStatus() {}
 function loadDeviceState() {}
 """ + "\n// 判据函数逐字取自生产，不在假件里重抄一份（两处各自漂移＝钉验的不是产品）。\n" \

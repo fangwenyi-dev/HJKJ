@@ -285,14 +285,62 @@ function subs() {
        + ' 次；0 ⇒ 修闪屏把数据新鲜度也一起冻住了）');
   delete PENDING_REBUILD[ENTRY];
   delete REBUILD_LAST[ENTRY];
+  // ── 场景 F（v2.0.4 A）：/devices 内嵌 state/attributes 时不得再拉 /states ──
+  function embSubs() {
+    return SUB_IDS.map(function (raw, i) {
+      return { id: raw, name: 'sub' + i, via_device_id: 'gw_1', entities: [
+        {entity_id: 'cover.' + raw + '_cover', domain: 'cover',
+         unique_id: GW_SN + '_' + raw + '_cover', state: 'open',
+         attributes: {position: 42, device_status: 'open', position_capable: true}},
+        {entity_id: 'sensor.' + raw + '_battery', domain: 'sensor',
+         unique_id: GW_SN + '_' + raw + '_battery', state: '12.3', attributes: {}}
+      ]};
+    });
+  }
+  DEVICES = [{
+    id: 'gw_1', name: 'GW', identifiers: [['window_controller_gateway', GW_SN]],
+    entities: [{entity_id: GW_ONLINE_ENTITY, domain: 'binary_sensor',
+                unique_id: GW_SN + '_online', state: 'on', attributes: {}}],
+    gateway_online: true
+  }].concat(embSubs());
+  resetProbe();
+  await _updateGatewayDevicesNow(ENTRY, GW_SN);
+  want(probe.haApi.indexOf('/states') < 0,
+       'F: 新集成内嵌 states 时仍拉了全量 /states: ' + JSON.stringify(probe.haApi));
+  want(probe.loadDeviceState.length === SUB_IDS.length,
+       'F: 内嵌 states 时仍要逐设备更新: ' + JSON.stringify(probe.loadDeviceState));
+  want(probe.status.length >= 1 && probe.status[0].status === 'online',
+       'F: 内嵌 states 时网关徽标没更新: ' + JSON.stringify(probe.status));
+  want(probe.rebuild === 0, 'F: 内嵌 states 不应触发整建: ' + probe.rebuild);
   if (bad) { console.log('updateGatewayDevices 真跑: ' + bad + ' 处不符'); process.exit(1); }
   console.log('OK');
 })();
 """
 
 
+def _body(name):
+    """按大括号配平抽出唯一一个函数体（供被测函数依赖的面一起入桩）。"""
+    hits = [m.start() for m in re.finditer(
+        r"(?:async\s+)?function\s+" + re.escape(name) + r"\s*\(", JS)]
+    assert len(hits) == 1, "函数 %s 出现 %d 次（应为 1）" % (name, len(hits))
+    i = hits[0]
+    j = JS.index("{", i)
+    depth = 0
+    for k in range(j, len(JS)):
+        if JS[k] == "{":
+            depth += 1
+        elif JS[k] == "}":
+            depth -= 1
+            if depth == 0:
+                return JS[i:k + 1]
+    raise AssertionError("函数 %s 花括号不配平" % name)
+
+
 def _script(body):
-    return HARNESS_HEAD + "\n" + body + "\n" + HARNESS_TAIL
+    return (HARNESS_HEAD + "\n" + body + "\n"
+            + _body("payloadHasStates") + "\n"
+            + _body("findEntityState") + "\n"
+            + HARNESS_TAIL)
 
 
 def _run(script):

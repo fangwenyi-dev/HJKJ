@@ -637,8 +637,9 @@ class TestConstAndWebuiPins:
     def test_position_rendering_distinguishes_unreadable_from_unsupported(self):
         """G-4 第二条：\"读不到\"不得渲染成能力判词（旧实现两者同形）。"""
         js = (_WWW_DIR / "js" / "huijian.js").read_text(encoding="utf-8")
-        assert "const statesEmpty = !states || states.length === 0;" in js, \
-            "G-4：必须显式区分空 states（读不到）与 position_capable=false（不支持）"
+        assert "const statesEmpty = (!states || states.length === 0) && !coverEntity;" in js, \
+            "G-4：必须显式区分空 states（读不到）与 position_capable=false（不支持）；" \
+            "v2.0.4 起还要把「内嵌 state 已找到 cover 实体」排除在读取失败之外"
         assert "读取中…" in js, "G-4：读不到时应给占位文案而非能力判词"
         # 反向臂：状态文本那半行必须带 posCapable 前置（否则无能力机型并排矛盾）
         idx = js.index("statusText += ' | 位置: '")

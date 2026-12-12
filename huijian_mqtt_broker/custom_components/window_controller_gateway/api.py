@@ -80,6 +80,37 @@ class WindowGatewaySecurityView(http.HomeAssistantView):
         return self.json({"ws_token_is_default": is_default, "gateway_entries": len(entries)})
 
 
+def _entity_view(hass: HomeAssistant, entity_entry) -> dict:
+    """实体注册表条目 + 当前状态快照（v2.0.4）。
+
+    为什么把 state/attributes 并进 `/devices`：Web 面板此前每台网关每轮都要
+    再拉一次**全量** `/api/states`（700~数千实体、数百 KB~数 MB JSON），
+    落定期 2s 一拍 × N 台网关会把手机主线程反复用于解析全屋状态；而面板真正
+    消费的只有本网关这几十个实体。并进来后：
+      · 每台网关每轮 1 个请求，不再拉全量 states；
+      · 设备列表与状态是**同一次快照**，不会出现跨请求错位；
+      · 旧面板忽略新增字段，零破坏；新面板在缺 `state` 键时仍回退 `/states`。
+
+    `state` 键**恒存在**（无状态时为 None）——这是新旧协议的能力标记，
+    面板据此决定是否还需要全量 states。attributes 只来自本集成自己的实体
+    （cover/number/sensor/button），不含敏感数据。
+    """
+    state_obj = None
+    states = getattr(hass, "states", None)
+    if states is not None:
+        try:
+            state_obj = states.get(entity_entry.entity_id)
+        except Exception:  # noqa: BLE001 - 状态面异常不得拖垮设备列表
+            state_obj = None
+    return {
+        "entity_id": entity_entry.entity_id,
+        "domain": entity_entry.domain,
+        "unique_id": entity_entry.unique_id,
+        "state": state_obj.state if state_obj is not None else None,
+        "attributes": dict(state_obj.attributes) if state_obj is not None else {},
+    }
+
+
 class WindowGatewayDevicesView(http.HomeAssistantView):
     """Return device registry devices (parent + via children) for a config entry."""
 
@@ -116,11 +147,9 @@ class WindowGatewayDevicesView(http.HomeAssistantView):
             did = entity_entry.device_id
             if not did:
                 continue
-            entities_by_device.setdefault(did, []).append({
-                "entity_id": entity_entry.entity_id,
-                "domain": entity_entry.domain,
-                "unique_id": entity_entry.unique_id,
-            })
+            entities_by_device.setdefault(did, []).append(
+                _entity_view(hass, entity_entry)
+            )
 
         all_devices = []
         for device in iter_devices(registry):  # v1.7.28：双形态兼容遍历（iter_devices 单一出口）

@@ -169,7 +169,7 @@ let now = 1000000;
 Date.now = () => now;
 performance.now = () => now;
 let _silentRefreshing = false;
-""" + "\n".join(_body(n) for n in NEW_FUNCS) + """
+""" + "\n".join(_body(n) for n in NEW_FUNCS + ["setTextIfChanged", "setClassIfChanged"]) + """
 let bad = [];
 function want(cond, msg) { if (!cond) bad.push(msg); }
 function drain(limit) {
@@ -248,7 +248,7 @@ const GATEWAY_SN_BY_ENTRY = {};
 let now = 5000000;
 Date.now = () => now;
 performance.now = () => now;
-""" + "\n".join(_body(n) for n in NEW_FUNCS) + """
+""" + "\n".join(_body(n) for n in NEW_FUNCS + ["setTextIfChanged", "setClassIfChanged"]) + """
 let bad = [];
 function want(cond, msg) { if (!cond) bad.push(msg); }
 let refreshed = 0;
@@ -280,7 +280,7 @@ const document = { hidden: false, getElementById: (id) => els[id] || null };
 let now = 1700000000000;
 Date.now = () => now;
 performance.now = () => now;
-""" + "\n".join(_body(n) for n in NEW_FUNCS) + """
+""" + "\n".join(_body(n) for n in NEW_FUNCS + ["setTextIfChanged", "setClassIfChanged"]) + """
 let bad = [];
 function want(cond, msg) { if (!cond) bad.push(msg); }
 const el = els.panelSyncTip;

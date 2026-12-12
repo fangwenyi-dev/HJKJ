@@ -83,14 +83,18 @@
             if (_refreshAllBusy) return;
             _refreshAllBusy = true;
             try {
-                await checkServiceStatus();
+                // v2.0.4（C）：手动/初始化刷新同样把三个互不依赖的探针并行；
+                // 首屏不再被状态探针的慢请求串行拖住。
+                const [, , loaded] = await Promise.all([
+                    checkServiceStatus(),
+                    loadRemoteControl(),
+                    loadGateways(),
+                ]);
                 // 2026-12-12（P2）：手动/初始化刷新成功后同样推进新鲜度。
                 // 旧实现只在 silentRefresh 末尾 mark ⇒ 刚点完「更新」的面板
                 // 仍挂着上一次的时间戳（超过 120s 还显示「已过期」），
                 // 与事实相反。loadGateways 现在返回"本轮是否真拿到数据"。
-                const loaded = await loadGateways();
                 if (loaded) markPanelSynced();
-                await loadRemoteControl();
             } finally {
                 _refreshAllBusy = false;
             }
@@ -189,14 +193,18 @@
         function renderSyncTip() {
             const el = document.getElementById('panelSyncTip');
             if (!el) return;
-            if (!_panelSyncedAt) { el.textContent = ''; el.className = 'panel-sync-tip'; return; }
+            if (!_panelSyncedAt) {
+                setTextIfChanged(el, '');
+                setClassIfChanged(el, 'panel-sync-tip');
+                return;
+            }
             const age = Math.max(0, Math.round((Date.now() - _panelSyncedAt) / 1000));
             const stale = age > 120;
             const t = new Date(_panelSyncedAt);
             const pad = (n) => (n < 10 ? '0' + n : String(n));
             const stamp = pad(t.getHours()) + ':' + pad(t.getMinutes());
-            el.textContent = stale ? '· 更新于 ' + stamp + '（已过期）' : '· 更新于 ' + stamp;
-            el.className = 'panel-sync-tip' + (stale ? ' expired' : '');
+            setTextIfChanged(el, stale ? '· 更新于 ' + stamp + '（已过期）' : '· 更新于 ' + stamp);
+            setClassIfChanged(el, 'panel-sync-tip' + (stale ? ' expired' : ''));
         }
 
         function kickOnReturn() {
@@ -739,6 +747,37 @@
         // v1.6.10（审计 N6）：带超时仍可能上一周期未走完被 30s 定时器再入，
         // 并发周期会交错写 DOM/集合比对误判——防重入：忙则跳过本周期
         let _silentRefreshing = false;
+        // v2.0.4（C）：网关条目集合/渲染形态检测抽成独立异步探针，与状态、
+        // hub 两个探针并行；比对时**在响应回来后**再取一次 DOM，避免拿
+        // await 之前的快照做判定（旧实现虽然是顺序的，但同样有这层时序）。
+        async function _entrySetNeedsRebuild() {
+            const container = document.getElementById('gatewayContainer');
+            if (!container) return false;
+            try {
+                const resp = await haApi('/config/config_entries/entry?domain=' + DOMAIN);
+                const gwItems = container.querySelectorAll('.gateway-item');
+                if (!resp.ok) return gwItems.length === 0;
+                const entries = await resp.json();
+                const ids = new Set(entries.map(e => e.entry_id));
+                const rendered = new Set(Array.from(gwItems).map(el => el.id.replace('gw-', '')));
+                let same = ids.size === rendered.size;
+                if (same) for (const id of ids) { if (!rendered.has(id)) { same = false; break; } }
+                // 本批复核补口（B-7 缺的失效条件）：id 集合相同但**渲染形态**变了
+                // （禁用↔启用、setup_retry/not_loaded↔loaded、条目换了 SN）同样必须
+                // 整建。旧判据只看 id ⇒ 卡片连同 DISABLED_ENTRIES 的判定一起陈旧，
+                // 用户看到的是"重新启用后网关永远没有按钮"，只能手动刷新/F5。
+                // 签名缺失（这张卡不是 loadGateways 建的）按不一致处理——宁可多重建一次。
+                if (same) for (const e of entries) {
+                    if (ENTRY_SIG[e.entry_id] !== entryRenderSig(e)) { same = false; break; }
+                }
+                return !same;
+            } catch (e) {
+                // 检测失败不得阻断本轮设备状态刷新：有卡片视为"无增删"，
+                // 无卡片才退回重建（旧行为）。
+                return container.querySelectorAll('.gateway-item').length === 0;
+            }
+        }
+
         async function silentRefresh() {
             if (_silentRefreshing) return;
             _silentRefreshing = true;
@@ -747,46 +786,18 @@
             // HA，用户也能看见"这屏是旧的"，而不是把陈旧的进度当成现状。
             // 成功路径末尾再 markPanelSynced() 把它推成新时间。
             renderSyncTip();
-            await checkServiceStatus();
-            // hub 卡也要刷：此前只刷设备 ⇒ 连接状态点、二维码、码倒计时全会陈旧
-            // （后台标签的跳过语义在 setInterval 那一侧，这里不再判一次 document.hidden）
-            await loadRemoteControl();
+            // v2.0.4（C）：状态 / hub / 条目集合三个探针互不依赖，并行；
+            // 旧实现串行 await，慢探针会把整轮设备刷新一起拖后。
+            const [, , needRebuild] = await Promise.all([
+                checkServiceStatus(),
+                loadRemoteControl(),
+                _entrySetNeedsRebuild(),
+            ]);
             // 遍历页面上已有的网关卡片，只更新设备状态
             const container = document.getElementById('gatewayContainer');
             if (!container) return;
-            const gwItems = container.querySelectorAll('.gateway-item');
-            // v1.6.9（外部审计确认）：网关级增删也要被检测——此前只在卡片为
-            // 0 时重建，HA 里新增第二台网关页面永远不出现（与 v1.6.6 设备级
-            // 自动增删不对称）。比对 config_entries 集合，不一致才整建。
-            // v1.6.10（审计 B5）：检测拉取失败不得阻断本轮设备状态刷新——
-            // 此前 catch 里直接 return，config_entries 一次瞬断让整页窗口状态
-            // 少刷一周期。现改为 needRebuild 标志：失败=跳过重建判定、继续更新
-            let needRebuild = false;
-            try {
-                const resp = await haApi('/config/config_entries/entry?domain=' + DOMAIN);
-                if (resp.ok) {
-                    const entries = await resp.json();
-                    const ids = new Set(entries.map(e => e.entry_id));
-                    const rendered = new Set(Array.from(gwItems).map(el => el.id.replace('gw-', '')));
-                    let same = ids.size === rendered.size;
-                    if (same) for (const id of ids) { if (!rendered.has(id)) { same = false; break; } }
-                    // 本批复核补口（B-7 缺的失效条件）：id 集合相同但**渲染形态**变了
-                    // （禁用↔启用、setup_retry/not_loaded↔loaded、条目换了 SN）同样必须
-                    // 整建。旧判据只看 id ⇒ 卡片连同 DISABLED_ENTRIES 的判定一起陈旧，
-                    // 用户看到的是"重新启用后网关永远没有按钮"，只能手动刷新/F5。
-                    // 签名缺失（这张卡不是 loadGateways 建的）按不一致处理——宁可多重建一次。
-                    if (same) for (const e of entries) {
-                        if (ENTRY_SIG[e.entry_id] !== entryRenderSig(e)) { same = false; break; }
-                    }
-                    if (!same) needRebuild = true;
-                } else if (gwItems.length === 0) {
-                    needRebuild = true; // 无卡片可更新：退回重建（旧行为）
-                }
-            } catch (e) {
-                if (gwItems.length === 0) needRebuild = true;
-                // 有卡片：检测失败视为"无增删"，继续走下方状态更新
-            }
             if (needRebuild) { const ok = await loadGateways(); if (ok) markPanelSynced(); return; }
+            const gwItems = container.querySelectorAll('.gateway-item');
             if (gwItems.length === 0) return; // 无网关且无卡片：无事可做
             let allOk = true;
             for (const gwItem of gwItems) {
@@ -807,8 +818,7 @@
         }
 
         // ========== 检查服务状态 ==========
-        async function checkServiceStatus() {  /* v1.6.22 定案：不展示 credentials 状态项——密码轮换须与
-        LoRa 网关固件同步，终端用户无处置能力，提示只会造成困惑（UI 钉桩负向防复活）*/
+        async function _probeBrokerStatus() {
             // 1. MQTT Broker 状态 — nginx 直接返回，不依赖 HA API
             try {
                 const resp = await fetchT(INGRESS_BASE + 'api/status', { cache: 'no-store' }, 8000);
@@ -825,6 +835,9 @@
             } catch (e) {
                 setStatusDot('mqttStatus', 'err', '无法连接');
             }
+        }
+
+        async function _probeIntegrationInstalled() {
             // 2. 网关集成检测 — 插件本地事实（run.sh 安装集成后写入 integration.json）。
             //    v1.7.31（D-3 注释订正）：旧注释"Core 会拒绝插件 token 报 401 故不
             //    经 /api/ha/"是 v1.6.3 时代陈旧叙事——本函数第 4 项与 haApi() 都在
@@ -842,6 +855,9 @@
             } catch (e) {
                 setStatusDot('integrationStatus', 'err', '无法读取');
             }
+        }
+
+        async function _probeBrokerClients() {
             // 3. MQTT 客户端连接数 — broker 实际连接数（broker_status.json 由后台循环刷新）
             // v1.7.12（第 6 轮审计 M-2）：更名「MQTT 客户端」并加悬停释义——
             // 该计数是 :2022 上全部 ESTABLISHED（LoRa 网关/桥/z2m/HA 集成
@@ -864,6 +880,9 @@
             } catch (e) {
                 setStatusDot('haMqttStatus', 'err', '无法读取');
             }
+        }
+
+        async function _probeHaMqttChannel() {
             // 4. HA MQTT 通道 — HA Core 内 MQTT 集成条目就绪态（v1.7.29 用户拍板 C）。
             //    前三项都看不见这个断点：broker 在跑、集成已装、客户端计数与 HA 侧
             //    条目是否就绪无关（mqtt_not_ready 类现场事故的盲区）。
@@ -901,10 +920,44 @@
             }
         }
 
+        async function checkServiceStatus() {  /* v1.6.22 定案：不展示 credentials 状态项——密码轮换须与
+        LoRa 网关固件同步，终端用户无处置能力，提示只会造成困惑（UI 钉桩负向防复活）*/
+            // v2.0.4（C）：四个探针互不依赖，并行执行。旧实现串行 await，
+            // 任一 8s 超时都会把后面的状态项一起拖后（HA 重启窗口最坏 32s）。
+            await Promise.all([
+                _probeBrokerStatus(),
+                _probeIntegrationInstalled(),
+                _probeBrokerClients(),
+                _probeHaMqttChannel(),
+            ]);
+        }
+
         function setStatusDot(elementId, status, text) {
             const el = document.getElementById(elementId);
-            el.textContent = text;
-            el.parentElement.querySelector('.dot').className = 'dot dot-' + status;
+            if (!el) return;
+            setTextIfChanged(el, text);
+            const dot = el.parentElement && el.parentElement.querySelector('.dot');
+            if (dot) setClassIfChanged(dot, 'dot dot-' + status);
+        }
+
+        // v2.0.4（D）：DOM 写入去重。落定期每 2s 重写 textContent/class/value，
+        // 值没变也会触发浏览器布局/绘制（低端手机上表现为进度条附近轻微卡顿）。
+        // 这四个 helper 只做"值变才写"，不改变任何显示语义。
+        function setTextIfChanged(el, text) {
+            if (el && el.textContent !== text) el.textContent = text;
+        }
+
+        function setClassIfChanged(el, cls) {
+            if (el && el.className !== cls) el.className = cls;
+        }
+
+        function setValueIfChanged(el, val) {
+            if (!el) return;
+            if (String(el.value) !== String(val)) el.value = val;
+        }
+
+        function setAttrIfChanged(el, name, val) {
+            if (el && el.getAttribute(name) !== val) el.setAttribute(name, val);
         }
 
         // ========== 带超时的 fetch 封装（v1.6.10 审计 N6；v1.6.12 第五轮审计修正）==========
@@ -1148,10 +1201,16 @@
                     const snEl = document.querySelector('#gw-' + entryId + ' .gateway-sn');
                     if (snEl) snEl.textContent = 'SN: ' + gwSn;
                 }
+                const embeddedStates = payloadHasStates(devices);
                 try {
-                    const stateResp = await haApi('/states');
-                    if (!stateResp.ok) throw new Error('HA API ' + stateResp.status);
-                    const states = await stateResp.json();
+                    // v2.0.4：新集成的 /devices 已带 state/attributes，不再拉
+                    // 全量 /states；老集成（无 state 键）保持原回退路径。
+                    let states = [];
+                    if (!embeddedStates) {
+                        const stateResp = await haApi('/states');
+                        if (!stateResp.ok) throw new Error('HA API ' + stateResp.status);
+                        states = await stateResp.json();
+                    }
                     deviceListEl = document.getElementById('devices-' + entryId);
                     statusEl = document.getElementById('gw-status-' + entryId);
                     if (!deviceListEl) return false;
@@ -1163,8 +1222,8 @@
                         gwStatus = gwDevice.gateway_online ? 'online' : 'offline';
                     } else {
                         // 兼容旧 API：回退到 binary_sensor online 实体精确查找
-                        const gwEntity = findEntityByUniqueId(gwDevice, 'binary_sensor', 'online');
-                        const gwSensor = gwEntity ? (states.find(s => s.entity_id === gwEntity.entity_id) || null) : null;
+                        // （v2.0.4：findEntityState 同时支持内嵌 state 与 states 数组）
+                        const gwSensor = findEntityState(gwDevice, 'binary_sensor', 'online', states);
                         gwStatus = gwSensor ? (gwSensor.state === 'on' ? 'online' : 'offline') : 'unknown';
                     }
                     updateGatewayStatus(statusEl, gwStatus);
@@ -1251,6 +1310,7 @@
                 const resp = await haApi('/window_controller_gateway/devices?config_entry_id=' + entryId);
                 if (!resp.ok) return false;
                 const devices = await resp.json();
+                const embeddedStates = payloadHasStates(devices);
                 if (!devices || devices.length === 0) {
                     // v1.6.6：服务端一个设备都没有、页面上却还渲染着设备行
                     // （整体被移除等）→ 升级为完整重建，否则残留行永不消失
@@ -1311,9 +1371,14 @@
                     // fall through：本轮只做无感状态更新
                 }
                 try {
-                    const stateResp = await haApi('/states');
-                    if (!stateResp.ok) return false;
-                    const states = await stateResp.json();
+                    // v2.0.4：新集成已把 state/attributes 并进 /devices，
+                    // 不再拉全量 /states；老集成保持回退。
+                    let states = [];
+                    if (!embeddedStates) {
+                        const stateResp = await haApi('/states');
+                        if (!stateResp.ok) return false;
+                        states = await stateResp.json();
+                    }
                     deviceListEl = document.getElementById('devices-' + entryId);
                     statusEl = document.getElementById('gw-status-' + entryId);
                     if (!deviceListEl) return false;
@@ -1321,8 +1386,7 @@
                     if (gwDevice && typeof gwDevice.gateway_online === 'boolean') {
                         gwStatus = gwDevice.gateway_online ? 'online' : 'offline';
                     } else {
-                        const gwEntity = findEntityByUniqueId(gwDevice, 'binary_sensor', 'online');
-                        const gwSensor = gwEntity ? (states.find(s => s.entity_id === gwEntity.entity_id) || null) : null;
+                        const gwSensor = findEntityState(gwDevice, 'binary_sensor', 'online', states);
                         gwStatus = gwSensor ? (gwSensor.state === 'on' ? 'online' : 'offline') : 'unknown';
                     }
                     updateGatewayStatus(statusEl, gwStatus);
@@ -1351,10 +1415,10 @@
                 if (Date.now() < (PAIRING_UNTIL[_eid] || 0)
                         && el.classList.contains('badge-warn')) return;
             }
-            if (status === 'online') { el.className = 'badge badge-ok'; el.textContent = '在线'; }
-            else if (status === 'pairing') { el.className = 'badge badge-warn'; el.textContent = '配对中'; }
-            else if (status === 'offline') { el.className = 'badge badge-err'; el.textContent = '离线'; }
-            else { el.className = 'badge badge-gray'; el.textContent = '未知'; }
+            if (status === 'online') { setClassIfChanged(el, 'badge badge-ok'); setTextIfChanged(el, '在线'); }
+            else if (status === 'pairing') { setClassIfChanged(el, 'badge badge-warn'); setTextIfChanged(el, '配对中'); }
+            else if (status === 'offline') { setClassIfChanged(el, 'badge badge-err'); setTextIfChanged(el, '离线'); }
+            else { setClassIfChanged(el, 'badge badge-gray'); setTextIfChanged(el, '未知'); }
         }
 
         function renderDevice(dev, entryId, states) {
@@ -1424,7 +1488,11 @@
             // v1.8.5（审计 G-4）：`states` 为空是"读不到"，不是"不支持"。
             // 降级路径（/states 失败）传的是 []，旧实现照样按 posCapable=false
             // 渲染成能力判词「不支持百分比定位」并删掉滑块——假声明且不自愈。
-            const statesEmpty = !states || states.length === 0;
+            // v2.0.4（A）：内嵌状态路径也传 []，但 coverEntity 来自 /devices
+            // 的实体 state；不能用"数组空"判读取失败，否则新集成每次整建都
+            // 显示「读取中…」且滑块消失。判据改为"数组空 **且** 内嵌也找不到
+            // cover 实体"。
+            const statesEmpty = (!states || states.length === 0) && !coverEntity;
             const posCapable = !!(coverEntity && coverEntity.attributes
                 && coverEntity.attributes.position_capable);
             html += '<div class="slider-group">';
@@ -1479,7 +1547,7 @@
                 const dot = document.querySelector('#dev-' + dev.id + ' .dev-dot');
                 if (dot) {
                     if (onlineEntity) {
-                        dot.className = 'dev-dot ' + (onlineEntity.state === 'on' ? 'dot-online' : 'dot-offline');
+                        setClassIfChanged(dot, 'dev-dot ' + (onlineEntity.state === 'on' ? 'dot-online' : 'dot-offline'));
                     } else {
                         // v1.7.31（D-1）：旧 else-if 用 cover unavailable 判设备离线
                         // ——cover 被 v1.7.20 定案钉死 available=True 且子设备本就没有
@@ -1491,7 +1559,7 @@
                         const fresh = !!statusEntity && !!statusEntity.state &&
                             statusEntity.state !== 'unknown' &&
                             statusEntity.state !== 'unavailable';
-                        dot.className = 'dev-dot ' + (fresh ? 'dot-online' : 'dot-unknown');
+                        setClassIfChanged(dot, 'dev-dot ' + (fresh ? 'dot-online' : 'dot-unknown'));
                     }
                 }
                 // 电池电压: sensor.*battery*
@@ -1517,7 +1585,7 @@
                     } else if (st === 'closed' || st === 'close' || ds === 'closed') {
                         cardState = 'closed';
                     }
-                    cardEl.setAttribute('data-devstate', cardState);
+                    setAttrIfChanged(cardEl, 'data-devstate', cardState);
                 }
                 // 速度/力度: number.*speed* / number.*strength*
                 const speedEntity = findEntityState(dev, 'number', 'speed', states);
@@ -1531,9 +1599,9 @@
                     speedSlider.disabled = false;
                     if (speedEntity && speedEntity.state !== 'unknown' && speedEntity.state !== 'unavailable'
                             && !userInteracting(speedSlider)) {
-                        speedSlider.value = speedEntity.state;
+                        setValueIfChanged(speedSlider, speedEntity.state);
                         const valEl = sliderInScope(dev.id, 'speed-value');
-                        if (valEl) valEl.textContent = paramTextOf(speedEntity);
+                        if (valEl) setTextIfChanged(valEl, paramTextOf(speedEntity));
                     }
                 }
                 const strengthSlider = sliderInScope(dev.id, 'strength-slider');
@@ -1541,9 +1609,9 @@
                     strengthSlider.disabled = false;
                     if (strengthEntity && strengthEntity.state !== 'unknown' && strengthEntity.state !== 'unavailable'
                             && !userInteracting(strengthSlider)) {
-                        strengthSlider.value = strengthEntity.state;
+                        setValueIfChanged(strengthSlider, strengthEntity.state);
                         const valEl = sliderInScope(dev.id, 'strength-value');
-                        if (valEl) valEl.textContent = paramTextOf(strengthEntity);
+                        if (valEl) setTextIfChanged(valEl, paramTextOf(strengthEntity));
                     }
                 }
                 // 状态文本
@@ -1581,8 +1649,10 @@
                     const slider = document.querySelector('#dev-' + dev.id + ' .position-slider');
                     if (slider && pos !== undefined && pos !== null && pos !== ''
                             && !userInteracting(slider)) {
-                        slider.value = pos;
-                        slider.nextElementSibling.textContent = pos + '%';
+                        setValueIfChanged(slider, pos);
+                        if (slider.nextElementSibling) {
+                            setTextIfChanged(slider.nextElementSibling, pos + '%');
+                        }
                     }
                 } else {
                     statusText = '状态: 无数据';
@@ -1593,9 +1663,9 @@
                 // 一份"电压: xV"，改口径要改两处，漏一处就两种文案并存）
                 const batteryText = batteryTextOf(batteryEntity, coverEntity);
                 if (batteryText) statusText += ' | ' + batteryText;
-                stateEl.textContent = statusText;
+                setTextIfChanged(stateEl, statusText);
             } catch (e) {
-                stateEl.textContent = '状态: 加载失败';
+                setTextIfChanged(stateEl, '状态: 加载失败');
             }
         }
 
@@ -2388,13 +2458,29 @@
             return null;
         }
 
-        // 按 unique_id 锚点找到实体，再返回其在 states 中对应的 state 对象
+        // 按 unique_id 锚点找到实体，再返回其 state 对象
         // （含 entity_id/state/attributes，供渲染与控制使用）。
-        // 找不到实体或 states 中无此实体时返回 null。
+        // v2.0.4：集成侧把 state/attributes 并进了 /devices 的 entities；
+        // 有 `state` 键（新集成）就直接用，缺键（老集成/老缓存）才回退
+        // 到全量 /states 数组。`state` 键恒存在（无状态为 null）＝能力标记。
+        function payloadHasStates(devices) {
+            return Array.isArray(devices) && devices.some(d =>
+                Array.isArray(d && d.entities) && d.entities.some(e =>
+                    e && Object.prototype.hasOwnProperty.call(e, 'state')));
+        }
+
         function findEntityState(dev, domain, suffix, states) {
             const ent = findEntityByUniqueId(dev, domain, suffix);
             if (!ent || !ent.entity_id) return null;
-            return states.find(s => s.entity_id === ent.entity_id) || null;
+            if (Object.prototype.hasOwnProperty.call(ent, 'state')) {
+                if (ent.state === null || ent.state === undefined) return null;
+                return {
+                    entity_id: ent.entity_id,
+                    state: ent.state,
+                    attributes: ent.attributes || {},
+                };
+            }
+            return (states || []).find(s => s.entity_id === ent.entity_id) || null;
         }
 
         // HTML 解析器会在 JS 编译前解码 &#39;，实体转义保护不了单引号包裹的 onclick/onchange 参数，需额外转义
