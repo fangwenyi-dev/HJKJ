@@ -46,14 +46,22 @@ class _CtypeHandlersMixin:
             }
 
             # 发送响应到网关
-            await mqtt.async_publish(
-                self.hass,
-                self.TOPIC_GATEWAY_REQ,
-                json.dumps(response_payload),
-                1,
-                False
-            )
-            _LOGGER.info("发送网关绑定响应成功到主题: %s", self.TOPIC_GATEWAY_REQ)
+            # 2026-12-12（P3）：ack 发布失败不得跳过随后的在线记账——与 002
+            # 在 v1.8.4 修过的"ack 失败不吃整帧"同族，001 是最后半处。网关
+            # 已上报（它活着），发布失败只说明 broker/凭证这趟不可用；不记
+            # 在线会让网关明明活着却在 UI 上离线，直到下一条 002。
+            try:
+                await mqtt.async_publish(
+                    self.hass,
+                    self.TOPIC_GATEWAY_REQ,
+                    json.dumps(response_payload),
+                    1,
+                    False
+                )
+                _LOGGER.info("发送网关绑定响应成功到主题: %s", self.TOPIC_GATEWAY_REQ)
+            except Exception as e:  # noqa: BLE001 - ack 失败不得影响在线记账
+                _LOGGER.warning(
+                    "001 ack 发布失败（本帧照常记账，网关会重发）: %s", e)
 
             # 更新网关状态
             await self.device_manager.update_gateway_status("online")
@@ -430,7 +438,15 @@ class _CtypeHandlersMixin:
             _LOGGER.error("处理005消息异常: %s, data: %r", e, data, exc_info=True)
         finally:
             # 回复 005 确认，告知网关已收到设备上报，避免网关重复重发
-            await self._send_ack("005", payload)
+            # 2026-12-12（P3）：ack 在 finally 里同样可能抛（broker 未就绪/
+            # 发布异常）。它一旦逃逸，本帧处理已完成的事实就被一条"任务异常"
+            # 覆盖，去重记账还会回滚、网关整帧重跑。002 的 v1.8.4 口径是
+            # "ack 失败只警告、本帧照常"，005 这里补齐。
+            try:
+                await self._send_ack("005", payload)
+            except Exception as e:  # noqa: BLE001 - ack 失败不得反噬本帧
+                _LOGGER.warning(
+                    "005 ack 发布失败（本帧照常处理，网关会重发）: %s", e)
 
     async def _handle_ctype_005_inner(self, payload, ctype, data):
         """005 处理体（异常由 _handle_ctype_005 兜底，ack 由其 finally 保证）"""

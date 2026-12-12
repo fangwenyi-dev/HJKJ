@@ -216,6 +216,12 @@ def schedule_persistent_save(hass: HomeAssistant) -> None:
 
 async def _do_save(hass: HomeAssistant) -> None:
     """执行实际的文件写入操作"""
+    # 2026-12-12（P3）：记账槽按**本次**结算。旧实现只在失败时写入、
+    # 只在 take 时清空 ⇒ 失败一次后，下一次成功写盘的 done_callback 仍会
+    # 取到旧账并打"本次内存变更未落盘"（日志撒了与事实相反的谎）。
+    # 入口清槽：本次成功即保持 None，本次失败在 except 里重新写入。
+    global _LAST_SAVE_ERROR
+    _LAST_SAVE_ERROR = None
     try:
         config_dir = hass.config.config_dir
         data_file = os.path.join(config_dir, PERSISTENT_DATA_FILE)
@@ -276,7 +282,6 @@ async def _do_save(hass: HomeAssistant) -> None:
         # 一抛就把"这次没存住"升级成"这条集成卸不掉"。正解是**记账不上抛**：
         # 失败留在模块槽里，由消费侧（`take_last_save_error`）点名，日志给真话。
         _LOGGER.error("保存持久化数据失败（内存已改、盘上未改，重启后可能复活）: %s", e)
-        global _LAST_SAVE_ERROR
         _LAST_SAVE_ERROR = str(e)
 
 

@@ -6,6 +6,7 @@ v1.6.25 拆包：代码自 mqtt_handler.py 单文件**逐字原样搬移**，禁
 import logging
 import json
 import asyncio
+import math
 import time
 import re
 from homeassistant.components import mqtt
@@ -23,6 +24,37 @@ from ..utils import inbound_payload_ok, is_valid_device_sn, log_throttled
 
 # logger 名钉死为拆分前模块 __name__ 值——日志输出零差异（回归要求）
 _LOGGER = logging.getLogger("custom_components.window_controller_gateway.mqtt_handler")
+
+
+def _legacy_status_attributes(payload):
+    """legacy `device_status` 的 position/battery → 实体实际消费的键。
+
+    2026-12-12（P3）：旧实现把 position/battery 原样塞进设备属性，而
+    sensor 读 voltage、cover/WS 读 r_travel ⇒ 老格式固件的位置/电量永远
+    不更新（status 还正常，最难察觉）。归一规则与上面的 device_discovery
+    兼容分支同源：battery 是 raw（×10），position 是 0-100 行程百分比。
+    单独成函数还有一层原因：全仓数值转换审计只认"转换点自己的 except 有
+    OverflowError"，放进外层大 try 会被判成漏网（测试实测抓到过）。
+    """
+    attributes = {}
+    if ATTR_POSITION in payload:
+        try:
+            attributes["r_travel"] = int(payload[ATTR_POSITION])
+        except (ValueError, TypeError, OverflowError) as e:
+            _LOGGER.warning(
+                "legacy 设备位置数据格式错误: %s，值: %r",
+                e, payload[ATTR_POSITION])
+    if ATTR_BATTERY in payload:
+        try:
+            voltage = float(payload[ATTR_BATTERY]) / 10.0
+            if not math.isfinite(voltage):
+                raise ValueError("电压值非有限数")
+            attributes["voltage"] = voltage
+        except (ValueError, TypeError, OverflowError) as e:
+            _LOGGER.warning(
+                "legacy 设备电池数据格式错误: %s，值: %r",
+                e, payload[ATTR_BATTERY])
+    return attributes
 
 
 class _ProtocolMixin:
@@ -402,12 +434,7 @@ class _ProtocolMixin:
                         return
                     
                     status = payload.get("status", "unknown")
-                    attributes = {}
-                    
-                    if ATTR_POSITION in payload:
-                        attributes[ATTR_POSITION] = payload[ATTR_POSITION]
-                    if ATTR_BATTERY in payload:
-                        attributes[ATTR_BATTERY] = payload[ATTR_BATTERY]
+                    attributes = _legacy_status_attributes(payload)
                     
                     self._schedule_async_task(
                         self.device_manager.update_device_status(device_sn, status, attributes)

@@ -2627,7 +2627,7 @@ def test_b7_loadgateways_loop_skips_disabled_entries():
 
 def test_b7b_loadgatewaydevices_entry_guard():
     body = _extract_js_func("loadGatewayDevices")
-    assert "if (DISABLED_ENTRIES[entryId]) return;" in body, \
+    assert "if (DISABLED_ENTRIES[entryId]) return true;" in body, \
         "loadGatewayDevices 入口闸丢了——这才是拦住三条刷新路径的那一道（B-7）"
     rc, out = _node_run(_B7_HEAD + "\n" + body + "\n" + _B7_GUARD_TAIL)
     assert rc == 0 and "OK" in out, "loadGatewayDevices 真跑不符：\n%s" % out
@@ -2639,7 +2639,7 @@ def test_b7_probe_catches_the_guard_removal():
     写成循环是为了让"哪一道闸失去抓手"直接落在断言消息里，而不是只报一条泛红。
     """
     cases = [
-        ("loadGatewayDevices", "if (DISABLED_ENTRIES[entryId]) return;",
+        ("loadGatewayDevices", "if (DISABLED_ENTRIES[entryId]) return true;",
          _B7_GUARD_TAIL, "入口闸（:807）"),
         ("loadGateways", "if (DISABLED_ENTRIES[entry.entry_id]) continue;",
          _B7_TAIL, "重建循环的 continue（:737）"),

@@ -43,7 +43,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 JS = (ROOT / "www" / "js" / "huijian.js").read_text(encoding="utf-8")
 
-FUNC = "updateGatewayDevices"
+FUNC = "_updateGatewayDevicesNow"
 _DEF_RE = re.compile(r"(?:async\s+)?function\s+" + re.escape(FUNC) + r"\s*\(")
 
 
@@ -171,6 +171,9 @@ const DISABLED_ENTRIES = {};
 // v1.8.5（审计 G-4）：同款模块级全局——降级渲染登记、无感刷新消费的整建标记。
 // 漏补即 ReferenceError 被 catch 吞掉，场景 A/B/C 会集体假红（桩缺面，不是缺陷）。
 const PENDING_REBUILD = {};
+// v2.0.3（2026-12-12 P3）：整建节流状态——被测函数现在读这两个模块级常量。
+const REBUILD_MIN_INTERVAL = 10000;
+const REBUILD_LAST = {};
 """
 
 HARNESS_TAIL = """
@@ -189,7 +192,7 @@ function subs() {
   STATES = [{ entity_id: GW_ONLINE_ENTITY, state: 'on' },
             { entity_id: 'cover.sub_dev_1_cover', state: 'open' }];
   resetProbe();
-  await updateGatewayDevices(ENTRY, GW_SN);
+  await _updateGatewayDevicesNow(ENTRY, GW_SN);
 
   want(probe.loadDeviceState.length >= 1,
        'A: 无感刷新必须至少更新 1 个设备状态（实测 0 ⇒ await 后重取那两行抛了错被吞）: '
@@ -217,7 +220,7 @@ function subs() {
   STATES = [{ entity_id: GW_ONLINE_ENTITY, state: 'on' },
             { entity_id: 'cover.sub_dev_1_cover', state: 'closed' }];
   resetProbe();
-  await updateGatewayDevices(ENTRY, GW_SN);
+  await _updateGatewayDevicesNow(ENTRY, GW_SN);
 
   want(probe.loadDeviceState.length === SUB_IDS.length,
        'B: 旧 API 路径也要逐设备更新（应 ' + SUB_IDS.length + ' 次）: '
@@ -233,7 +236,7 @@ function subs() {
   // 判据是模块级 DISABLED_ENTRIES，所以桩里必须真设真清。
   resetProbe();
   DISABLED_ENTRIES[ENTRY] = 1;
-  await updateGatewayDevices(ENTRY, GW_SN);
+  await _updateGatewayDevicesNow(ENTRY, GW_SN);
   want(probe.haApi.length === 0,
        'C: 禁用条目不得再打任何 HA API（白打 /devices + /states）: ' + JSON.stringify(probe.haApi));
   want(probe.loadDeviceState.length === 0,
@@ -245,7 +248,7 @@ function subs() {
   delete DISABLED_ENTRIES[ENTRY];
   // 反向半条：清掉标记后必须**照常**刷新（否则"C 通过"只是因为整条函数没跑）
   resetProbe();
-  await updateGatewayDevices(ENTRY, GW_SN);
+  await _updateGatewayDevicesNow(ENTRY, GW_SN);
   want(probe.loadDeviceState.length === SUB_IDS.length,
        'C2: 未禁用的条目仍要逐设备更新（反向半条，防 C 靠"什么都不做"蒙过）: '
        + JSON.stringify(probe.loadDeviceState));
@@ -259,17 +262,29 @@ function subs() {
   // 真设真清，并配反向半条 D2：没有标记时同集合不得无谓整建（每 30s 重建＝面板自造抖动）。
   resetProbe();
   PENDING_REBUILD[ENTRY] = true;
-  await updateGatewayDevices(ENTRY, GW_SN);
+  await _updateGatewayDevicesNow(ENTRY, GW_SN);
   want(probe.rebuild >= 1,
        'D: 有降级标记时即使 id 集合未变也必须整建一次（rebuild=' + probe.rebuild
        + '；0 ⇒ 假能力声明与丢失的滑块回不来）');
   delete PENDING_REBUILD[ENTRY];
   resetProbe();
-  await updateGatewayDevices(ENTRY, GW_SN);
+  await _updateGatewayDevicesNow(ENTRY, GW_SN);
   want(probe.rebuild === 0,
        'D2: 标记清掉后同集合不得再整建（反向半条，防"改成每轮都重建"蒙过 D）: '
        + probe.rebuild);
 
+  // ── 场景 E（2026-12-12 P3）：整建节流窗内必须继续无感更新，不许冻住数据 ──
+  resetProbe();
+  PENDING_REBUILD[ENTRY] = true;
+  REBUILD_LAST[ENTRY] = performance.now();
+  await _updateGatewayDevicesNow(ENTRY, GW_SN);
+  want(probe.rebuild === 0,
+       'E: 节流窗内不该再整建（rebuild=' + probe.rebuild + '）');
+  want(probe.loadDeviceState.length === SUB_IDS.length,
+       'E: 节流窗内必须继续走 /states 无感更新（实测 ' + probe.loadDeviceState.length
+       + ' 次；0 ⇒ 修闪屏把数据新鲜度也一起冻住了）');
+  delete PENDING_REBUILD[ENTRY];
+  delete REBUILD_LAST[ENTRY];
   if (bad) { console.log('updateGatewayDevices 真跑: ' + bad + ' 处不符'); process.exit(1); }
   console.log('OK');
 })();
@@ -337,9 +352,9 @@ def test_probe_catches_the_disabled_entry_leak():
     的探针已经失真（比如 DISABLED_ENTRIES 变成了生产里根本不读的摆设）。
     """
     body = _extract()
-    mutant = body.replace("if (DISABLED_ENTRIES[entryId]) return;", "")
+    mutant = body.replace("if (DISABLED_ENTRIES[entryId]) return true;", "")
     assert mutant != body, \
-        "变异没生效：updateGatewayDevices 里已无 `if (DISABLED_ENTRIES[entryId]) return;`" \
+        "变异没生效：updateGatewayDevices 里已无 `if (DISABLED_ENTRIES[entryId]) return true;`" \
         "——闸被改名/挪走/删掉了，B-7 的守卫与这条钉一起失效，必须重写"
     rc, out, err = _run(_script(mutant))
     assert not (rc == 0 and "OK" in out), \
@@ -355,9 +370,9 @@ def test_probe_catches_the_pending_rebuild_leak():
     id 集合未变时就不整建，D 必须红；哪天这条变异不再变红，说明 D 的探针失真。
     """
     body = _extract()
-    mutant = body.replace("|| PENDING_REBUILD[entryId]", "")
+    mutant = body.replace("if (PENDING_REBUILD[entryId]) {", "if (false) {")
     assert mutant != body, \
-        "变异没生效：updateGatewayDevices 里已无 `|| PENDING_REBUILD[entryId]`" \
+        "变异没生效：updateGatewayDevices 里已无 `if (PENDING_REBUILD[entryId]) {`" \
         "——标记判据被改名/挪走/删掉了，G-4 的自愈与这条钉一起失效，必须重写"
     rc, out, err = _run(_script(mutant))
     assert not (rc == 0 and "OK" in out), \

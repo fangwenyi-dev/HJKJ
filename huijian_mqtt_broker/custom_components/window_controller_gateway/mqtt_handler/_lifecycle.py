@@ -5,6 +5,7 @@ v1.6.25 拆包：代码自 mqtt_handler.py 单文件**逐字原样搬移**，禁
 """
 import logging
 import asyncio
+import concurrent.futures
 import random
 import time
 import weakref
@@ -394,13 +395,33 @@ class _LifecycleMixin:
         # 003 绑定/代答派发）不得活到 cleanup 之后去写已清空的 device_manager
         # /注册表（同族 P1 定案；_closing 门旧版只罩住重连路径）。
         # 当前任务自身若在被派发集中（罕见自引用）跳过自我等待防死锁。
+        #
+        # 2026-12-12（P1 复审）：`_dispatch_tasks` 是**混合类型**集合。HA 的
+        # `mqtt.async_subscribe` 对普通同步回调（handle_gateway_response 没有
+        # @callback）判为 HassJobType.Executor ⇒ 回调在 executor 线程执行
+        # （HA 2026.1.3 client.py:905 / core.py:733）⇒ `_schedule_async_task`
+        # 走 run_coroutine_threadsafe 分支，登记的是 concurrent.futures.Future。
+        # 旧实现把它们直接丢给 asyncio.gather ⇒ TypeError；异常逃出 cleanup，
+        # unload 记失败、条目半死，并触发 hub 空快照（见 __init__ unload 链）。
+        # asyncio.Future/Task 直接 gather；concurrent Future 先 wrap_future
+        # 再 gather——两者都在本协程内可等待，且取消语义一致。
         _cur = asyncio.current_task()
-        _pending = [f for f in list(getattr(self, "_dispatch_tasks", ()))
-                    if f is not _cur]
-        for _f in _pending:
+        _pending_tasks = []
+        _pending_thread_futures = []
+        for _f in list(getattr(self, "_dispatch_tasks", ())):
+            if _f is _cur:
+                continue
             _f.cancel()
-        if _pending:
-            await asyncio.gather(*_pending, return_exceptions=True)
+            if isinstance(_f, concurrent.futures.Future):
+                _pending_thread_futures.append(_f)
+            else:
+                _pending_tasks.append(_f)
+        if _pending_tasks or _pending_thread_futures:
+            _awaitables = list(_pending_tasks)
+            _awaitables.extend(
+                asyncio.wrap_future(f) for f in _pending_thread_futures
+            )
+            await asyncio.gather(*_awaitables, return_exceptions=True)
         # 配对超时句柄
         if self.pairing_timeout_handle:
             try:

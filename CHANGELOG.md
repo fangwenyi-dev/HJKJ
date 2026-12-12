@@ -3,6 +3,72 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.0.3] - 2026-12-12 · 第八轮审计修复：卸载链/云端快照/面板真实性 + 8 条 P3
+
+**动集成 Python（卸载链 / hub 快照 / ack / 持久化 / legacy 键）与 Web 面板
+（刷新串行化 / 整建节流 / 单调钟），不动协议命令值、实体 ID、配对流程、
+5002/5005 能力与任何配置项。** 升级后重启 HA 生效；浏览器强刷一次。
+
+### 背景
+
+v2.0.2 发布后做第八轮只读复审（三个子代理并行 + 主审逐条回源码）。候选 13 条，
+确认 1 条 P1、2 条 P2、9 条 P3；其中 1 条（send_command 取消）复核为不可达
+死代码，撤回不修。其余全部收口，并补 18 条回归钉。
+
+### 修复
+
+- **P1（卸载链）**：`_dispatch_tasks` 混装 `asyncio.Task` 与
+  `concurrent.futures.Future`。HA 的 `mqtt.async_subscribe` 对普通同步回调判
+  `HassJobType.Executor`，回调在线程池执行 ⇒ `run_coroutine_threadsafe` 登记的
+  是 concurrent Future；旧 `cleanup()` 直接 `asyncio.gather(*_pending)` 抛
+  `TypeError`，卸载失败并留下半死条目。修法：按类型分流，concurrent Future 先
+  `asyncio.wrap_future` 再 gather。
+- **P2-1（云端快照）**：卸载失败时条目数据不 pop、但 `device_manager.cleanup()`
+  已清空设备表；旧 `_hub_managers()` 仍把它算作已挂 manager ⇒ `expected==len`
+  成立 ⇒ 空设备表被当权威全量上行，hub 按键集淘汰会删掉该网关全部云端设备。
+  修法：新增 manager `_closed` 销毁位，`_hub_managers()` 与
+  `build_state_snapshot()` 双处排除。
+- **P2-2（面板新鲜度）**：`silentRefresh` 在 `/devices`、`/states` 失败时仍推进
+  “更新于 hh:mm”，陈旧数据被伪装成刚更新、且永不转“已过期”。修法：
+  `loadGatewayDevices` / `updateGatewayDevices` / `loadGateways` 返回真实成败，
+  只有本轮全部读到 `/devices` 与 `/states` 才 mark；手动刷新成功同样 mark。
+- **P3-4（ack）**：005 的 ack 在 `finally` 里，发布失败会逃逸成任务异常并回滚
+  去重；001 的 ack 失败会跳过 `update_gateway_status("online")`。两处都改为
+  “ack 失败只 warning、本帧照常”，与 002 的 v1.8.4 口径对齐。
+- **P3-6（改名别名）**：`aliases=` 是全量替换，旧实现只传一条派生别名 ⇒ 用户
+  在实体设置里自加的语音别名被静默清掉。改为读现有别名、只替换旧派生项、
+  保留用户项。
+- **P3-7（持久化记账）**：失败槽只在 `take` 时清，成功写盘后仍可能报上一次
+  “未落盘”。改为 `_do_save` 入口按次清槽、失败再写。
+- **P3-8/9/10（面板刷新）**：设备刷新改串行队列 + 同 entry 在飞去重（慢 HA 下
+  旧响应不再覆盖新值）；`PENDING_REBUILD` 整建重试 10s 节流（节流窗内仍走
+  `/states` 无感更新，不冻数据）；落定期截止/去重改 `performance.now()`，
+  NTP/手工校时不再延长或压制窗口。
+- **P3-11（hub 端点）**：`resolve_hub_base()` 统一去尾斜杠，`hub_base` 写成
+  `https://hub/` 时不再每次 ensure 都判“端点变了”并重建长连。
+- **P3-12（legacy 键）**：legacy `device_status` 写的 `position`/`battery` 无人
+  读（实体读 `r_travel`/`voltage`）⇒ 老格式固件位置/电量永远不更新。归一为
+  `r_travel` 与 `voltage`（battery raw ÷10、有限数校验）。
+
+### 撤回
+
+- **send_command 吞取消**：复核发现 `is_offline_allowed_command` 对所有
+  `valid_commands` 恒真，重连等待分支不可达；不是真实可达 bug，产品代码保持
+  原样，未改。
+
+### 验证
+
+- 新增 `tests/test_audit_2026_12_12_gateway_fixes.py`（12 钉，含 P1 线程派发
+  根因、hub 空快照、005/001 ack、别名、持久化槽、legacy 归一）与
+  `tests/test_audit_2026_12_12_refresh_fixes.py`（6 钉，含 node 真跑串行队列、
+  节流窗内仍更新、单调钟）。
+- 既有实现锚点同步更新 5 处（`test_v1755` 行为体改指 `_updateGatewayDevicesNow`
+  并新增“节流窗内不冻数据”场景；B7/mobile/v1731/refresh cadence 只改抽取锚点）。
+- 本地全量：**1991 passed / 17 failed**，17 条与改动前同机基线逐条同名
+  （Windows `bash` 桩 / `/proc` / peer 仓库缺失的环境性失败，非产品断言）；
+  定向 12 套件 **192 passed**；`ruff F,E9,B`、`compileall`、`node --check`、
+  `git diff --check` 全绿。CI（Linux）与真机 smoke 由发布流程执行。
+
 ## [2.0.2] - 2026-11-20 · 面板刷新节奏：命令后落定期快刷 + 切回前台补刷（只修 ①③）
 
 **只动 Web 面板前端三文件（`huijian.js` / `index.html` / `huijian.css`），不动

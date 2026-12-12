@@ -167,6 +167,7 @@ function updateGatewayDevices(entryId, sn) { updates.push([entryId, sn]); }
 const GATEWAY_SN_BY_ENTRY = { e1: 'SN-1' };
 let now = 1000000;
 Date.now = () => now;
+performance.now = () => now;
 let _silentRefreshing = false;
 """ + "\n".join(_body(n) for n in NEW_FUNCS) + """
 let bad = [];
@@ -246,6 +247,7 @@ function updateGatewayDevices() {}
 const GATEWAY_SN_BY_ENTRY = {};
 let now = 5000000;
 Date.now = () => now;
+performance.now = () => now;
 """ + "\n".join(_body(n) for n in NEW_FUNCS) + """
 let bad = [];
 function want(cond, msg) { if (!cond) bad.push(msg); }
@@ -277,6 +279,7 @@ const els = { panelSyncTip: { textContent: '', className: '' } };
 const document = { hidden: false, getElementById: (id) => els[id] || null };
 let now = 1700000000000;
 Date.now = () => now;
+performance.now = () => now;
 """ + "\n".join(_body(n) for n in NEW_FUNCS) + """
 let bad = [];
 function want(cond, msg) { if (!cond) bad.push(msg); }
@@ -318,14 +321,24 @@ def test_sync_tip_dom_and_css_surfaces_exist():
 
 
 def test_panel_timestamp_advances_only_after_data_landed():
-    """时间戳只能在数据真落地之后推进：失败时前进＝把陈旧数据伪装成刚更新。"""
+    """时间戳只能在数据真落地之后推进：失败时前进＝把陈旧数据伪装成刚更新。
+
+    2026-12-12（P2）后有两处推进：整建分支（loadGateways 的返回值）与
+    常规循环末尾（逐台 updateGatewayDevices 的返回值汇总）。判据不再是
+    "只许一处"，而是**每一处都必须被成功条件包住**——无条件的推进
+    才是把陈旧数据伪装成刚更新。
+    """
     body = _body("silentRefresh")
     marks = [m.start() for m in re.finditer(r"markPanelSynced\(\);", body)]
-    assert len(marks) == 1, \
-        "silentRefresh 里 markPanelSynced() 出现 %d 次（应恰 1 处：成功路径末尾）" % len(marks)
+    assert len(marks) == 2, \
+        "silentRefresh 里 markPanelSynced() 出现 %d 次（应 2 处：整建成功 / 逐台成功）" % len(marks)
+    for pos in marks:
+        prefix = body[max(0, pos - 120):pos]
+        assert ("if (ok) " in prefix) or ("if (allOk) " in prefix), \
+            "存在无成功条件的 markPanelSynced()：HA 拉不动时也会显示「刚更新过」"
     landed = body.index("await updateGatewayDevices(entryId, gatewaySn);")
-    assert marks[0] > landed, \
-        "markPanelSynced() 在设备更新之前就推进时间戳了——HA 拉不动时也会显示「刚更新过」"
+    assert marks[-1] > landed, \
+        "末次 markPanelSynced() 在设备更新之前就推进时间戳了"
     started = body.index("renderSyncTip();")
     assert started < landed, \
         "本轮开头的 renderSyncTip() 不在前段——失败时用户看不到「这屏是旧的」"

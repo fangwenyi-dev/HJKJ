@@ -67,6 +67,12 @@ class WindowControllerDeviceManager:
         # 两个协程可能读到相同数量 → 编号重复。计数器自增在事件循环内
         # 原子完成（同步方法、无 await 间隙），编号唯一。
         self._next_device_number = 1
+        # v2.0.3（2026-12-12 P2）：管理器销毁位。cleanup() 会清空 devices，
+        # 但条目卸载失败时 hass.data 里的这个对象仍会被 `_hub_managers()`
+        # 采纳；一个"活着但设备表已空"的 manager 被当成权威全量上行，
+        # hub 会按本批键集删掉该网关的全部设备。销毁位是唯一能区分
+        # "真没有设备"与"这个对象已被清空"的判据。
+        self._closed = False
     
     def _load_manually_removed_devices(self) -> set:
         """从持久化存储中加载手动删除的设备SN列表"""
@@ -1130,10 +1136,20 @@ class WindowControllerDeviceManager:
             # 兼容新旧 HA 的 entity 查找（2026-08-28 修复 registry 同步/异步过渡）
             entity_id = await _aget_eid(self.hass, "button", unique_id)
             if entity_id:
+                # 2026-12-12（P3）：aliases= 是**全量替换**语义（HA
+                # EntityRegistry.async_update_entity 直接赋新集合）。旧实现
+                # 只传一条派生别名 ⇒ 用户在实体设置里自加的语音别名被静默
+                # 清掉，且零日志。现在读现有集合：只摘掉"旧名 + 按钮"这条
+                # 派生项，保留用户项，再加新派生项。
+                entity_entry = entity_registry.async_get(entity_id)
+                aliases = set(getattr(entity_entry, "aliases", set()) or set()) \
+                    if entity_entry is not None else set()
+                aliases.discard(f"{old_name} {button_name}")
+                aliases.add(f"{new_name} {button_name}")
                 await _call_reg(
                     entity_registry.async_update_entity,
                     entity_id,
-                    aliases={f"{new_name} {button_name}"}
+                    aliases=aliases
                 )
                 _LOGGER.debug(
                     "已更新设备 %s 的 %s 按钮别名: %s",
@@ -1338,6 +1354,10 @@ class WindowControllerDeviceManager:
     async def cleanup(self):
         """清理资源"""
         _LOGGER.info("清理设备管理器资源")
+        # 2026-12-12（P2）：销毁位必须在**首个 await 之前**置位——cleanup 自身
+        # 可能被取消，之后条目卸载仍可能失败；只要本对象已被清过，就不能再
+        # 被 hub 当成"设备表为空的权威快照"（否则云端会把设备全删）。
+        self._closed = True
         # P1 修复：取消并 await 所有后台任务，避免任务在 cleanup 后访问已清理的状态
         # v1.6.11（审计 #3）：两个循环都遍历**快照**——任务完成时的
         # add_done_callback(remove)（见 :166）会在第二个循环 await 让出控制权

@@ -629,7 +629,7 @@ class TestConstAndWebuiPins:
             "D-2：/states 失败降级分支仍要回填既有元素"
         assert "PENDING_REBUILD[entryId] = true;" in js, \
             "G-4：降级渲染必须登记整建标记，否则假能力声明与滑块丢失永不自愈"
-        assert "PENDING_REBUILD[entryId]" in js.split("async function updateGatewayDevices")[1], \
+        assert "PENDING_REBUILD[entryId]" in js.split("async function _updateGatewayDevicesNow")[1], \
             "G-4：silentRefresh 必须消费整建标记（id 集合未变也要重建）"
         assert "delete PENDING_REBUILD[entryId];" in js, \
             "G-4：整建成功必须清标记，否则每轮都重建（性能回退）"

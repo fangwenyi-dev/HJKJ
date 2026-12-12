@@ -28,7 +28,7 @@ class TestNoFlickerAfterControl:
 
     def test_silent_update_has_rebuild_escalation(self):
         # 静默版必须自带集合变化升级重建，否则新设备永远等不到（v1.6.6 教训）
-        body = JS[JS.index("async function updateGatewayDevices"):]
+        body = JS[JS.index("async function _updateGatewayDevicesNow"):]
         body = body[:body.index("async function", 10)]
         assert "serverIds !== renderedIds" in body, "设备增删须自动升级完整重建"
 

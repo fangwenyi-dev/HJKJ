@@ -84,7 +84,12 @@
             _refreshAllBusy = true;
             try {
                 await checkServiceStatus();
-                await loadGateways();
+                // 2026-12-12（P2）：手动/初始化刷新成功后同样推进新鲜度。
+                // 旧实现只在 silentRefresh 末尾 mark ⇒ 刚点完「更新」的面板
+                // 仍挂着上一次的时间戳（超过 120s 还显示「已过期」），
+                // 与事实相反。loadGateways 现在返回"本轮是否真拿到数据"。
+                const loaded = await loadGateways();
+                if (loaded) markPanelSynced();
                 await loadRemoteControl();
             } finally {
                 _refreshAllBusy = false;
@@ -127,8 +132,25 @@
         // 运动态从 HA 侧根本读不到；本机能确知的信号只有"我刚按过"。
         const SETTLE_STEP_MS = 2000;      // 落定期内部轮询间隔
         const SETTLE_SPAN_MS = 24000;     // 落定期时长（> 最长物理行程，留余量）
-        const SETTLE_FAST_UNTIL = {};     // entryId → 截止时间戳（ms）
+        // v2.0.3（2026-12-12 P3）：截止/去重一律用**单调时钟**（performance.now）。
+        // 旧实现用 Date.now：NTP/手工校时把钟往回拨，截止时间会被推到未来
+        // （回拨 1h 就是 1h 的 2s 轮询），切回补刷的去重窗也会被压住。
+        // performance.now() 不受墙钟调整影响；页面可见期它是单调递增的。
+        const SETTLE_FAST_UNTIL = {};     // entryId → 截止时刻（performance 毫秒）
         let _settleTimer = null;          // 落定期自续 setTimeout 句柄
+        // v2.0.3（2026-12-12 P3）：设备刷新串行队列 + 每 entry 在飞去重。
+        // 落定期 2s 一拍，而一次 /devices+/states 在慢 HA 上可能 >2s；旧实现
+        // 直接并发发请求，旧响应会后到并把新值覆盖回去（滑块回跳），
+        // 30s silentRefresh 也能与落定期重叠。现在所有设备刷新共用一条
+        // promise 链，同一 entry 在飞时不重复排队（下一拍直接复用结果）。
+        let _deviceRefreshQueue = Promise.resolve();
+        const _deviceRefreshInFlight = {};
+        // v2.0.3（2026-12-12 P3）：降级整建的节流。PENDING_REBUILD 在 /states
+        // 失败时登记，而落定期每 2s 都会看到它并再整建一次（24s 内最多 12 次
+        // innerHTML 重建 = 手机端每 2s 闪一下）。只允许每 REBUILD_MIN_INTERVAL
+        // 重试一次；真正的数据更新仍走无感路径。
+        const REBUILD_MIN_INTERVAL = 10000;
+        const REBUILD_LAST = {};
         // v2.0.2 ③：面板数据最后一次刷新的时刻（ms），驱动"网关与子设备"标题
         // 里那句新鲜度提示——后台标签切回来时，用户得先看见"刚才那段是旧的"，
         // 才不会被一瞬间的旧进度骗过去。
@@ -137,13 +159,13 @@
 
         function armSettleWindow(entryId) {
             if (!entryId) return;
-            SETTLE_FAST_UNTIL[entryId] = Date.now() + SETTLE_SPAN_MS;
+            SETTLE_FAST_UNTIL[entryId] = performance.now() + SETTLE_SPAN_MS;
             if (_settleTimer === null) _settleTimer = setTimeout(settleTick, SETTLE_STEP_MS);
         }
 
         function settleTick() {
             _settleTimer = null;
-            const now = Date.now();
+            const now = performance.now();
             const live = [];
             for (const id of Object.keys(SETTLE_FAST_UNTIL)) {
                 if (SETTLE_FAST_UNTIL[id] > now) live.push(id);
@@ -153,7 +175,8 @@
             // 后台标签不空转：窗口到点后不再自续，切回来由 kickOnReturn 补一轮
             if (document.hidden) return;
             if (_silentRefreshing) { _settleTimer = setTimeout(settleTick, SETTLE_STEP_MS); return; }
-            // 只刷落定期内的条目，且只走无感路径（不重建 DOM、不整页闪）
+            // 只刷落定期内的条目，且只走无感路径（不重建 DOM、不整页闪）。
+            // updateGatewayDevices 内部有串行队列 + 在飞去重，2s 一拍不会叠请求。
             for (const id of live) updateGatewayDevices(id, GATEWAY_SN_BY_ENTRY[id] || '');
             _settleTimer = setTimeout(settleTick, SETTLE_STEP_MS);
         }
@@ -178,7 +201,7 @@
 
         function kickOnReturn() {
             if (document.hidden) return;
-            const now = Date.now();
+            const now = performance.now();
             if (now - _lastKickAt < 1500) return;   // 同一次切回只补一轮
             _lastKickAt = now;
             renderSyncTip();                        // 先把"刚才那段是旧的"摆到用户眼前
@@ -763,17 +786,21 @@
                 if (gwItems.length === 0) needRebuild = true;
                 // 有卡片：检测失败视为"无增删"，继续走下方状态更新
             }
-            if (needRebuild) { await loadGateways(); return; }
+            if (needRebuild) { const ok = await loadGateways(); if (ok) markPanelSynced(); return; }
             if (gwItems.length === 0) return; // 无网关且无卡片：无事可做
+            let allOk = true;
             for (const gwItem of gwItems) {
                 const entryId = gwItem.id.replace('gw-', '');
                 const gatewaySn = GATEWAY_SN_BY_ENTRY[entryId] || '';
-                await updateGatewayDevices(entryId, gatewaySn);
+                const ok = await updateGatewayDevices(entryId, gatewaySn);
+                if (!ok) allOk = false;
             }
             // v2.0.2 ③：这一轮数据真的落地了 ⇒ 记新鲜度时刻（标题旁那句
             // 「更新于 hh:mm」跟着走）。放在成功路径末尾而不是开头：失败时
             // 时间戳不许前进，否则"看起来刚更新过"正是最坏的一种骗。
-            markPanelSynced();
+            // 2026-12-12（P2）：`updateGatewayDevices` 现在返回真实成败，
+            // 只有每一台都读到 /devices 与 /states 才推进。
+            if (allOk) markPanelSynced();
             } finally {
                 _silentRefreshing = false;
             }
@@ -976,9 +1003,10 @@
                 for (const k of Object.keys(ENTRY_SIG)) delete ENTRY_SIG[k];
                 if (!entries || entries.length === 0) {
                     container.innerHTML = '<div class="empty-state"><div class="icon">📡</div><p>暂无网关</p><p class="hint">LoRa 网关上电后自动发现，或手动添加集成</p></div>';
-                    return;
+                    return true;   // 拿到了"零网关"这个事实，算一轮成功
                 }
                 let html = '';
+                let ok = true;
                 for (const entry of entries) {
                     ENTRY_SIG[entry.entry_id] = entryRenderSig(entry);
                     // v1.7.33：与 :176-177 的 MQTT 条目同口径——禁用条目不再当
@@ -1006,8 +1034,11 @@
                     // 灰徽标"已被用户禁用"配一排活按钮，点下去恒 4xx。
                     GATEWAY_SN_BY_ENTRY[entry.entry_id] = (entry.data && entry.data.gateway_sn) || '';
                     if (DISABLED_ENTRIES[entry.entry_id]) continue;
-                    await loadGatewayDevices(entry.entry_id, GATEWAY_SN_BY_ENTRY[entry.entry_id]);
+                    if (!(await loadGatewayDevices(entry.entry_id, GATEWAY_SN_BY_ENTRY[entry.entry_id]))) {
+                        ok = false;
+                    }
                 }
+                return ok;
             } catch (e) {
                 // v1.7.18（第 7 轮审计 BUG-19）：区分超时/断连/权限——旧版
                 // 12s 超时（HA 挂起/负载高）与 5xx 全提示"确保走侧边栏"，
@@ -1021,6 +1052,7 @@
                     container.innerHTML = '<div class="empty-state"><div class="icon">📡</div><p>无法连接 HA API</p><p class="hint">' + escapeHtml(_msg) + '（请确认 HA 正在运行、本页面经 HA 侧边栏打开）</p></div>';
                 }
                 container.innerHTML += '<div class="info-box"><h3>使用说明</h3><p>1. 重启 HA → 添加「慧尖」集成<br>2. 在网关设备上点击「配对」按钮添加子设备<br>3. 在 HA 设备页面控制子设备</p></div>';
+                return false;
             }
         }
 
@@ -1075,20 +1107,20 @@
             // 除 loadGateways 的重建循环外，30s silentRefresh（按已渲染卡片调
             // updateGatewayDevices，设备集合一变即升级为完整重建）与配对/状态的
             // 延时刷新都汇聚到这里，而它们手上只有 entryId、拿不到 entry 对象。
-            if (DISABLED_ENTRIES[entryId]) return;
+            if (DISABLED_ENTRIES[entryId]) return true;
             // v1.7.33：let + await 后重取——手动刷新/静默刷新/配对后重建会在
             // 让出点整体重建容器，旧引用写回落在孤儿节点上（列表停在 spinner
             // 直到下一轮 30s 自愈）。每次 await 后按 id 重取，取不到即放弃本轮。
             let deviceListEl = document.getElementById('devices-' + entryId);
             let statusEl = document.getElementById('gw-status-' + entryId);
-            if (!deviceListEl) return;
+            if (!deviceListEl) return false;
             try {
                 const resp = await haApi('/window_controller_gateway/devices?config_entry_id=' + entryId);
                 if (!resp.ok) throw new Error('HA API ' + resp.status);
                 const devices = await resp.json();
                 deviceListEl = document.getElementById('devices-' + entryId);
                 statusEl = document.getElementById('gw-status-' + entryId);
-                if (!deviceListEl) return;
+                if (!deviceListEl) return false;
                 if (!devices || devices.length === 0) {
                     deviceListEl.innerHTML = '<p class="empty-hint">暂无子设备，点击「配对」按钮添加</p>';
                     // v1.7.12（第 6 轮审计 M-1）：'offline' 红标改 'unknown'——
@@ -1096,7 +1128,7 @@
                     // "无数据"≠"离线"。v1.7.11 awaiting 条目/在线但未配
                     // 子设备的网关此前必现假红「离线」。
                     updateGatewayStatus(statusEl, 'unknown');
-                    return;
+                    return true;   // 读到"零子设备"这个事实，算成功
                 }
                 let subDevices = [];
                 let gwDevice = null;
@@ -1122,7 +1154,7 @@
                     const states = await stateResp.json();
                     deviceListEl = document.getElementById('devices-' + entryId);
                     statusEl = document.getElementById('gw-status-' + entryId);
-                    if (!deviceListEl) return;
+                    if (!deviceListEl) return false;
                     // 网关在线状态：优先用 API 的 gateway_online 字段
                     // （mqtt_handler.connected 实时值 = 收到网关上报即在线），
                     // 不依赖 binary_sensor 实体（实体未创建/匹配失败时不再显示"未知"）。
@@ -1138,7 +1170,7 @@
                     updateGatewayStatus(statusEl, gwStatus);
                     if (subDevices.length === 0) {
                         deviceListEl.innerHTML = '<p class="empty-hint">暂无子设备，点击「配对」按钮添加</p>';
-                        return;
+                        return true;
                     }
                     let html = '';
                     for (const dev of subDevices) html += renderDevice(dev, entryId, states);
@@ -1146,6 +1178,8 @@
                     for (const dev of subDevices) loadDeviceState(dev, states);
                     // v1.8.5（审计 G-4）：整建成功 ⇒ 清降级标记（否则每轮都整建）。
                     delete PENDING_REBUILD[entryId];
+                    delete REBUILD_LAST[entryId];
+                    return true;
                 } catch (e) {
                     // 状态获取失败：仍用 API 的 gateway_online（若有）显示网关在线状态
                     if (gwDevice && typeof gwDevice.gateway_online === 'boolean') {
@@ -1155,7 +1189,7 @@
                     }
                     if (subDevices.length === 0) {
                         deviceListEl.innerHTML = '<p class="empty-hint">暂无子设备，点击「配对」按钮添加</p>';
-                        return;
+                        return false;   // /states 失败：没读到状态，本轮不算新鲜
                     }
                     let html = '';
                     for (const dev of subDevices) html += renderDevice(dev, entryId, []);
@@ -1171,37 +1205,59 @@
                     // 让"不支持百分比定位"与滑块状态回到真值。
                     PENDING_REBUILD[entryId] = true;
                     for (const dev of subDevices) loadDeviceState(dev, []);
+                    return false;   // 降级渲染：状态没读到，本轮不算新鲜
                 }
             } catch (e) {
                 deviceListEl.innerHTML = '<p class="err-text">加载设备失败: ' + escapeHtml(e.message) + '</p>';
+                return false;
             }
+        }
+
+        // v2.0.3（2026-12-12 P3）：所有设备刷新统一走这条串行队列。
+        // - 同一 entry 在飞时不重复排队（落定期 2s 一拍 + 30s 静默刷新 +
+        //   命令后的 2s 刷新都可能同时命中同一张卡；旧实现并发发请求，
+        //   旧响应后到会把新位置盖回去）。
+        // - 不同 entry 之间也串行，避免一次 /states 全量被多份并发拉取。
+        // 返回 _updateGatewayDevicesNow 的 boolean（本轮是否真拿到数据）。
+        function updateGatewayDevices(entryId, gatewaySn) {
+            if (_deviceRefreshInFlight[entryId]) return _deviceRefreshInFlight[entryId];
+            const run = () => _updateGatewayDevicesNow(entryId, gatewaySn);
+            // `.catch` 把异常收敛为 false：调用方有 await 的、也有 setTimeout
+            // 里裸调的；后者没人接 rejection，不能把面板抛成 unhandled。
+            const p = _deviceRefreshQueue.then(run, run).catch(() => false);
+            _deviceRefreshInFlight[entryId] = p;
+            p.then(() => {
+                if (_deviceRefreshInFlight[entryId] === p) delete _deviceRefreshInFlight[entryId];
+            });
+            _deviceRefreshQueue = p;
+            return p;
         }
 
         // 无感刷新：获取最新设备数据，只更新状态值，不重建 DOM
         // 与 loadGatewayDevices 的区别：不 innerHTML 重建，只 loadDeviceState 更新
-        async function updateGatewayDevices(entryId, gatewaySn) {
+        async function _updateGatewayDevicesNow(entryId, gatewaySn) {
             // 审计 2026-09-30 B-7：silentRefresh 是按**已渲染的卡片**遍历的，
             // 禁用卡片也在其中；不在此拦则每轮都为禁用条目白打 /devices（+ /states），
             // 且设备集合一旦变化就升级为重建——虽被 loadGatewayDevices 的闸挡回，
             // 请求已经发出去了。同一判据在两个入口都要生效。
-            if (DISABLED_ENTRIES[entryId]) return;
+            if (DISABLED_ENTRIES[entryId]) return true;
             // v1.7.55：let + await 后重取——与 loadGatewayDevices（:780-781）同款。
             // 此处原为 const，:926-927 给 const 重赋值抛 TypeError，被 :943 的 catch
             // 静默吞掉 ⇒ 网关徽标与逐设备状态更新永久执行不到（面板值冻结到手动 F5）。
             let deviceListEl = document.getElementById('devices-' + entryId);
             let statusEl = document.getElementById('gw-status-' + entryId);
-            if (!deviceListEl) return;
+            if (!deviceListEl) return false;
             try {
                 const resp = await haApi('/window_controller_gateway/devices?config_entry_id=' + entryId);
-                if (!resp.ok) return;
+                if (!resp.ok) return false;
                 const devices = await resp.json();
                 if (!devices || devices.length === 0) {
                     // v1.6.6：服务端一个设备都没有、页面上却还渲染着设备行
                     // （整体被移除等）→ 升级为完整重建，否则残留行永不消失
                     if (deviceListEl.querySelector('.device-item')) {
-                        await loadGatewayDevices(entryId, GATEWAY_SN_BY_ENTRY[entryId] || gatewaySn);
+                        return await loadGatewayDevices(entryId, GATEWAY_SN_BY_ENTRY[entryId] || gatewaySn);
                     }
-                    return;
+                    return true;
                 }
                 let subDevices = [];
                 let gwDevice = null;
@@ -1233,17 +1289,34 @@
                 // v1.8.5（审计 G-4）：上一轮是 /states 失败的降级渲染 ⇒ 即使 id
                 // 集合未变也必须整建一次。否则"不支持百分比定位"的假声明与丢失的
                 // 位置滑块永远回不来（只更新既有元素，不会重建能力判据）。
-                if (serverIds !== renderedIds || PENDING_REBUILD[entryId]) {
-                    await loadGatewayDevices(entryId, gwSn || gatewaySn);
-                    return;
+                if (serverIds !== renderedIds) {
+                    // 设备集合真变了：新设备必须尽快出现，不节流。
+                    REBUILD_LAST[entryId] = performance.now();
+                    return await loadGatewayDevices(entryId, gwSn || gatewaySn);
+                }
+                if (PENDING_REBUILD[entryId]) {
+                    // 2026-12-12（P3）：PENDING_REBUILD 在 /states 失败时登记，
+                    // 落定期每 2s 都看到它就会每 2s 整建一次（24s 内 12 次
+                    // innerHTML = 手机端每 2s 闪一下）。整建本身不是无感路径，
+                    // 只允许每 REBUILD_MIN_INTERVAL 重试一次。
+                    // 节流窗内**不 return**：继续走下面的 /states 无感更新，
+                    // 否则这 10s 里位置/状态也会被一起冻住（修闪屏不能拿数据
+                    // 新鲜度换）。首次（REBUILD_LAST 无记录）必须放行。
+                    const _last = REBUILD_LAST[entryId];
+                    if (_last === undefined
+                        || performance.now() - _last >= REBUILD_MIN_INTERVAL) {
+                        REBUILD_LAST[entryId] = performance.now();
+                        return await loadGatewayDevices(entryId, gwSn || gatewaySn);
+                    }
+                    // fall through：本轮只做无感状态更新
                 }
                 try {
                     const stateResp = await haApi('/states');
-                    if (!stateResp.ok) return;
+                    if (!stateResp.ok) return false;
                     const states = await stateResp.json();
                     deviceListEl = document.getElementById('devices-' + entryId);
                     statusEl = document.getElementById('gw-status-' + entryId);
-                    if (!deviceListEl) return;
+                    if (!deviceListEl) return false;
                     let gwStatus = 'unknown';
                     if (gwDevice && typeof gwDevice.gateway_online === 'boolean') {
                         gwStatus = gwDevice.gateway_online ? 'online' : 'offline';
@@ -1258,12 +1331,14 @@
                         const devEl = document.getElementById('dev-' + dev.id);
                         if (devEl) loadDeviceState(dev, states);
                     }
+                    return true;
                 } catch (e) {
                     if (gwDevice && typeof gwDevice.gateway_online === 'boolean') {
                         updateGatewayStatus(statusEl, gwDevice.gateway_online ? 'online' : 'offline');
                     }
+                    return false;
                 }
-            } catch (e) { /* 静默失败，不干扰用户 */ }
+            } catch (e) { return false; /* 静默失败，不干扰用户；本轮不推进新鲜度 */ }
         }
 
         function updateGatewayStatus(el, status) {

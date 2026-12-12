@@ -72,12 +72,17 @@ def resolve_hub_base(option_value: str = "", env: Optional[Dict[str, str]] = Non
     默认（不设环境变量）＝逐层回退到内置生产地址，与既往行为逐字节相同（defaults-off）。
     env 参数仅供测试注入；用户显式配置的 option 永远压过环境变量（环境是基础设施杠杆，
     不该静默盖掉用户的主动选择）。
+
+    2026-12-12（P3）：返回值统一去尾斜杠。HubClient 构造期本来就 rstrip，
+    而 __init__._hub_ensure 的比较用的是本函数的裸值——options/env 写成
+    "https://hub/" 时每次 ensure 都判"端点变了"，停旧连重建（连接抖动 +
+    每次一条 WARNING）。归一化放在本函数是单一真源，调用方不必各自记得。
     """
-    option_value = (option_value or "").strip()
+    option_value = (option_value or "").strip().rstrip("/")
     if option_value:
         return option_value
     mapping = os.environ if env is None else env
-    return (mapping.get(HUB_BASE_ENV) or "").strip() or HUB_DEFAULT_BASE
+    return (mapping.get(HUB_BASE_ENV) or "").strip().rstrip("/") or HUB_DEFAULT_BASE
 
 HUB_RECONNECT_BASE_S = 5.0
 HUB_RECONNECT_MAX_S = 300.0
@@ -1305,6 +1310,12 @@ class HubClient:
         fresh: Dict[Any, Dict[str, Any]] = {}
         authoritative = True
         for manager in self._managers:
+            # 2026-12-12（P2）：已销毁的 manager 即使还挂在集合里（cleanup 与
+            # ensure 的竞态窗口），也不能把它的空设备表当权威全量交出去。
+            # 判据与 `_hub_managers()` 同一个销毁位，两处各守一段时序。
+            if getattr(manager, "_closed", False):
+                authoritative = False
+                continue
             try:
                 devices = getattr(manager, "devices", {}) or {}
                 gateway_sn = getattr(manager, "gateway_sn", "") or ""

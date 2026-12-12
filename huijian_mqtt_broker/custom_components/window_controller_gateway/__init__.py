@@ -184,7 +184,12 @@ def _hub_managers(hass: HomeAssistant) -> List[Any]:
         if not isinstance(data, dict) or not data.get("_setup_complete"):
             continue
         manager = data.get("device_manager")
-        if manager is not None:
+        # 2026-12-12（P2）：已销毁的 manager 不得再被 hub 采纳。卸载失败时
+        # 条目数据不 pop，但 device_manager.cleanup() 已清空设备表；把它算进
+        # "已挂 manager"会让 expected==len 成立、空表被当权威全量上行，
+        # hub 按键集淘汰 ⇒ 云端删掉该网关全部设备。跳过它则退化为
+        # expected>len/无 manager，本轮不上行（云端停在上一批）。
+        if manager is not None and not getattr(manager, "_closed", False):
             out.append(manager)
     return out
 
