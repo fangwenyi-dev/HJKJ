@@ -1451,3 +1451,37 @@ body.sheet-locked { overflow: hidden; }
     .ctrl-btn { width: min(44px, 100%); }
     .hub-qr { margin-top: 10px; }
 }
+/* ===== v2.0.9 · 滚动性能与细节 =====
+ * 现象：面板上下滚动掉帧（用户反馈"卡卡的"）。
+ * 实测（Chromium，1280×860，1.2s 连续滚动到底，56 帧）：
+ *   基线            avg 52.2fps  p95 27.1ms  最差 43.0ms  超 33ms 1 帧
+ *   去掉 backdrop   avg 60.7fps  p95 17.8ms  最差 18.7ms  超 33ms 0 帧
+ *   去掉动画        avg 53.9fps  p95 23.9ms  最差 36.8ms
+ *   去掉星空        avg 56.1fps  p95 25.5ms  最差 29.6ms
+ * ⇒ 主因是 25 个元素同时挂着 backdrop-filter（毛玻璃每次滚动都要重新采样
+ *   底下的星空并模糊），动画与星点是次要项。背景本身是星空渐变，
+ *   毛玻璃在这套底色上几乎看不出差别，去掉后视觉无感、帧率回满。
+ */
+*,
+*::before,
+*::after {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+}
+/* 去掉模糊后透出的星空会更"花"，用更高不透明度的底色补回来 */
+.card { background: linear-gradient(160deg, rgba(12, 33, 56, .94), rgba(10, 26, 48, .92)); }
+.rail > .card, .rail > details { background: linear-gradient(160deg, rgba(12, 33, 56, .94), rgba(10, 26, 48, .92)); }
+.header { background: linear-gradient(180deg, rgba(7, 20, 38, .97), rgba(7, 20, 38, .86) 72%, rgba(7, 20, 38, 0)); }
+.icon-btn { background: rgba(255, 255, 255, .09); }
+.status-card { background: linear-gradient(160deg, rgba(12, 33, 56, .95), rgba(10, 26, 48, .93)); }
+.gateway-header { background: rgba(255, 255, 255, .06); }
+.device-item { background: linear-gradient(160deg, rgba(255, 255, 255, .085), rgba(255, 255, 255, .045)); }
+
+/* 滚动期间暂停装饰动画（流星/星点闪烁）：少一份合成器负担，
+   松手 160ms 后自动恢复，视觉上看不出被打断。 */
+body.is-scrolling .sky span,
+body.is-scrolling .sky div { animation-play-state: paused !important; }
+
+/* 备注：这里原本还加了 content-visibility: auto 做屏外跳过绘制，实测收益接近 0
+   （去掉 backdrop-filter 后已是满帧），却会让首屏滚动条按 contain-intrinsic-size
+   的占位高度抖动、并让卡片的 ::before 顶部色条有被裁风险，故不采用。 */

@@ -2610,3 +2610,19 @@
         // _lastKickAt 窗口，不在这里判——否则又得维护两套布尔。
         document.addEventListener('visibilitychange', kickOnReturn);
         window.addEventListener('focus', kickOnReturn);
+
+/* v2.0.9：滚动期间给 body 挂 is-scrolling，让装饰动画（流星/星点闪烁）暂停，
+   减少滚动时的合成器压力；松手 160ms 后恢复。passive 监听、只加一个 class，
+   不触碰布局，不会引发 thrash。 */
+(function () {
+    let t = null;
+    window.addEventListener('scroll', function () {
+        if (!document.body.classList.contains('is-scrolling')) {
+            document.body.classList.add('is-scrolling');
+        }
+        clearTimeout(t);
+        t = setTimeout(function () {
+            document.body.classList.remove('is-scrolling');
+        }, 160);
+    }, { passive: true });
+})();
