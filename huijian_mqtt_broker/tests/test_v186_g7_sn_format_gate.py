@@ -347,7 +347,10 @@ class TestCtype005Gate:
         await _settle()
         assert [t[0] for t in dm.device_updates] == [DEV_SN], "正常 SN 被闸误伤"
         assert dm.device_updates[0][1] == "open"
-        assert dm.device_updates[0][2]["position"] == 50
+        # v2.0.12（审计 P1-3）：005 直字段 position 归一到实体实际读取的
+        # r_travel；旧断言钉的是无人读取的死键 "position"，会让缺陷长期隐身。
+        assert dm.device_updates[0][2]["r_travel"] == 50
+        assert "position" not in dm.device_updates[0][2]
 
     @pytest.mark.asyncio
     async def test_005_numeric_legal_sn_normalized(self, monkeypatch):

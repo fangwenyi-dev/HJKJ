@@ -341,9 +341,7 @@ class WindowControllerDeviceManager:
             )
             # v2.0.10（审计 Q-14）：登记 设备注册表 id → 子设备 SN，供删除
             # 事件反查（事件只带 device_id，注册表条目此时已消失）。
-            dev_id = getattr(device, "id", None)
-            if dev_id:
-                self._device_id_to_sn[dev_id] = device_sn
+            self._remember_device_registry_id(device, device_sn)
 
             _LOGGER.debug("异步注册设备完成: %s", device_sn)
             
@@ -351,6 +349,64 @@ class WindowControllerDeviceManager:
             _LOGGER.debug("异步注册设备失败（可忽略）: %s", e)
 
     # ---------- v2.0.10（审计 Q-14）：用户从 HA UI 删除子设备 ----------
+
+    def _remember_device_registry_id(self, device: Any, device_sn: str) -> None:
+        """登记 设备注册表 id → 子设备 SN（v2.0.12 审计 P1-2）。
+
+        旧实现只在 `setup()` 的“按映射回填”路径（`_async_fast_register_device`）
+        登记，运行时经 002/003/005 新建的设备**从不登记** ⇒ 用户在 HA 里删除
+        这些设备时反查为空、监听器首行 return，Q-14 修复形同不存在。所有
+        `async_get_or_create` 之后都必须走这里。
+
+        同一 SN 换过注册表 id 时清掉旧键，避免旧 id 的删除事件误伤当前设备。
+        """
+        try:
+            dev_id = getattr(device, "id", None)
+        except Exception:  # noqa: BLE001 — 替身/异常对象不得阻断添加
+            return
+        if not dev_id:
+            return
+        for old_id, old_sn in list(self._device_id_to_sn.items()):
+            if old_sn == device_sn and old_id != dev_id:
+                self._device_id_to_sn.pop(old_id, None)
+        self._device_id_to_sn[dev_id] = device_sn
+
+    def _forget_device_registry_ids(self, device_sn: str) -> None:
+        """清掉某子设备在 id→SN 表里的全部残留键。"""
+        for dev_id, sn in list(self._device_id_to_sn.items()):
+            if sn == device_sn:
+                self._device_id_to_sn.pop(dev_id, None)
+
+    def _dispatch_device_removed_callbacks(
+            self, device_sn: str, device_name: str, device_type: str) -> None:
+        """注册表删除事件里补跑各平台的设备移除回调（v2.0.12 审计 P1-2）。
+
+        删除按钮/WS 解绑走 `remove_device()`，那里会 await 回调；但用户在
+        HA「设置→设备」删除走本监听器，旧实现只清名单/映射/缓存 ⇒ cover/
+        sensor/number 的会话内跟踪（created_*）不清，同会话重新配对后实体会
+        被会话幂等短路挡住、永远不再创建。
+        """
+        callbacks = list(self._device_removed_callbacks)
+        if not callbacks:
+            return
+
+        async def _run() -> None:
+            for callback in callbacks:
+                try:
+                    await callback(device_sn, device_name, device_type)
+                except Exception as e:  # noqa: BLE001 — 单个平台失败不拖累其余
+                    _LOGGER.warning(
+                        "注册表删除后执行设备移除回调失败（%s）: %s",
+                        type(e).__name__, device_sn)
+
+        try:
+            task = self.hass.async_create_task(_run())
+            # 测试替身可能不返回 Task；真 HA 的 Task 无需额外持有。
+            del task
+        except Exception as e:  # noqa: BLE001 — 事件回调不得抛出
+            _LOGGER.warning(
+                "注册表删除后调度移除回调失败（%s）: %s",
+                type(e).__name__, device_sn)
 
     def _register_device_registry_listener(self) -> None:
         """订阅设备注册表删除事件（幂等；无 bus 的测试替身直接跳过）。"""
@@ -389,15 +445,24 @@ class WindowControllerDeviceManager:
                 return
             if device_sn not in self.devices:
                 return
+            device_info = self.devices.get(device_sn) or {}
+            device_name = device_info.get("name") or device_sn
+            device_type = device_info.get("type") or DEVICE_TYPE_WINDOW_OPENER
             self._manually_removed_devices.add(device_sn)
             self._save_manually_removed_devices()
             mapping = self._load_device_to_gateway_mapping()
             if mapping.pop(device_sn, None) is not None:
                 self._save_device_to_gateway_mapping()
             self.devices.pop(device_sn, None)
+            self._forget_device_registry_ids(device_sn)
             _LOGGER.info(
                 "检测到用户在 HA 中删除子设备 %s——已记入手动删除名单并清除"
                 "映射/缓存（防止重启后按映射复活）", device_sn)
+            # 与 remove_device() 同款收尾：先标脏（LAN/云快照立即淘汰该设备），
+            # 再跑各平台移除回调（清 created_* / 摘状态回调 / 删残留实体）。
+            self._notify_status_listeners(device_sn)
+            self._dispatch_device_removed_callbacks(
+                device_sn, device_name, device_type)
         except Exception as e:  # noqa: BLE001 — 事件回调不得抛出
             _LOGGER.warning("处理设备注册表删除事件失败: %s", e)
     
@@ -713,6 +778,9 @@ class WindowControllerDeviceManager:
                             model=self._get_device_model(device_type),
                             **via_device_kwargs(device_registry, self.gateway_sn)
                         )
+                        # v2.0.12（审计 P1-2）：运行时新建/重新关联的设备也要
+                        # 登记 id→SN，否则 UI 删除事件反查不到、Q-14 修复失效。
+                        self._remember_device_registry_id(updated_device, device_sn)
                         
                         # 验证设备关联是否正确更新
                         if (self.entry.entry_id
@@ -815,6 +883,7 @@ class WindowControllerDeviceManager:
                 model=self._get_device_model(device_type),
                 **via_device_kwargs(device_registry, self.gateway_sn)
             )
+            self._remember_device_registry_id(device, device_sn)
         except Exception as e:
             _LOGGER.error("创建设备注册失败: %s", e)
             # 即使创建设备注册失败，也要返回设备信息
@@ -999,6 +1068,9 @@ class WindowControllerDeviceManager:
         # 仍然不造——固件只定义了 device_update（七键）一种推送，凭空造一种会破坏
         # "1:1 复刻 app_ws_gateway.c"的纪律；小程序 LAN 列表照旧由 get_devices 刷新。
         self._notify_status_listeners(device_sn)
+        # v2.0.12（审计 P1-2）：注册表 id→SN 的残留键一并清掉，避免后续
+        # 同 id 的删除事件或重新配对读到旧映射。
+        self._forget_device_registry_ids(device_sn)
         
         # 协议说明：002 是网关主动发起的上报，HA 无法主动触发设备发现
         # 设备删除后，设备列表更新依赖网关下一次主动上报 002 消息

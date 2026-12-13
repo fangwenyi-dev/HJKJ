@@ -10,7 +10,6 @@ import math
 from homeassistant.components import mqtt
 from ..const import (
     DOMAIN,
-    ATTR_POSITION,
     DEVICE_TYPE_WINDOW_OPENER,
     PROTOCOL_HEAD,
     DEVICE_STATUS_OPEN,
@@ -491,8 +490,23 @@ class _CtypeHandlersMixin:
             attributes = {}
             
             # 提取上报的属性
+            # v2.0.12（审计 P1-3）：005 支持"直字段"与 attrs 数组两种形态
+            # （固件参考实现 app_protocol_bridge.cpp:2767-2820 逐字两类都读）。
+            # 旧实现把顶层 position/state 存进 `position`/`state` 两个**无人
+            # 读取**的键（实体读 r_travel、状态读 status），而同一帧的顶层
+            # battery 却正确归一成 voltage——直字段固件的位置/状态因此永远
+            # 不更新，且 last_update 照刷，陈旧位置还会被当成"新鲜"。
             if "position" in data:
-                attributes[ATTR_POSITION] = data["position"]
+                try:
+                    travel_value = int(data["position"])
+                    attributes["r_travel"] = travel_value
+                    # 与 attrs 分支同口径（v2.0.10 复审：255 未校准按
+                    # "方案 a" 非 0 即 open，不改）。
+                    status = (DEVICE_STATUS_CLOSED if travel_value == 0
+                              else DEVICE_STATUS_OPEN)
+                except (ValueError, TypeError, OverflowError) as e:
+                    _LOGGER.error("设备 %s 位置数据格式错误: %s, 值: %s",
+                                  device_sn, e, data["position"])
             if "battery" in data:
                 # 统一存储为 voltage，与网关上报保持一致
                 battery = data["battery"]
@@ -510,7 +524,18 @@ class _CtypeHandlersMixin:
                 except (ValueError, TypeError, OverflowError) as e:
                     _LOGGER.error("设备 %s 电池电压数据格式错误: %s, 值: %s", device_sn, e, battery)
             if "state" in data:
-                attributes["state"] = data["state"]
+                # 只有网关没给字符串 status 时才用数字 state 派生；给了
+                # status 就保持它（与既有的"status 优先"消费面一致）。
+                if status is None:
+                    try:
+                        state_value = int(data["state"])
+                        if state_value == 0:
+                            status = DEVICE_STATUS_CLOSED
+                        elif state_value == 1:
+                            status = DEVICE_STATUS_OPEN
+                    except (ValueError, TypeError, OverflowError) as e:
+                        _LOGGER.error("设备 %s 状态数据格式错误: %s, 值: %s",
+                                      device_sn, e, data["state"])
             
             # 处理attrs数组
             if "attrs" in data:

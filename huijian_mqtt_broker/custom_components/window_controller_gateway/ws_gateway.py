@@ -76,6 +76,7 @@ from .const import (
     WS_MAX_FRAME_BYTES,
     WS_RECV_TIMEOUT_SECONDS,
     WS_RESERVED_PORTS,
+    WS_SNAPSHOT_INCOMPLETE_GRACE_SECONDS,
     WS_TOKEN_CHARSET,
     WS_TOKEN_MAX_LEN,
     WS_TOKEN_MIN_LEN,
@@ -415,6 +416,11 @@ class WsGatewayServer:
         # 剪掉。条目未挂齐时回上一份完整快照，等 setup 完成再恢复实时视图。
         self._last_good_gateways: Optional[Dict[str, Any]] = None
         self._last_good_devices: Optional[Dict[str, Any]] = None
+        # v2.0.12（审计 P1-1）：残缺从哪一刻开始（monotonic）+ 是否已告警。
+        # 宽限期内仍回上一份完整快照；超过宽限期必须降级成实时视图，否则
+        # setup 永久失败的条目会让列表**永久冻结**在最后一份快照上。
+        self._incomplete_since: Optional[float] = None
+        self._incomplete_grace_warned = False
 
     # ---------- 生命周期 ----------
 
@@ -553,7 +559,8 @@ class WsGatewayServer:
         # 静默 15 分钟的网关即显示离线，插件不得比固件"更乐观"。
         # last_gateway_report_time 是 monotonic 时钟（收报即刷新，含
         # 001/002 心跳），None = 从未收报。
-        if self._snapshot_incomplete() and self._last_good_gateways is not None:
+        grace = self._incomplete_grace_state()
+        if grace == "grace" and self._last_good_gateways is not None:
             return copy.deepcopy(self._last_good_gateways)
         now = time.monotonic()
         gateways = []
@@ -564,13 +571,22 @@ class WsGatewayServer:
                 and now - handler.last_gateway_report_time < WS_GATEWAY_ONLINE_STALE_SECONDS
             )
             gateways.append({"sn": gw, "online": bool(handler.connected and fresh)})
+        if grace == "expired":
+            # 宽限期已过：把"配置里存在但始终没挂上"的网关如实列出并标离线，
+            # 而不是让整个列表停在上一次完整快照。健康网关从本条命令起恢复
+            # 实时在线状态。
+            live = {gw.lower() for gw, _data in self._entries_data()}
+            for sn in (self._expected_gateway_sns() or []):
+                if sn.lower() not in live:
+                    gateways.append({"sn": sn, "online": False})
         payload = {"type": "gateway_list", "gateways": gateways}
-        if not self._snapshot_incomplete():
+        if grace == "complete":
             self._last_good_gateways = copy.deepcopy(payload)
         return payload
 
     def _device_list_payload(self) -> Dict[str, Any]:
-        if self._snapshot_incomplete() and self._last_good_devices is not None:
+        grace = self._incomplete_grace_state()
+        if grace == "grace" and self._last_good_devices is not None:
             return copy.deepcopy(self._last_good_devices)
         devices: List[Dict[str, Any]] = []
         for gw, data in self._entries_data():
@@ -584,27 +600,47 @@ class WsGatewayServer:
                 if name:
                     view["name"] = name
                 devices.append(view)
+        if grace == "expired" and self._last_good_devices is not None:
+            # 只保留"缺失网关"的设备（健康网关以实时视图为准，删除/新增照常
+            # 生效）。缺失网关自身的设备在它恢复前维持最后已知状态，避免
+            # 小程序把整台网关的设备剪掉；该网关在 gateway_list 里已标离线。
+            live = {gw.lower() for gw, _data in self._entries_data()}
+            missing = {sn.lower() for sn in (self._expected_gateway_sns() or [])
+                       if sn.lower() not in live}
+            seen = {(str(d.get("gwSn") or "").lower(), d.get("sn"))
+                    for d in devices}
+            for dev in self._last_good_devices.get("devices", []):
+                key = (str(dev.get("gwSn") or "").lower(), dev.get("sn"))
+                if key[0] in missing and key not in seen:
+                    devices.append(copy.deepcopy(dev))
+                    seen.add(key)
         payload = {"type": "device_list", "devices": devices}
-        if not self._snapshot_incomplete():
+        if grace == "complete":
             self._last_good_devices = copy.deepcopy(payload)
         return payload
 
-    def _expected_gateway_count(self) -> Optional[int]:
-        """启用中且带 SN 的条目数（reload 期间的"应有"口径）。取不到返回 None。"""
+    def _expected_gateway_sns(self) -> Optional[List[str]]:
+        """启用中且带 SN 的条目 SN 列表（保持条目里的原始大小写）。"""
         try:
             entries = self.hass.config_entries.async_entries(DOMAIN)
         except Exception:  # noqa: BLE001 — 测试替身/极早期：不做残缺判定
             return None
-        count = 0
+        out: List[str] = []
         for entry in entries:
             if getattr(entry, "disabled_by", None):
                 continue
             try:
-                if (entry.data or {}).get("gateway_sn"):
-                    count += 1
+                sn = (entry.data or {}).get(CONF_GATEWAY_SN)
             except Exception:  # noqa: BLE001 — 单条目异常不影响计数
                 continue
-        return count
+            if sn:
+                out.append(str(sn))
+        return out
+
+    def _expected_gateway_count(self) -> Optional[int]:
+        """启用中且带 SN 的条目数（reload 期间的"应有"口径）。取不到返回 None。"""
+        sns = self._expected_gateway_sns()
+        return None if sns is None else len(sns)
 
     def _snapshot_incomplete(self) -> bool:
         """已挂上的条目数 < 应有条目数 ⇒ 本批不是全量（v2.0.10 Q-08）。"""
@@ -612,6 +648,33 @@ class WsGatewayServer:
         if expected is None:
             return False
         return len(self._entries_data()) < expected
+
+    def _incomplete_grace_state(self) -> str:
+        """残缺快照的处置态：complete / grace（回旧快照）/ expired（降级实时）。
+
+        v2.0.12（审计 P1-1）：旧实现只要 `_snapshot_incomplete()` 为真就
+        永远回 `_last_good_*`，但"条目 reload 的短暂窗口"与"条目永久 setup
+        失败"在旧判据里同形。后者会让列表**永久冻结**（设备删了又回来、
+        新配对被剪、健康网关也不更新）。这里给宽限期，过期即降级。
+        """
+        if not self._snapshot_incomplete():
+            self._incomplete_since = None
+            self._incomplete_grace_warned = False
+            return "complete"
+        now = time.monotonic()
+        if self._incomplete_since is None:
+            self._incomplete_since = now
+            return "grace"
+        if now - self._incomplete_since < WS_SNAPSHOT_INCOMPLETE_GRACE_SECONDS:
+            return "grace"
+        if not self._incomplete_grace_warned:
+            self._incomplete_grace_warned = True
+            _LOGGER.warning(
+                "网关条目残缺已持续 %.0f 秒（已挂 %d / 应有 %s）——判定为"
+                "条目 setup 失败或长期重试，列表降级为实时视图（缺失网关标离线）",
+                now - self._incomplete_since, len(self._entries_data()),
+                self._expected_gateway_count())
+        return "expired"
 
     # ---------- 命令分发（纯 JSON 进出，便于单测直接驱动） ----------
 

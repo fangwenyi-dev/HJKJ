@@ -206,7 +206,7 @@ CONF_WS_GATEWAY_TOKEN: Final = "ws_gateway_token"
 # 且客户无从知晓还有隐藏开关。对齐固件行为（matter-broker main.cpp：
 # 配网完成/WiFi 就绪即 app_ws_gateway_start，无任何用户侧开关——常听）。
 # 安全面不变：握手子协议令牌校验（默认令牌=小程序内置共享值）401 拒连、
-# 认证成功才占槽（≤4）、帧长与空闲限制照固件；options 仍可显式关闭。
+# 认证成功才占槽（≤8，见 WS_MAX_CLIENTS）、帧长与空闲限制照固件；options 仍可显式关闭。
 DEFAULT_WS_GATEWAY_ENABLED: Final = True
 
 # v1.6.23：vivo HomeBridge（vivohomebridge）等第三方桥的 cover 枚举
@@ -254,6 +254,12 @@ WS_RECV_TIMEOUT_SECONDS: Final = 300   # 固件 recv_wait_timeout=300s 空闲断
 # 的 LoRa 网关标为离线；插件 HA 内部 1800s 超时是实体可用性口径（改动
 # 面大且无必要），WS 视图层单独收紧到 900s 与固件展示语义对齐。
 WS_GATEWAY_ONLINE_STALE_SECONDS: Final = 900
+
+# v2.0.12（审计 P1-1）：条目 reload / 冷启动分步 setup 的"临时残缺"允许回
+# 上一份完整快照；但残缺若持续超过本阈值（真正的 setup 失败/无限重试），
+# 必须降级成实时视图——否则网关/设备列表会**永久冻结**在最后一份快照上：
+# 已删设备被推回、新配对设备被剪、健康网关的状态也不更新。
+WS_SNAPSHOT_INCOMPLETE_GRACE_SECONDS: Final = 120.0
 
 # ==================== 其他 ====================
 MANUFACTURER: Final = "慧尖"

@@ -91,6 +91,11 @@ HUB_RECONNECT_JITTER = 0.2          # 退避抖动 ±20%：hub pod 重启后多�
 HUB_SLEEP_SLICE_S = 30.0            # 长睡切片（停机时最多 30s 内让出）
 HUB_STATE_DEBOUNCE_S = 0.3          # 状态上行合并窗
 HUB_KEEPALIVE_S = 300.0             # 保活重推：让 hub 侧 updatedAt 反映 agent 存活
+# v2.0.12（审计 P1-1）：条目 reload / 冷启动分步 setup 的"临时残缺"允许
+# 暂不上行；但若残缺持续超过本阈值（真正的 setup 失败/无限重试），必须
+# 降级为部分快照上行——旧实现会**永久停推**，云端 15 分钟后把所有网关
+# 显示离线（命令其实仍可用），且没有自愈出口。
+HUB_SNAPSHOT_INCOMPLETE_GRACE_S = 300.0
 # 绑定码有效期的**兜底值**：权威值在云端（hub 回 expiresInSec / 注册回 bindExpire），
 # 只有云端没回时才用这里（老 hub、身份文件是旧版本写的）。改这里不会改 hub 的 TTL。
 BIND_CODE_TTL_S = 600
@@ -429,6 +434,11 @@ class HubClient:
         self._stopping = False           # 停机闩锁（照 _lifecycle._closing 纪律）
         self._state_dirty = asyncio.Event()
         self._snapshot_degraded = False   # 残缺快照只告警一次（恢复前不再刷屏）
+        # v2.0.12（审计 P1-1）：残缺从哪一刻开始（monotonic）+ 降级告警位。
+        # 超过 HUB_SNAPSHOT_INCOMPLETE_GRACE_S 仍残缺 ⇒ 部分快照也要上行，
+        # 不能永久停推（云端设备表会冻结、15 分钟后全显示离线）。
+        self._snapshot_degraded_since: Optional[float] = None
+        self._snapshot_grace_warned = False
         # 两把锁都按事件循环懒建（见 _loop_bound_lock）
         self._send_lock: Optional[asyncio.Lock] = None
         self._send_lock_loop: Optional[asyncio.AbstractEventLoop] = None
@@ -1354,6 +1364,29 @@ class HubClient:
         # 条目真被删除时期望数同步下降，故不会把"该淘汰"误判成"缺一批"。
         elif expected > len(self._managers):
             authoritative = False
+        # v2.0.12（审计 P1-1）：残缺不能无限期压着不上行。reload 的短暂窗口
+        # 值得等，但"条目永久 setup 失败/无限重试"会让云端状态表永久冻结
+        # （15 分钟后全网关显示离线，而命令其实仍可用）。超过宽限期即降级
+        # 为部分快照上行：缺失网关的设备会暂时从云端消失，条目恢复后下一
+        # 帧全量快照会把它们带回来。
+        if not authoritative:
+            now = time.monotonic()
+            if self._snapshot_degraded_since is None:
+                self._snapshot_degraded_since = now
+            elif (now - self._snapshot_degraded_since
+                  >= HUB_SNAPSHOT_INCOMPLETE_GRACE_S):
+                if not self._snapshot_grace_warned:
+                    self._snapshot_grace_warned = True
+                    self._logger.warning(
+                        "云状态快照已连续残缺 %.0f 秒（已挂 %d 个网关，应有 %s）"
+                        "——降级为部分快照上行，缺失网关的设备会暂时从云端消失；"
+                        "条目恢复后自动补齐",
+                        now - self._snapshot_degraded_since,
+                        len(self._managers), self._expected_manager_count())
+                authoritative = True
+        else:
+            self._snapshot_degraded_since = None
+            self._snapshot_grace_warned = False
         self._last_views = fresh
         return items, authoritative
 
