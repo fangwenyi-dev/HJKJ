@@ -318,7 +318,11 @@ EOF
         cat <<EOF
 
 # 回退：${HA_MQTT_USERNAME} 创建失败，${USERNAME} 保留 HA discovery 权限（旧行为）
+# v2.1.1（审计 RT-07）：与主白名单同边界——漏 zigbee2mqtt/# 与
+# BRIDGE_ACL_EXTRA 时，HA 消费桥入向主题/自定义桥主题会被 ACL 拒绝。
 topic readwrite homeassistant/#
+topic readwrite zigbee2mqtt/#
+${BRIDGE_ACL_EXTRA}
 EOF
     fi
     cat <<EOF
@@ -380,6 +384,26 @@ SUPERVISOR_HOST="supervisor"
 if ! host supervisor >/dev/null 2>&1; then
     echo "[Ingress] supervisor 主机名无法解析，使用固定 IP 172.30.32.2"
     SUPERVISOR_HOST="172.30.32.2"
+fi
+
+# v2.1.1（审计 P2-12）：nginx 在**配置加载期**解析 proxy_pass 里的域名，
+# api.github.com / gitee.com 任一解析失败就是 `[emerg] host not found in
+# upstream`——整个 10998/Web UI 起不来（看门狗 5 次后永久放弃），而用户失去
+# 的正是排障界面。这里在启动期先解析成 IPv4 字面量；解析不到就指向
+# 127.0.0.1:9（连接拒绝→502，更新检查失败但 Web UI 照常可用），并在日志里
+# 说清是哪个域名没解析。SNI/Host 仍用真域名（proxy_ssl_name），TLS 校验不变。
+resolve_ipv4() {
+    host "$1" 2>/dev/null | awk '/has address/ {print $4; exit}'
+}
+GITHUB_ADDR="$(resolve_ipv4 api.github.com)"
+if [ -z "${GITHUB_ADDR}" ]; then
+    GITHUB_ADDR="127.0.0.1:9"
+    echo "[Ingress] 警告: api.github.com 启动期无法解析——更新检查将 502，Web UI 不受影响" >&2
+fi
+GITEE_ADDR="$(resolve_ipv4 gitee.com)"
+if [ -z "${GITEE_ADDR}" ]; then
+    GITEE_ADDR="127.0.0.1:9"
+    echo "[Ingress] 警告: gitee.com 启动期无法解析——Gitee 更新源将 502，Web UI 不受影响" >&2
 fi
 
 # 审计 2026-09-30 F-1：https 反代必须校验上游证书。
@@ -487,9 +511,10 @@ server {
     # v1.6.6：GitHub 上游自带 Cache-Control（public, max-age=60）会透传给
     # iframe 浏览器、拖慢「有可用升级」发现——hide 后统一改 no-store
     location /api/github/ {
-        proxy_pass https://api.github.com/;
+        proxy_pass https://${GITHUB_ADDR}/;
         proxy_set_header Host api.github.com;
         proxy_ssl_server_name on;
+        proxy_ssl_name api.github.com;
         proxy_ssl_verify on;
         proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
         proxy_ssl_verify_depth 2;
@@ -501,9 +526,10 @@ server {
 
     # 代理 Gitee API（默认更新源，无速率限制）
     location /api/gitee/ {
-        proxy_pass https://gitee.com/api/v5/;
+        proxy_pass https://${GITEE_ADDR}/api/v5/;
         proxy_set_header Host gitee.com;
         proxy_ssl_server_name on;
+        proxy_ssl_name gitee.com;
         proxy_ssl_verify on;
         proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
         proxy_ssl_verify_depth 2;
@@ -1040,8 +1066,29 @@ BRIDGE_ENABLED=$(bashio::config 'coexist_bridge_enabled')
 # 值直通 heredoc 会允许在 mosquitto.conf 里伪造任意配置行
 BRIDGE_PEER_USER=$(bashio::config 'coexist_official_user')
 BRIDGE_PEER_PASSWORD=$(bashio::config 'coexist_official_password')
+# v2.1.1（审计 RT-06/RT-03）：用户名/密码不再"静默净化后照写"。
+# · 用户名含非法字符时，净化后的值必然认证失败，且旧实现零日志；
+# · 密码含空白/#/引号/反斜杠时，未加引号写进 mosquitto.conf 会让
+#   `#` 变注释（空值）、引号不配对、空格多 token——broker 拒载整份 conf，
+#   加载项直接起不来。
+# 两者都改为"禁用凭据 + 大声说明"，桥降级匿名（慧尖自身服务不受影响）。
+_BRIDGE_USER_RAW="${BRIDGE_PEER_USER}"
 BRIDGE_PEER_USER=$(printf '%s' "${BRIDGE_PEER_USER}" | tr -cd 'A-Za-z0-9_-')
+if [ "${_BRIDGE_USER_RAW}" != "${BRIDGE_PEER_USER}" ]; then
+    echo "[共存] 警告: coexist_official_user 含字母数字_- 以外的字符（已拒绝该凭据，桥按匿名连接）: ${_BRIDGE_USER_RAW}" >&2
+    BRIDGE_PEER_USER=""
+    BRIDGE_PEER_PASSWORD=""
+fi
 BRIDGE_PEER_PASSWORD=$(printf '%s' "${BRIDGE_PEER_PASSWORD}" | tr -d '\n\r')
+if [ -n "${BRIDGE_PEER_PASSWORD}" ]; then
+    case "${BRIDGE_PEER_PASSWORD}" in
+        *[[:space:]]*|*'#'*|*'"'*|*"'"*|*\\*)
+            echo "[共存] 警告: coexist_official_password 含空白/#/引号/反斜杠，无法安全写入 mosquitto.conf（已拒绝该凭据，桥按匿名连接；请改用不含这些字符的密码）" >&2
+            BRIDGE_PEER_USER=""
+            BRIDGE_PEER_PASSWORD=""
+            ;;
+    esac
+fi
 # v1.6.26（第八轮审计 D-2）：凭据只在**双非空**时成对输出——旧实现 password
 # 行按 USER 非空门控，"只填用户名"会展开 `password `（空值行），mosquitto
 # 2.x conf__parse_string 对空值直接判 Error 拒载**整份 conf**（上游 v2.0.22
@@ -1057,9 +1104,18 @@ fi
 OFFICIAL_PORT_HEX=$(printf '%04X' 1883)
 _bridge_peer_up() {
     # 复用本脚本的 /proc/net/tcp 扫描法（busybox 环境零进程开销）：
-    # 本地任意地址 LISTEN(0A) 端口 :1883
-    awk -v pat=":${OFFICIAL_PORT_HEX}$" 'FNR>1 && $2 ~ pat && $4=="0A" {found=1} END{exit !found}' \
-        /proc/net/tcp /proc/net/tcp6 2>/dev/null
+    # 本地任意地址 LISTEN(0A) 端口 :1883。v2.1.1（审计 RT-04）：
+    # 逐文件扫描——/proc/net/tcp6 缺失时把两文件一起喂给 awk 是致命错误，
+    # 会把 tcp 里已命中的结果一起吞掉（假"官方 broker 不在"）。
+    for _pf in /proc/net/tcp /proc/net/tcp6; do
+        [ -r "${_pf}" ] || continue
+        if awk -v pat=":${OFFICIAL_PORT_HEX}$" \
+            'FNR>1 && $2 ~ pat && $4=="0A" {found=1} END{exit !found}' \
+            "${_pf}" 2>/dev/null; then
+            return 0
+        fi
+    done
+    return 1
 }
 _bridge_present() { grep -q "BEGIN ${BRIDGE_MARKER}" "${MOSQ_CONF}" 2>/dev/null; }
 _bridge_on() {
@@ -1155,13 +1211,20 @@ BRIDGE_TICK=0
                 fi
             fi
         fi
-        # 单次扫描同时得到 ESTABLISHED 连接数与 LISTEN 套接字数
-        CONN_STATS=$(awk -v pat=":${PORT_HEX}$" 'FNR>1 && $2 ~ pat {
-                            if ($4 == "01") c++; else if ($4 == "0A") l++
-                        } END { print c+0, l+0 }' \
-                        /proc/net/tcp /proc/net/tcp6 2>/dev/null || echo "0 0")
-        CLIENTS=${CONN_STATS% *}
-        LISTENERS=${CONN_STATS#* }
+        # 单次扫描同时得到 ESTABLISHED 连接数与 LISTEN 套接字数。
+        # v2.1.1（审计 RT-04）：逐文件扫描——tcp6 缺失时两文件同喂 awk
+        # 会整批失败，旧实现 `|| echo "0 0"` 于是把"有连接"永久写成 0/0。
+        CLIENTS=0
+        LISTENERS=0
+        for _cf in /proc/net/tcp /proc/net/tcp6; do
+            [ -r "${_cf}" ] || continue
+            _pair=$(awk -v pat=":${PORT_HEX}$" 'FNR>1 && $2 ~ pat {
+                        if ($4 == "01") c++; else if ($4 == "0A") l++
+                    } END { print c+0, l+0 }' "${_cf}" 2>/dev/null) || _pair=""
+            [ -n "${_pair}" ] || continue
+            CLIENTS=$((CLIENTS + ${_pair% *}))
+            LISTENERS=$((LISTENERS + ${_pair#* }))
+        done
         # tmp+mv 原子替换：jq>file 先截断，nginx 高轮询下可能读到半截/空文件。
         # v1.6.4：写失败必须发声——否则 status.json 冻结在最后成功值，
         # broker 死后页面永远"运行中"（v1.6.2 硬编码 200 的隐蔽复刻）
@@ -1170,13 +1233,22 @@ BRIDGE_TICK=0
             > /usr/share/nginx/html/broker_status.json.tmp 2>/dev/null \
             && mv /usr/share/nginx/html/broker_status.json.tmp /usr/share/nginx/html/broker_status.json 2>/dev/null \
             || echo "[警告] broker_status.json 写入失败（检查 /usr/share/nginx/html 可写性/磁盘）"
-        # 存活判据：MQTT 端口有 LISTEN 套接字（比 PID 检查更真实——僵而不死时端口已丢）
-        if [ "${LISTENERS:-0}" -gt 0 ] 2>/dev/null; then
+        # 存活判据：MQTT 端口有 LISTEN **且** /run/mosquitto.pid 指向的本容器
+        # broker 进程还活着。v2.1.1（审计 RT-08）：只看端口时，host_network
+        # 下宿主其它进程占了 2022 会被误报"运行中"（与 nginx F-2 同款）。
+        PID_NOW=$(cat /run/mosquitto.pid 2>/dev/null || echo 0)
+        PID_ALIVE=false
+        case "${PID_NOW}" in
+            ''|*[!0-9]*) PID_NOW=0 ;;
+        esac
+        if [ "${PID_NOW}" -gt 0 ] 2>/dev/null && kill -0 "${PID_NOW}" 2>/dev/null; then
+            PID_ALIVE=true
+        fi
+        if [ "${LISTENERS:-0}" -gt 0 ] 2>/dev/null && [ "${PID_ALIVE}" = "true" ]; then
             RUNNING=true
         else
             RUNNING=false
         fi
-        PID_NOW=$(cat /run/mosquitto.pid 2>/dev/null || echo 0)
         # v1.6.21: 默认密码提示位——与 config.yaml schema default 同串（交叉
         # 引用见 const.py DEFAULT_MQTT_PASSWORD 注释）；Web UI 概览据此提示改密
         DP_IS_DEFAULT=false
@@ -1294,9 +1366,14 @@ if [ "${FAST_DISCOVERY}" = "true" ] && [ -f /usr/bin/gateway_discovery_proxy.py 
                 PROXY_RETRY=$((PROXY_RETRY + 1))
                 if [ "${PROXY_RETRY}" -le 1 ]; then
                     PROXY_BACKOFF=5
+                elif [ "${PROXY_RETRY}" -ge 8 ]; then
+                    # v2.1.1（审计 RT-05）：先封顶再移位。bash 算术按 64 位
+                    # 回绕，retry≥62 时 1<<(n-1) 溢出成负数 ⇒ sleep 负数
+                    # 直接杀掉看门狗子 shell（mDNS 段 v1.7.63 已修同形态）。
+                    PROXY_BACKOFF=600
                 else
                     PROXY_BACKOFF=$((5 * (1 << (PROXY_RETRY - 1))))
-                    [ "${PROXY_BACKOFF}" -gt 600 ] && PROXY_BACKOFF=600
+                    if [ "${PROXY_BACKOFF}" -gt 600 ]; then PROXY_BACKOFF=600; fi
                 fi
                 echo "[发现代理] 异常退出 (code ${RC})，${PROXY_BACKOFF} 秒后重启（第 ${PROXY_RETRY} 次）..."
                 sleep "${PROXY_BACKOFF}"

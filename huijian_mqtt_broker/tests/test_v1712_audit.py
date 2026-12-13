@@ -183,6 +183,10 @@ class TestIngressMechanicalDiff:
         norm = (body
                 .replace("${SUPERVISOR_HOST}", "supervisor")
                 .replace("${HA_SUPERVISOR_TOKEN}", "DYNAMIC_TOKEN")
+                # v2.1.1（审计 P2-12）：启动期解析的 IPv4 字面量在模板里
+                # 归一回真域名——这样"两拷贝机械对账"仍能逐行比。
+                .replace("${GITHUB_ADDR}", "api.github.com")
+                .replace("${GITEE_ADDR}", "gitee.com")
                 .replace(r"\"", "'")
                 .replace(r"\$", "$"))
         a = [l.strip() for l in norm.splitlines()

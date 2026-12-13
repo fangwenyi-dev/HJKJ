@@ -553,13 +553,19 @@ class WsGatewayServer:
                 return data
         return None
 
-    def _gateway_list_payload(self) -> Dict[str, Any]:
+    def _gateway_list_payload(self) -> Optional[Dict[str, Any]]:
         # online 口径 = mqtt_handler.connected（1800s 超时）∧ 最近
         # WS_GATEWAY_ONLINE_STALE_SECONDS(900s) 内有真实上报——固件对
         # 静默 15 分钟的网关即显示离线，插件不得比固件"更乐观"。
         # last_gateway_report_time 是 monotonic 时钟（收报即刷新，含
         # 001/002 心跳），None = 从未收报。
         grace = self._incomplete_grace_state()
+        # v2.1.1（审计 P2-2）：冷启动时 `_last_good_*` 还没有值，残缺快照
+        # 一旦发出去，小程序会把它当权威全量剪掉未 setup 那台网关的设备。
+        # 此时**静默不答**（None），客户端保留自己的缓存，等 setup 完成后的
+        # 下一次 60s 心跳/命令再取全量。
+        if grace != "complete" and self._last_good_gateways is None:
+            return None
         if grace == "grace" and self._last_good_gateways is not None:
             return copy.deepcopy(self._last_good_gateways)
         now = time.monotonic()
@@ -584,8 +590,11 @@ class WsGatewayServer:
             self._last_good_gateways = copy.deepcopy(payload)
         return payload
 
-    def _device_list_payload(self) -> Dict[str, Any]:
+    def _device_list_payload(self) -> Optional[Dict[str, Any]]:
         grace = self._incomplete_grace_state()
+        # 冷启动残缺且无上一份完整快照：静默不答，绝不发残缺全量（P2-2 同款）。
+        if grace != "complete" and self._last_good_devices is None:
+            return None
         if grace == "grace" and self._last_good_devices is not None:
             return copy.deepcopy(self._last_good_devices)
         devices: List[Dict[str, Any]] = []
@@ -890,8 +899,13 @@ class WsGatewayServer:
         return {"type": "unbind_ack", "ok": True}
 
     async def _cmd_set_token(self, msg: Dict[str, Any]) -> Dict[str, Any]:
-        """固件 set_token：校验链 1:1；成功后内存即时生效 + 异步持久化
-        到主控 entry options（reload 生效，当前连接保持）。"""
+        """固件 set_token：校验链 1:1；持久化成功才算成功。
+
+        v2.1.1（审计 P2-4）：旧实现先回 ok:true 再异步持久化；写盘失败时
+        服务端回滚内存，但小程序已把新令牌存本地 ⇒ 之后每次连接都 401，
+        用户只看到"新令牌连不上"。固件同路径是同步 NVS 写失败回 ok:false，
+        这里对齐：先 await 持久化，失败如实回 `token persist failed`。
+        """
         err = validate_new_token(msg.get("newToken"), msg.get("oldToken"), self._token)
         if err:
             _LOGGER.warning("set_token 被拒绝: %s", err)
@@ -902,10 +916,13 @@ class WsGatewayServer:
         self._token = new_token
         if not auth_was_active:
             _LOGGER.warning("WS 网关令牌从未启用状态被引导开启（固件 B16 bootstrap 同款）")
-        self.hass.async_create_task(self._persist_token(new_token, prev_token))
+        # 持久化内部已做失败回滚（内存==持久化）；回执必须等它给出结论。
+        if not await self._persist_token(new_token, prev_token):
+            return {"type": "set_token_ack", "ok": False,
+                    "msg": "token persist failed"}
         return {"type": "set_token_ack", "ok": True, "msg": "token updated"}
 
-    async def _persist_token(self, new_token: str, prev_token: str) -> None:
+    async def _persist_token(self, new_token: str, prev_token: str) -> bool:
         """把新令牌写入主控 entry options。三种结局都保证"内存==持久化"：
         ①写入/命中成功 → 回灌内存（A-MED3：本任务排队期间 ensure 热同步可能
         用旧 options 覆写内存，成功路径必须把内存夺回来）；
@@ -919,6 +936,8 @@ class WsGatewayServer:
         删掉/禁用承载令牌的那个条目后，下一个条目的 options 仍是默认令牌，
         重启静默回退、小程序侧永久 401（正是 docstring 自称已封堵的
         "内存==持久化"之外的第四种结局）。改为写入**全部** enabled 条目。
+
+        返回值：True=已持久化（内存已回灌新令牌）；False=失败并已回滚内存。
         """
         wrote = False
         try:
@@ -940,14 +959,15 @@ class WsGatewayServer:
             _LOGGER.error("WS 令牌持久化失败，回滚为旧令牌（与固件 NVS 写失败语义一致）: %s", e)
             if self._token == new_token:
                 self._token = prev_token
-            return
+            return False
         if not wrote:
             _LOGGER.error("WS 网关无任何 enabled 条目可持久化令牌，回滚内存值（防重启回退漂移）")
             if self._token == new_token:
                 self._token = prev_token
-            return
+            return False
         # A-MED3 写后回灌：确保内存令牌与本任务落盘的 options 一致
         self._token = new_token
+        return True
 
     # ---------- 主动推送 ----------
 
@@ -986,6 +1006,11 @@ class WsGatewayServer:
             "gwSn": view["gwSn"],
             "devSn": device_sn,
             "position": view["position"],
+            # v2.1.1（审计 P2-1）：v2.0.11 契约要求 device_list / device_update /
+            # 云快照三通道同带；旧实现只在列表与云快照带，运行中变未校准/恢复
+            # 校准时小程序最长 60s 仍显示旧位置。
+            "positionCapable": view["positionCapable"],
+            "uncalibrated": view["uncalibrated"],
             "battery": view["battery"],
             "state": view["state"],
             "windLockMode": view["windLockMode"],

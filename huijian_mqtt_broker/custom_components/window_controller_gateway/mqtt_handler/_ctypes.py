@@ -219,8 +219,15 @@ class _CtypeHandlersMixin:
         device_number = self.device_manager.allocate_device_number()
         device_name = get_device_display_name(self.gateway_sn, device_sn, device_number)
         
-        # 直接调用设备管理器的添加方法（自动发现，不使用手动配对标记）
-        await self.device_manager.add_device(device_sn, device_name, DEVICE_TYPE_WINDOW_OPENER)
+        # 直接调用设备管理器的添加方法（自动发现，不使用手动配对标记）。
+        # v2.1.1（审计 P3）：把 002 上报的 device_type 原值传下去——
+        # add_device 会强制产品类型为开窗器，但把入参存进 reported_type 供
+        # 迁移校验；旧实现传常量，主发现路径的 reported_type 恒为 opener。
+        reported_type = (device_info.get("device_type")
+                         if isinstance(device_info, dict) else None)
+        await self.device_manager.add_device(
+            device_sn, device_name,
+            reported_type or DEVICE_TYPE_WINDOW_OPENER)
         
         # 立即更新设备状态
         await self._update_device_attributes(device_sn, device_info)

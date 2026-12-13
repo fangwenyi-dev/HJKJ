@@ -87,7 +87,8 @@ def test_bridge_default_absent_neutral_customers():
 
 def test_watchdog_tick_and_cooldown():
     """30s 对账节奏 + 120s 冷却 + 双向状态机（在→on / 不在→off）"""
-    tick_seg = _seg(r'BRIDGE_TICK=\$\(\(BRIDGE_TICK \+ 1\)\)', r'CONN_STATS=', "watchdog tick")
+    # v2.1.1：CONN_STATS 单次 awk 改成逐文件循环（CLIENTS=0 起头）。
+    tick_seg = _seg(r'BRIDGE_TICK=\$\(\(BRIDGE_TICK \+ 1\)\)', r'CLIENTS=0', "watchdog tick")
     assert "% 6" in tick_seg, "对账周期应为 6 tick（30s）"
     assert "-ge 120" in tick_seg, "须有 120s 冷却防 1883 抖动连环重启"
     assert "_bridge_peer_up" in tick_seg and "_bridge_on" in tick_seg \

@@ -176,8 +176,16 @@ class _ProtocolMixin:
                     if not isinstance(response_sn, str):
                         response_sn = str(response_sn)
 
-                    # 消息去重检查 - 使用 ctype + id + sn 作为唯一标识
+                    # 消息去重检查 - 使用 ctype + id + sn 作为唯一标识。
+                    # v2.1.1（审计 P3/CO-03）：005 是单设备消息，必须把
+                    # data.sn 并入键——Q-05 补 ACK 后，同 id 的两台设备 005
+                    # 在 5s 窗内相撞时第二条会被丢弃**却被代答 ACK**，
+                    # 网关据此停止重发 = 永久丢帧（旧版只是延迟到重发）。
                     msg_key = f"{ctype}_{payload.get('id', 0)}_{response_sn}"
+                    if ctype == "005" and isinstance(data, dict):
+                        _data_sn = data.get("sn")
+                        if isinstance(_data_sn, (str, int, float)):
+                            msg_key = f"{msg_key}_{_data_sn}"
                     # v1.6.11（审计 #5）：去重时间轴换 monotonic——time.time()
                     # 遇 NTP 回跳会令剪枝条件（current_time - v < duration）
                     # 长期为真，旧条目滞留到时钟追平。该字典唯一喂入点在此，

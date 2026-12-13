@@ -401,6 +401,15 @@ class DiscoveryProxy:
                 return
             if outcome not in ("created", "exists"):
                 self._next_try = now + RETRY_HTTP_FAIL
+                # v2.1.1（审计 P3）：建耳失败旧实现全静默，全新安装"发现卡
+                # 永不出现"时日志没有任何线索。按 10 分钟节流留一行可归因。
+                if now - getattr(self, "_create_fail_warn_at", 0.0) > 600.0:
+                    self._create_fail_warn_at = now
+                    self._log(
+                        f"[发现代理] 无法创建「等待配置」条目（outcome={outcome!r}）"
+                        f"——多半是集成代码尚未随 HA 重启加载，或 REST 400/404/"
+                        f"flow 返回了意外形态；30s 后重试，期间网关 {sn} 的发现卡"
+                        f"不会出现")
                 return
             # v1.7.18（BUG-4）：以"短冷却"替代旧"永久确认缓存"——条目 setup
             # 落地前（state 尚未 loaded）与用户删条目后的补种，都由冷却到期

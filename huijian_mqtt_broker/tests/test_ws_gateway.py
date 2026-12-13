@@ -453,17 +453,8 @@ class TestSetTokenAndPush:
     @pytest.mark.asyncio
     async def test_set_token_updates_runtime_and_persists(self):
         s = make_server(token="current1")
-        resp = await s.handle_json_message(json.dumps(
-            {"cmd": "set_token", "oldToken": "wrong!!", "newToken": "brandnew1"}))
-        assert resp == {"type": "set_token_ack", "ok": False, "msg": "old token mismatch"}
-        assert s._token == "current1"  # 失败不得改运行时
-
-        resp = await s.handle_json_message(json.dumps(
-            {"cmd": "set_token", "oldToken": "current1", "newToken": "brandnew1"}))
-        assert resp == {"type": "set_token_ack", "ok": True, "msg": "token updated"}
-        assert s._token == "brandnew1"
-
-        # 持久化链：写入主控 entry options
+        # v2.1.1（审计 P2-4）：持久化是成功回执的前置——先挂上可写条目，
+        # 否则 ack 必须是 ok:false（旧实现先回 ok 再异步写，写失败永久 401）。
         entry = SimpleNamespace(entry_id="e1", options={CONF_WS_GATEWAY_ENABLED: True})
         updated = {}
 
@@ -476,9 +467,38 @@ class TestSetTokenAndPush:
                 updated["options"] = options
 
         s.hass.config_entries = CE()
-        await s._persist_token("brandnew1", "current1")
+
+        resp = await s.handle_json_message(json.dumps(
+            {"cmd": "set_token", "oldToken": "wrong!!", "newToken": "brandnew1"}))
+        assert resp == {"type": "set_token_ack", "ok": False, "msg": "old token mismatch"}
+        assert s._token == "current1"  # 失败不得改运行时
+
+        resp = await s.handle_json_message(json.dumps(
+            {"cmd": "set_token", "oldToken": "current1", "newToken": "brandnew1"}))
+        assert resp == {"type": "set_token_ack", "ok": True, "msg": "token updated"}
+        assert s._token == "brandnew1"
+        # 持久化链：写入主控 entry options（由 ack 路径同步完成）
         assert updated["options"][CONF_WS_GATEWAY_TOKEN] == "brandnew1"
         assert s._token == "brandnew1"  # 成功不回滚
+
+    @pytest.mark.asyncio
+    async def test_set_token_ack_false_when_not_persisted(self):
+        """无可写条目 ⇒ 回滚内存 + ack ok:false（不再"客户端存了新令牌服务端却没写"）。"""
+        s = make_server(token="current1")
+
+        class CE:
+            def async_entries(self, domain):
+                return []
+
+            def async_update_entry(self, e, options=None):
+                raise AssertionError("不应写入")
+
+        s.hass.config_entries = CE()
+        resp = await s.handle_json_message(json.dumps(
+            {"cmd": "set_token", "oldToken": "current1", "newToken": "brandnew1"}))
+        assert resp == {"type": "set_token_ack", "ok": False,
+                        "msg": "token persist failed"}
+        assert s._token == "current1", "持久化失败必须回滚内存（防重启后永久 401）"
 
     @pytest.mark.asyncio
     async def test_set_token_rolls_back_when_persist_fails(self):
@@ -496,7 +516,7 @@ class TestSetTokenAndPush:
 
         s.hass.config_entries = CE()
         s._token = "brandnew1"
-        await s._persist_token("brandnew1", "current1")
+        assert await s._persist_token("brandnew1", "current1") is False
         assert s._token == "current1"
 
     def test_device_update_payload(self):
@@ -505,7 +525,8 @@ class TestSetTokenAndPush:
         s = make_server(entries={"GW1": (FakeHandler("GW1"), dm)})
         p = s._device_update_payload("GW1", "5005A")
         assert p == {"type": "device_update", "gwSn": "GW1", "devSn": "5005A",
-                     "position": 30, "battery": 105, "state": 1, "windLockMode": 1,
+                     "position": 30, "positionCapable": True, "uncalibrated": False,
+                     "battery": 105, "state": 1, "windLockMode": 1,
                      "winactSpeed": -1, "winactStrength": -1}
         # 未知网关/设备 → None（不推）
         assert s._device_update_payload("NOPE", "5005A") is None

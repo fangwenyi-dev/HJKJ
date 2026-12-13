@@ -39,7 +39,7 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 
-from .utils import device_is_stale, get_entity_registry
+from .utils import device_is_stale, get_entity_registry, wind_lock_mode_or_unknown
 
 
 class WindowControllerCover(WindowControllerBaseEntity, RestoreEntity, CoverEntity):
@@ -331,6 +331,15 @@ class WindowControllerCover(WindowControllerBaseEntity, RestoreEntity, CoverEnti
                     # v1.7.64（#3 同类）：属性字典在 HA 状态机里被逐轮构造，这里
                     # 逃逸的异常会让实体整轮状态写不出去（Web 面板停在旧值）
                     pass
+            # v2.1.1（审计 P3）：把设备缓存里的风锁模式暴露给 Web 面板。
+            # 面板 windLockModeOf() 一直优先读 `cover.attributes.wind_lock_mode`
+            # （0=内倒/1=平开），但本属性此前只走 WS/云两条通道——浏览器端
+            # 只能靠"本机按过谁"的会话记忆，刷新/换设备后高亮就与真值脱节。
+            # 只输出 0/1 两个合法域值；未知(-1)/越界不写键（面板回退记忆）。
+            wind_lock_mode = wind_lock_mode_or_unknown(
+                attributes.get("wind_lock_mode"))
+            if wind_lock_mode in (0, 1):
+                attrs["wind_lock_mode"] = wind_lock_mode
         return attrs
 
     async def async_update(self) -> None:

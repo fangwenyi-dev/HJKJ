@@ -856,6 +856,15 @@
                     const info = await resp.json();
                     setStatusDot('integrationStatus', info.installed ? 'ok' : 'warn',
                         info.installed ? '已安装 v' + (info.version || '?') : '未安装');
+                    // v2.1.1（审计 RT-09）：这里读的是磁盘 manifest（文件版本），
+                    // 不代表 HA 里正在运行的集成代码。升级加载项但未重启 HA 时
+                    // 文件已是新版、运行中仍是旧版；用 tooltip 把边界说清。
+                    const el = document.getElementById('integrationStatus');
+                    if (el) {
+                        el.title = info.installed
+                            ? '集成文件版本（升级加载项后需重启 HA，运行中的代码才会切到新版）'
+                            : '';
+                    }
                 }
             } catch (e) {
                 setStatusDot('integrationStatus', 'err', '无法读取');
@@ -2365,16 +2374,22 @@
         // "App huijian_mqtt_broker does not exist in the store"（StoreAppNotFoundError）。
         // 这不是本插件的 bug，须重新添加仓库并更新商店才能恢复，故在文案中给出指引。
         async function doUpgrade() {
+            // v2.1.1（审计 P2-11）：仓库安装的加载项 slug 是
+            // f"{sha1(仓库URL)[:8]}_{config.yaml slug}"（见 repository.yaml），
+            // 裸 slug 的详情页必然 "does not exist in the store"（CHANGELOG
+            // v1.5.x 现场报错原文）。加载项自身拿不到 supervisor 分配的完整
+            // slug，因此跳"加载项商店"总入口，由用户点卡片进详情。
             const openAddon = confirm(
                 'Supervisor 安全设计禁止插件通过 API 自我更新（一键升级会返回 403/400），\n' +
                 '请以管理员身份在 Supervisor 加载项页面点击「更新」。\n\n' +
-                '现在为你打开加载项页面？\n\n' +
+                '现在为你打开加载项商店？在「慧尖 LoRa 网关」卡片上点「更新」。\n\n' +
                 '若打开后提示 "does not exist in the store"：请到 设置→加载项→\n' +
                 '加载项商店→⋮→仓库 重新添加插件仓库并更新商店后再试。'
             );
             if (openAddon) {
-                // ingress iframe 的 origin 即 HA 前端 origin，可跳转到加载项详情页
-                window.open(window.location.origin + '/hassio/addon/huijian_mqtt_broker', '_blank');
+                // ingress iframe 的 origin 即 HA 前端 origin。总入口不依赖商店
+                // 分配的完整 slug，裸 slug 那条路必然 404/“不存在”。
+                window.open(window.location.origin + '/hassio/dashboard', '_blank');
             }
         }
 

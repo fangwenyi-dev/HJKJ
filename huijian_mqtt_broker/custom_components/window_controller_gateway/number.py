@@ -157,7 +157,13 @@ class WindowControllerRangeNumber(WindowControllerBaseEntity, NumberEntity):
         except (ValueError, TypeError, OverflowError) as err:
             raise HomeAssistantError(
                 f"设置{self._entity_label}失败：无效的值 {value!r}") from err
-        value_int = max(SPEED_MIN, min(SPEED_MAX, value_int))
+        # v2.1.1（审计 P3）：越界**拒绝**而非裁剪。裁剪会让"想设 150"被静默
+        # 执行成 100 并回成功，而 WS/云两条通道与 send_command 都是越界即拒——
+        # 同一值域在三处出现两种判据。number 是最后一条裁剪路径。
+        if value_int < SPEED_MIN or value_int > SPEED_MAX:
+            raise HomeAssistantError(
+                f"设置{self._entity_label}失败：值 {value_int} 超出范围 "
+                f"{SPEED_MIN}-{SPEED_MAX}")
         # 立即更新界面显示（拖动过程中滑块跟随，不阻塞交互）
         self._attr_native_value = float(value_int)
         self.async_write_ha_state()

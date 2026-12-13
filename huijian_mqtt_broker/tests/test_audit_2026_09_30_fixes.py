@@ -1290,6 +1290,10 @@ def test_f1_two_copies_stay_in_sync_after_the_fix():
     # 注释行不参与比对：两份 conf 的说明文字本就可以不同，本仓那条同步钉
     # （test_v1712_audit::TestIngressMechanicalDiff）也是按"去注释后逐行等"判的。
     def norm(text):
+        # v2.1.1（审计 P2-12）：run.sh 启动期把上游换成 IPv4 字面量，
+        # 模板与 ingress.conf 比对时归一回真域名（与 test_v1712 同口径）。
+        text = (text.replace("${GITHUB_ADDR}", "api.github.com")
+                    .replace("${GITEE_ADDR}", "gitee.com"))
         return [[l.strip() for l in blk.splitlines()
                  if l.strip() and not l.strip().startswith("#")]
                 for blk in LOC_RE.findall(text)]

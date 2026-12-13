@@ -140,11 +140,12 @@ class _CommandsMixin:
             if params is None:
                 params = {}
 
-            # 添加额外参数
-            try:
-                payload["data"].update(params)
-            except Exception as e:
-                _LOGGER.error("更新额外参数失败: %s", e)
+            # v2.1.1（审计 P3）：不再把调用方 params 全量并进 data。
+            # 旧实现让 set_position/set_speed/set_strength 的线上 data 多出
+            # `position`/`speed`/`strength` 三个非协议键（固件按 attribute/
+            # value 取值所以能跑，但违反"data 只含 sn/attribute/value"的形态，
+            # 与 WS 透传路径 send_ws_raw_004 不一致）。各命令分支自行写
+            # 允许的键，params 只作为**输入**读取。
             
             # 根据命令类型添加特定参数
             if command == "start_pairing":

@@ -1018,7 +1018,15 @@ class HubClient:
                 and time.monotonic() - self._members_refresh_at < MEMBERS_REFRESH_MIN_INTERVAL_S):
             return
         self._members_refresh_at = time.monotonic()  # 成败都算一次（并发 GET 不得同时打云端）
-        await self.list_members()
+        before = len(self.members)
+        ok = await self.list_members()
+        # v2.1.1（审计 P3）：hub 的绑定码是一次性的——有人扫码加入后旧码
+        # 当场作废，但加载项无从得知（hub 不推事件），面板会继续对一张死码
+        # 倒计时/出二维码，再扫必 code_invalid。成员数增加就是"码被消费了"
+        # 的可观测信号，立刻换一张新码（失败也只会让旧码再留一会儿，无更坏）。
+        if ok and len(self.members) > before and self.bind_code:
+            if await self.refresh_bind_code():
+                self._logger.info("检测到新成员加入：旧绑定码已被消费，已换发新码")
 
     async def remove_member(self, mid: str) -> bool:
         """按 mid 踢一个成员（面板「移除」）。mid 由 list_members 给出：稳定、不可逆推。"""

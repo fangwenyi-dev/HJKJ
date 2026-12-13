@@ -28,7 +28,7 @@ from .persist import save_persistent_data, take_last_save_error
 # v1.9.2：设备注册表两个弃用面（async_get_device 2027.8.0 停摆、
 # DeviceEntry.config_entries 2027.10.0 停摆）一律经 utils 双形态出口，
 # 调用点直调/直读由 tests/test_device_registry_deprecation_egress AST 钉拦。
-from .utils import get_device_by_sn, get_device_config_entry_ids
+from .utils import entry_state_name, get_device_by_sn, get_device_config_entry_ids
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1372,6 +1372,14 @@ class WindowControllerDeviceManager:
                 continue
             entry_gw_sn = entry.data.get(CONF_GATEWAY_SN, "")
             if entry_gw_sn.lower() == new_gateway_sn.lower():
+                # v2.1.1（审计 P3）：禁用之外还要滤"未加载"（setup_error/
+                # setup_retry/not_loaded）。映射改到一个不会加载的条目上，
+                # 设备会丢掉全部 HA 实体而服务仍回成功——与禁用态同族。
+                if entry_state_name(entry) not in ("loaded", ""):
+                    _LOGGER.warning(
+                        "目标网关 %s 的条目当前未加载（state=%s），拒绝作为"
+                        "迁移落点", new_gateway_sn, entry_state_name(entry))
+                    return False
                 target_entry_id = entry.entry_id
             if entry_gw_sn.lower() == old_gateway_sn.lower():
                 old_entry_id = entry.entry_id

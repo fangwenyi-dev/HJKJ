@@ -69,18 +69,26 @@ async def test_set_native_value_rejects_junk_instead_of_crashing(junk):
 
 @pytest.mark.asyncio
 async def test_set_native_value_still_clamps_valid_input():
-    """反向半条：闸不许把正常路径一起挡掉。150 仍钳到 SPEED_MAX、-5 钳到 SPEED_MIN。"""
+    """反向半条 + v2.1.1 口径：合法输入照常；越界**拒绝**而非裁剪。
+
+    v2.1.1（审计 P3）：150→100、-5→0 的裁剪是静默反向动作，与 WS/云/
+    send_command 的"越界即拒"分裂；number 是最后一条裁剪路径，现统一拒绝。
+    """
     ent = _number()
     ent.async_write_ha_state = lambda: None
     ent.hass = types.SimpleNamespace(loop=asyncio.get_running_loop(),
                                      async_create_task=lambda f: None)
     try:
-        await ent.async_set_native_value(150)
-        assert ent._pending_value == SPEED_MAX
-        await ent.async_set_native_value(-5)
-        assert ent._pending_value == SPEED_MIN
+        for bad in (150, -5):
+            with pytest.raises(HomeAssistantError):
+                await ent.async_set_native_value(bad)
+        assert ent._pending_value is None, "越界不得留下待发送值（裁剪回潮）"
         await ent.async_set_native_value(30)
         assert ent._pending_value == 30
+        await ent.async_set_native_value(SPEED_MIN)
+        assert ent._pending_value == SPEED_MIN
+        await ent.async_set_native_value(SPEED_MAX)
+        assert ent._pending_value == SPEED_MAX
     finally:
         if ent._debounce_handle:
             ent._debounce_handle.cancel()
