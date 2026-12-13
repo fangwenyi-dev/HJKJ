@@ -69,6 +69,7 @@ from .const import (
     DOMAIN,
     CONF_GATEWAY_SN,
     GATEWAY_READY_DELAY,
+    POSITION_CAPABLE_SN_PREFIXES,
     WS_GATEWAY_ONLINE_STALE_SECONDS,
     WS_GATEWAY_PATH,
     WS_MAX_CLIENTS,
@@ -291,6 +292,10 @@ def device_ws_view(device_sn: str, gateway_sn: str, device: Dict[str, Any]) -> D
     position = attrs.get("r_travel")
     voltage = attrs.get("voltage")
     position_i = _as_int(position)
+    # v2.0.11（跨端契约）：255=未校准是"位置未知"而不是"值 -1 的普通数据"，
+    # 单独给 uncalibrated 标志，供小程序显示「未校准」而不是笼统的「--」。
+    # 位置仍按固件契约钳成 -1（不谎报 100），是否允许下发由小程序按此标志决定。
+    uncalibrated = position_i == 255
     if not 0 <= position_i <= 100:
         position_i = -1
     battery = -1
@@ -329,6 +334,11 @@ def device_ws_view(device_sn: str, gateway_sn: str, device: Dict[str, Any]) -> D
         "sn": device_sn,
         "gwSn": gateway_sn,
         "position": position_i,
+        # v2.0.11（跨端契约）：百分比能力必须由加载项单点判定（真源
+        # const.POSITION_CAPABLE_SN_PREFIXES，与 HA cover/services 同一张表）。
+        # 小程序此前只能靠 SN 前缀猜，未知新机型会出现"能拖但 HA 拒绝"的假滑块。
+        "positionCapable": str(device_sn)[:4] in POSITION_CAPABLE_SN_PREFIXES,
+        "uncalibrated": uncalibrated,
         "battery": battery,
         "state": state,
         "windLockMode": wind_lock_mode_or_unknown(attrs.get("wind_lock_mode")),

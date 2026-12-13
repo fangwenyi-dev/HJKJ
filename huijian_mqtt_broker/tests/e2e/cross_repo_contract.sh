@@ -35,6 +35,8 @@ GWR="$MINIPROGRAM_REPO/miniprogram/utils/gw-router.js"
 WSJS="$MINIPROGRAM_REPO/miniprogram/utils/ws-gateway.js"
 PAGE="$MINIPROGRAM_REPO/miniprogram/pages/broker-gateways/broker-gateways.js"
 DEVPAGE="$MINIPROGRAM_REPO/miniprogram/pages/broker-device/broker-device.js"
+SHEET="$MINIPROGRAM_REPO/miniprogram/components/device-sheet/methods.js"
+SHEET_WXML="$MINIPROGRAM_REPO/miniprogram/components/device-sheet/device-sheet.wxml"
 for f in "$JS" "$HTML" "$PYHUB" "$WSGW" "$DEVMGR" "$HUBREADME"; do [ -f "$f" ] || { echo "SKIP 对账所需文件缺失: $f"; exit 3; }; done
 pass=0; fail=0
 check() {  # check <名称> <shell 命令串>
@@ -101,9 +103,15 @@ for f in winactSpeed winactStrength; do
 done
 check "回显字段 windLockMode：加载项列表视图也带（此前只有推送与云端带）" \
   "grep -qF 'windLockMode' '$WSGW' && grep -qF 'windLockMode' '$WSJS'"
+# ⑦b 百分比能力/未校准（v2.0.11 跨端契约）：加载项单点判定能力，小程序两条
+#     通道都要透传并据此禁用滑块；255=未校准要单独标记，不能只给 -1。
+check "百分比能力字段 positionCapable：加载项发 且 小程序 LAN+云两侧都读" \
+  "grep -qF 'positionCapable' '$WSGW' && grep -qF 'positionCapable' '$WSJS' && grep -qF 'positionCapable' '$CGW'"
+check "未校准字段 uncalibrated：加载项发 且 小程序 LAN+云两侧都读" \
+  "grep -qF 'uncalibrated' '$WSGW' && grep -qF 'uncalibrated' '$WSJS' && grep -qF 'uncalibrated' '$CGW'"
 # ⑧ 百分比入参口径：加载项 int()+裁剪+不可解析即拒；小程序必须同口径（取整 + NaN 不发）
 check "速度/力度入参：小程序取整且拒绝不可解析值（与加载项 int() 同口径）" \
-  "grep -qF 'Math.round' '$GWR' && grep -qF 'isFinite' '$GWR' && grep -qF 'Math.round' '$DEVPAGE'"
+  "grep -qF 'Math.round' '$GWR' && grep -qF 'isFinite' '$GWR' && grep -qF 'Math.round' '$SHEET'"
 
 # ⑨ WS 凭据走请求头（secret 不再进 URL query ⇒ 不落任何记 request line 的中间层日志）。
 #    hub 侧的 query 兜底是**发版顺序安全网**：必须 hub 先上，老加载项（仍发 query）才不断；
@@ -217,7 +225,7 @@ check "面板成员码提示的落点元素 #hubMemberTip 两侧都在" \
 check "云回执关联字段 cmdsn：hub 的 /cmd 响应体带它 且 小程序 router 真读" \
   "grep -qF 'cmdsn: cmd.cmdsn' '$HUBSRV' && grep -qF 'res.cmdsn' '$GWR'"
 check "云回执关联字段 attribute：router 合成 control_ack 时带上（页面按它配对在途命令）" \
-  "grep -qF 'res.attribute' '$DEVPAGE' && grep -qE 'attribute,$' '$GWR'"
+  "grep -qF 'res.attribute' '$SHEET' && grep -qE '^[[:space:]]*attribute,' '$GWR'"
 
 # ⑳ _bindErrText 不许有死条目。它只有一个调用点（绑定结果 toast），所以判据是
 #    "小程序调的那四条路由（/bind /state /cmd /unbind）会不会回这个码"，而不是"hub 有没有
@@ -261,7 +269,7 @@ check "LAN 回执关联字段：小程序发 cmdsn 且把两个字段透传给�
   "grep -qF 'cmdsn: newLanCmdsn()' '$WSJS' && grep -qF 'attribute: msg.attribute' '$WSJS' && grep -qF 'cmdsn: msg.cmdsn' '$WSJS'"
 # 反向（防"单边加了没人用"）：加载项回带了，页面必须真读
 check "页面真读关联字段做配对（加载项回带但没人读＝白加一个字段）" \
-  "grep -qE 'res\.attribute|res && res\.attribute' '$DEVPAGE'"
+  "grep -qE 'res\.attribute|res && res\.attribute' '$SHEET'"
 
 # ㉓ 004 属性名与命令值：三端各写一份的字面量（此前无人对账，我这次是手工逐个核的）。
 #    加载项 const.py 是权威源，小程序抄一份——抄错就是"命令发了设备不动"，
@@ -329,9 +337,9 @@ check "子设备名 name：加载项 device_list/device_update/云快照三通�
 check "子设备名 name：只认注册表 name_by_user（未改名不下发默认名）" \
   "grep -qF 'def get_ha_custom_name' '$DEVMGR' && grep -qF 'name_by_user' '$DEVMGR' && ! grep -qF 'device.get(\"name\")' '$WSGW'"
 check "子设备名 name：小程序 LAN+云两侧都读（含归一与 HA 名优先级）" \
-  "grep -qF 'normalizeHaName' '$WSJS' && grep -qF 'normalizeHaName' '$GWR' && grep -qF 'haName' '$WSJS' && grep -qF 'dev.haName' '$GWR' && grep -qF 'haName' '$DEVPAGE'"
+  "grep -qF 'normalizeHaName' '$WSJS' && grep -qF 'normalizeHaName' '$GWR' && grep -qF 'haName' '$WSJS' && grep -qF 'dev.haName' '$GWR' && grep -qF 'haName' '$SHEET'"
 check "子设备名 name：小程序详情页保留 HA 名时不给本地改名入口（wxml 收口）" \
-  "grep -qF \"device.haName ? '' : ' ✎'\" '$MINIPROGRAM_REPO/miniprogram/pages/broker-device/broker-device.wxml' && grep -qF '名称跟随 HA' '$MINIPROGRAM_REPO/miniprogram/pages/broker-device/broker-device.wxml'"
+  "grep -qF '名称跟随 HA，请在 HA 中修改' '$SHEET' && grep -qF '名称跟随 HA' '$SHEET_WXML'"
 
 echo
 echo "跨仓契约: $pass passed, $fail failed"

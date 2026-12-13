@@ -185,6 +185,7 @@ class TestDeviceView:
         dev = {"attributes": {"r_travel": 42, "voltage": 10.5}}
         v = device_ws_view("5005A1", "GW1", dev)
         assert v == {"sn": "5005A1", "gwSn": "GW1", "position": 42,
+                     "positionCapable": True, "uncalibrated": False,
                      "battery": 105, "state": 1, "windLockMode": -1,
                      "winactSpeed": -1, "winactStrength": -1}
 
@@ -194,7 +195,9 @@ class TestDeviceView:
 
     def test_unknown_fields_are_minus_one(self):
         v = device_ws_view("D", "G", {})
-        assert v == {"sn": "D", "gwSn": "G", "position": -1, "battery": -1, "state": -1,
+        assert v == {"sn": "D", "gwSn": "G", "position": -1,
+                     "positionCapable": False, "uncalibrated": False,
+                     "battery": -1, "state": -1,
                      "windLockMode": -1, "winactSpeed": -1, "winactStrength": -1}
 
     def test_bad_voltage_falls_to_minus_one(self):
@@ -206,6 +209,14 @@ class TestDeviceView:
         # 插件旧实现原样透传并以 state=1（"已开"）误导小程序
         v = device_ws_view("D", "G", {"attributes": {"r_travel": 255}})
         assert v["position"] == -1 and v["state"] == -1
+        assert v["uncalibrated"] is True, "255 必须显式标记未校准（供小程序显示）"
+
+    def test_position_capable_is_single_source(self):
+        """v2.0.11 跨端契约：能力由加载项 const 表判定，小程序不得再猜。"""
+        for sn in ("5001A", "5002A", "5003A", "5005A", "5006A", "5007A"):
+            assert device_ws_view(sn, "G", {})["positionCapable"] is True, sn
+        for sn in ("5004A", "5999A", "5008A", ""):
+            assert device_ws_view(sn, "G", {})["positionCapable"] is False, sn
 
     def test_position_out_of_range_and_string_form(self):
         assert device_ws_view("D", "G", {"attributes": {"r_travel": 101}})["position"] == -1
@@ -265,7 +276,9 @@ class TestDispatch:
         s = make_server(entries={"GW1": (FakeHandler("GW1"), dm)})
         out = await s.handle_json_message('{"cmd":"get_devices"}')
         assert out == {"type": "device_list", "devices": [
-            {"sn": "5005A", "gwSn": "GW1", "position": 0, "battery": -1, "state": 0,
+            {"sn": "5005A", "gwSn": "GW1", "position": 0,
+             "positionCapable": True, "uncalibrated": False,
+             "battery": -1, "state": 0,
              "windLockMode": -1, "winactSpeed": -1, "winactStrength": -1}]}
 
     @pytest.mark.asyncio

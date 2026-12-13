@@ -3,6 +3,36 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.0.11] - 2026-12-13 · 跨端契约：百分比能力/未校准显式下发给小程序
+
+### 一、WS 设备视图新增两个跨端字段
+
+`device_ws_view`（LAN `device_list`/`device_update` 与云 `/state` 快照共用）新增：
+
+- `positionCapable: bool`：该机型是否支持百分比定位。真源仍是
+  `const.POSITION_CAPABLE_SN_PREFIXES`（与 HA cover / services 同一张表），
+  小程序据此禁用滑块——修掉"5004 锁/未知新机型出现假滑块，拖完 HA 拒绝"
+  的两端不一致。
+- `uncalibrated: bool`：`r_travel=255`（未校准）显式标记。`position` 仍按
+  固件契约钳成 `-1`，但小程序可据此显示「未校准」并按 HA 的"方案 a"
+  以 100 为起点下发，不再只看到笼统的 `--`。
+
+`position`/`state` 的 255 语义不变（HA 实体仍按方案 a 显示 100，WS 仍报 -1），
+本次只补"为什么是 -1"的显式信号。
+
+### 二、跨仓契约守卫
+
+- `tests/e2e/cross_repo_contract.sh` 增加 `positionCapable`/`uncalibrated`
+  两字段的"加载项发 = 小程序 LAN+云两侧都读"对账；
+- 小程序 v1.4.49 同步消费：`device-capability.js` 归一（服务端布尔优先、
+  老加载项按 SN 前缀兜底）、瓦片按能力隐藏滑块、未校准显式文案与 100 起点。
+
+### 三、验证
+
+- 加载项本地全量：2035 passed；17 条环境性红与基线一致（Linux CI 为准）。
+- 小程序 `npm test`：全绿（新增 `device-capability` 5 条）。
+- 真栈 e2e / CI 以发布流水线为准。
+
 ## [2.0.10] - 2026-12-13 · 第九轮逐行审计修复（协议/发现/面板 15 项）
 
 ### 一、协议与设备状态（真实缺陷）

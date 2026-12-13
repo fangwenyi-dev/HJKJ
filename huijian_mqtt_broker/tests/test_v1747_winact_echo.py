@@ -151,6 +151,7 @@ def test_regex_nail_view_returns_exactly_the_contract_keys():
     m = re.search(r"def device_ws_view.*?\n    return \{(.*?)\n    \}", WS_SRC, re.S)
     assert m, "解析锚点失效：没抽到 device_ws_view 的 return"
     keys = set(re.findall(r'"(\w+)":', m.group(1)))
-    assert keys == {"sn", "gwSn", "position", "battery", "state",
+    assert keys == {"sn", "gwSn", "position", "positionCapable", "uncalibrated",
+                    "battery", "state",
                     "windLockMode", "winactSpeed", "winactStrength"}, \
         "视图字段集变了（跨仓契约）：%s" % sorted(keys)
