@@ -1017,12 +1017,13 @@ class WsGatewayServer:
             "winactSpeed": view["winactSpeed"],
             "winactStrength": view["winactStrength"],
         }
-        # HA 名（v1.9.7，可选键）：只发送用户手动改过的名字；没改过不带这个键。
-        # rename_device() 已走 _notify_status_listeners 漏斗 ⇒ 改名事件会带着新名字
-        # 立刻推给小程序（此前推送里根本没有名字字段，"改名后小程序停在旧名"修不彻底）。
+        # HA 名（v1.9.7，v2.1.2 起**恒写**）：空串＝用户把 HA 自定义名清掉了。
+        # rename_device() 已走 _notify_status_listeners 漏斗 ⇒ 改名/清除事件都会
+        # 立刻推给小程序。旧实现"非空才带键"让"清除"只能等下一次全量 device_list
+        # （≤60s），而云快照一直恒写空串 ⇒ 同一动作两条通道不同步（审计 X-02）。
+        # 老小程序（不认识 name 键）忽略它；认识 key 的新小程序按空串退本地命名。
         name = ha_custom_device_name(data["device_manager"], device_sn)
-        if name:
-            payload["name"] = name
+        payload["name"] = name
         return payload
 
 

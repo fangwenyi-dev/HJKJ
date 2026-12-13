@@ -159,9 +159,13 @@ class TestChannelsCarryTheName:
         payload = server._device_update_payload(GW_SN, DEV_SN)
         assert payload["name"] == "客厅窗"
         assert payload["type"] == "device_update"
-        # 没改名的设备不带键（与列表同口径）
+        # v2.1.2（X-02）：没改名的设备**带空串键**（不是不带键）。
+        # device_list 是全量快照，缺键可清；device_update 是增量，缺键＝保留
+        # 旧值——若空名也省略键，"在 HA 里清掉自定义名"要等下一次全量列表
+        # （≤60s）才生效，而云快照一直恒写空串，两条通道会不同步。
         payload2 = server._device_update_payload(GW_SN, OTHER_SN)
-        assert "name" not in payload2
+        assert payload2["name"] == "", \
+            "增量推送必须用空串表达'已清名'，否则清除无法即时同步"
 
     def test_cloud_snapshot_always_writes_name_key(self, tmp_path):
         """云快照必须**始终**带 name（空串也算）：hub 按 sn 合并，缺键会保留旧名。"""
