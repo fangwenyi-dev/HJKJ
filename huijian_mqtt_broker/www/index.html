@@ -6,7 +6,7 @@
     <meta name="theme-color" content="#071426">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='0.9em' font-size='90'%3E%F0%9F%93%A1%3C/text%3E%3C/svg%3E">
     <title>慧尖 LoRa 网关</title>
-        <link rel="stylesheet" href="css/huijian.css?v=2.1.2">
+        <link rel="stylesheet" href="css/huijian.css?v=2.1.3">
 </head>
 <body>
     <!-- v1.6.27「星辰大海」背景层（对齐小程序 UI 标准 0d2200c5）：
@@ -25,7 +25,7 @@
     <div class="page">
     <div class="header">
         <div class="brand">
-            <span class="brand-logo"><img src="img/logo.png?v=2.1.2" alt="慧尖 logo"></span>
+            <span class="brand-logo"><img src="img/logo.png?v=2.1.3" alt="慧尖 logo"></span>
             <div class="brand-text">
                 <h1>慧尖 LoRa 网关</h1>
                 <span class="ver" id="addonVersion"></span>
@@ -131,14 +131,14 @@
         <details class="hub-how">
             <summary>怎么绑定？（3 步）</summary>
             <ol>
-                <li>手机打开小程序「<b>小慧语音</b>」</li>
+                <li>手机打开小程序「<b>慧尖助手</b>」</li>
                 <li>进「<b>LoRa 网关</b>」页 →「<b>绑定微信远程控制</b>」</li>
                 <li>扫上面的二维码，或输入上面的 6 位数字。<br>
                     绑定后手机<b>不在同一局域网</b>（出门、用流量）也能控制本机网关的子设备。</li>
             </ol>
         </details>
         <!-- v1.7.47 家庭成员：一个 HA 安装＝一个 owner + 最多 8 个 member。
-             成员码由这里显式签发（10 分钟一次性），家人用「小慧语音」扫。
+             成员码由这里显式签发（10 分钟一次性），家人用「慧尖助手」扫。
              只有掩码 openid：hub 从不把完整 openid 回给面板。 -->
         <div class="hub-members">
             <div class="members-head">
@@ -155,7 +155,7 @@
                 点「改名」给家人起个称呼；称呼只保存在本机面板，不上传云端</div>
             <div class="hub-qr" id="hubMemberQr" hidden>
                 <div class="hub-qr-box" id="hubMemberQrBox"></div>
-                <span class="hub-code-exp" id="hubMemberTip">家人用「小慧语音」扫一扫；10 分钟内有效，扫完即失效</span>
+                <span class="hub-code-exp" id="hubMemberTip">家人用「慧尖助手」扫一扫；10 分钟内有效，扫完即失效</span>
                 <span class="hub-qr-tip" id="hubMemberCode">------</span>
             </div>
             <!-- 审计 2026-09-30 B-6：hubMemberExp 原本在 #hubMemberQr **里面**，而
@@ -226,9 +226,9 @@
     <!-- v1.6.25 Web UI 三文件化：css/js 外置（相对路径，兼容 HA ingress 前缀）。
          CURRENT_VERSION 按测试锚留在本文件；huijian.js 复用此全局 let 绑定。
          v1.6.27 新增 starsky.js：纯装饰星野生成器（固定种子，零依赖零网络）。 -->
-<script>let CURRENT_VERSION = '2.1.2';</script>
-    <script src="js/starsky.js?v=2.1.2"></script>
-    <script src="js/qr.js?v=2.1.2"></script>
-    <script src="js/huijian.js?v=2.1.2"></script>
+<script>let CURRENT_VERSION = '2.1.3';</script>
+    <script src="js/starsky.js?v=2.1.3"></script>
+    <script src="js/qr.js?v=2.1.3"></script>
+    <script src="js/huijian.js?v=2.1.3"></script>
 </body>
 </html>

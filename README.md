@@ -89,7 +89,7 @@ LoRa 网关 (MQTT 客户端)
 
 ## 小程序局域网直连
 
-微信「小慧语音」小程序的「LoRa 网关」入口经 mDNS `_mqtt._tcp` 发现本机后，
+微信「慧尖助手」小程序的「LoRa 网关」入口经 mDNS `_mqtt._tcp` 发现本机后，
 会固定拨号 `ws://<IP>:9001/ws` 讲 JSON-over-WebSocket。本插件实现了与
 Matter 网关固件（matter-broker `app_ws_gateway.c`）1:1 对等的 WS 协议服务，
 小程序可在局域网**直连 HA**：看到、控制挂在慧尖 LoRa 网关下的全部

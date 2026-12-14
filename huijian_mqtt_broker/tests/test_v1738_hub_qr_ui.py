@@ -97,8 +97,8 @@ def test_panel_copy_points_to_the_qr_next_to_it():
     card = _element(HTML, 'id="remoteCard"')
     assert "二维码" in card and "扫一扫" in card, "卡片文案没指示可用扫一扫"
     assert "logo 旁" not in card, "文案仍说二维码在 logo 旁（v1.7.39 已挪位，用户会找不到）"
-    # v1.7.40（用户令）：小程序在微信里叫「小慧语音」——只写"打开小程序"客户搜不到
-    assert "小慧语音" in card, "文案缺可搜索的小程序名「小慧语音」（照文案搜不到＝没有入口）"
+    # v1.7.40（用户令）：小程序在微信里叫「慧尖助手」——只写"打开小程序"客户搜不到
+    assert "慧尖助手" in card, "文案缺可搜索的小程序名「慧尖助手」（照文案搜不到＝没有入口）"
 
 
 def test_render_bind_qr_is_called_on_every_exit_path():

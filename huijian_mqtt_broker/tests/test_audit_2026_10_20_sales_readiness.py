@@ -12,9 +12,9 @@
    HA Container/Core 根本没有加载项商店；不写出来，客户会在 Docker 版 HA 上
    反复尝试并把它当故障报障。判据用"必须出现 Container 这一被排除形态的名"，
    因为只写"需要 Home Assistant"这类空话满足不了任何检查。
-3. 小程序搜索名与客户面措辞口径——仓内 UI 早就写「小慧语音」，而两份 README 还写
-   微信「慧尖」小程序；客户照 README 在微信里搜"慧尖"搜不到东西。同批把
-   「Matter 网关」这个入口称谓按定线改掉。
+3. 小程序搜索名与客户面措辞口径——小程序 2026-12-14 由「小慧语音」更名为
+   「慧尖助手」；客户面必须写新名，旧名（以及更早的微信「慧尖」小程序）都算
+   搜不到/搜错的名字。同批把「Matter 网关」这个入口称谓按定线改掉。
 4. 面板承诺必须有出口——`huijian.js` 在 registry_full 时对客户说"请联系慧尖"，
    而全仓曾经零反馈渠道：那是张空头承诺，也是本批 DOCS.md 必须存在的最硬理由。
 5. requirements.txt 的每个包都要在 THIRD-PARTY-NOTICES.md 有条目，并把
@@ -75,18 +75,18 @@ def test_docs_are_reachable_from_the_readmes():
 
 
 def test_customer_facing_wording_uses_the_real_mini_program_name():
-    """客户面一律写「小慧语音」（微信搜索名），入口一律「LoRa 网关」。
+    """客户面一律写「慧尖助手」（微信搜索名），入口一律「LoRa 网关」。
 
     钉的是窄名单，不扫全仓：审计文档与 CHANGELOG 里历史措辞是事实记录，
     改它们等于伪造历史；扫描型守卫一旦扫到自己的历史散文就会逼人删证据。
     """
-    banned = ("微信「慧尖」小程序", "「慧尖」小程序")
+    banned = ("微信「慧尖」小程序", "「慧尖」小程序", "小慧语音")
     for label, p in list(CUSTOMER_FACING.items()) + [("面板 index.html", ADDON / "www" / "index.html")]:
         t = _read(p)
         for b in banned:
-            assert b not in t, "%s 仍在用微信「慧尖」小程序这个搜不到的名字：%s" % (label, b)
+            assert b not in t, "%s 仍在用旧小程序名（微信已搜不到/搜错）：%s" % (label, b)
         if "小程序" in t:
-            assert "小慧语音" in t, "%s 提到小程序却没写微信搜索名「小慧语音」" % label
+            assert "慧尖助手" in t, "%s 提到小程序却没写微信搜索名「慧尖助手」" % label
 
 
 def test_panel_promise_to_contact_has_an_exit_in_docs():

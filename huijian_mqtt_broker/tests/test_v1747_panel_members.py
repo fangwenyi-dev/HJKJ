@@ -247,7 +247,7 @@ def test_member_code_request_goes_through_bindcode_route_with_kind():
 
 # ── 文案口径 ────────────────────────────────────────────────────────
 def test_copy_rules():
-    for s in ("添加家人", "家庭成员", "只有你一人", "移除", "小慧语音"):
+    for s in ("添加家人", "家庭成员", "只有你一人", "移除", "慧尖助手"):
         assert s in JS or s in HTML, "缺文案：%s" % s
     assert "Matter" not in HTML and "Matter" not in JS, "文案口径：一律「LoRa 网关」，不得出现 Matter"
     assert "10 分钟" in HTML or "10 分钟" in JS, "成员码有效期必须写清（用户不知道该多快扫）"

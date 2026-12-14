@@ -706,7 +706,7 @@
             }
             const memTipEl = document.getElementById('hubMemberTip');
             if (memTipEl) {
-                memTipEl.textContent = '家人用「小慧语音」扫一扫；'
+                memTipEl.textContent = '家人用「慧尖助手」扫一扫；'
                     + ttlMinutes(info.memberCodeTtlS, 10) + ' 分钟内有效，扫完即失效';
             }
         }
