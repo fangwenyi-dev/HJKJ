@@ -293,7 +293,9 @@ class TestNoDeprecatedDeviceRegistrySurface:
         """盘上实际交付形状：出口收口后的**调用点**计数（AST 数 Call，不用子串
         ——`def get_device_by_sn(` 那行本身含同名子串，文本数会自己喂绿自己）。
         计数变了说明有人删/加了一处设备查找：删＝功能静默丢失，类面钉看不见。"""
-        expect = {"device_manager.py": 15, "discovery.py": 1, "utils.py": 1,
+        # v2.2.0（房间同步）：device_manager 新增 get_ha_area_name() 一处
+        # get_device_by_sn（读设备 area_id → 区域名），15 → 16。
+        expect = {"device_manager.py": 16, "discovery.py": 1, "utils.py": 1,
                   "__init__.py": 1}
         # v1.9.7：device_manager 14→15 —— 新增 get_ha_custom_name()（读注册表
         # name_by_user，供小程序子设备名跟 HA 同步）走同一个双形态出口。

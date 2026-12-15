@@ -279,7 +279,8 @@ class TestDispatch:
             {"sn": "5005A", "gwSn": "GW1", "position": 0,
              "positionCapable": True, "uncalibrated": False,
              "battery": -1, "state": 0,
-             "windLockMode": -1, "winactSpeed": -1, "winactStrength": -1}]}
+             "windLockMode": -1, "winactSpeed": -1, "winactStrength": -1,
+             "room": ""}]}
 
     @pytest.mark.asyncio
     async def test_control_routes_to_owning_gateway_with_raw_args(self):
@@ -530,7 +531,9 @@ class TestSetTokenAndPush:
                      "winactSpeed": -1, "winactStrength": -1,
                      # v2.1.2（X-02）：name 恒写；空串＝未在 HA 改过名，
                      # 小程序据此退回本地命名（也让"清除旧名"可即时同步）。
-                     "name": ""}
+                     "name": "",
+                     # v2.2.0（房间同步）：room 恒写；空串＝未分房。
+                     "room": ""}
         # 未知网关/设备 → None（不推）
         assert s._device_update_payload("NOPE", "5005A") is None
         assert s._device_update_payload("GW1", "ZZ") is None

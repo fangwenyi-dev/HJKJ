@@ -370,6 +370,23 @@ def ha_custom_device_name(manager: Any, device_sn: str) -> str:
     return name if isinstance(name, str) else ""
 
 
+def ha_area_name(manager: Any, device_sn: str) -> str:
+    """从设备管理器取"该子设备在 HA 里所属区域的名称"（空串＝未分房/取不到）。
+
+    与 ha_custom_device_name 同一条纪律：三条下发通道（LAN device_list /
+    device_update + 云快照）都经这一个函数，保证同源；失败一律回空串，
+    绝不把异常带进状态上行。空串是合法的"未分配"语义，不是错误。
+    """
+    getter = getattr(manager, "get_ha_area_name", None)
+    if not callable(getter):
+        return ""
+    try:
+        name = getter(device_sn)
+    except Exception:  # noqa: BLE001 - 房间名是可选装饰，读不到不许拖垮状态上行
+        return ""
+    return name if isinstance(name, str) else ""
+
+
 # ==================== 服务器 ====================
 
 class WsGatewayServer:
@@ -608,6 +625,9 @@ class WsGatewayServer:
                 name = ha_custom_device_name(manager, dev_sn)
                 if name:
                     view["name"] = name
+                # v2.2.0（房间同步）：空串＝未分房；列表是全量快照，缺键/空串
+                # 都会让小程序退回未分配。始终写键，与云快照同口径。
+                view["room"] = ha_area_name(manager, dev_sn)
                 devices.append(view)
         if grace == "expired" and self._last_good_devices is not None:
             # 只保留"缺失网关"的设备（健康网关以实时视图为准，删除/新增照常
@@ -1024,6 +1044,9 @@ class WsGatewayServer:
         # 老小程序（不认识 name 键）忽略它；认识 key 的新小程序按空串退本地命名。
         name = ha_custom_device_name(data["device_manager"], device_sn)
         payload["name"] = name
+        # v2.2.0（房间同步）：增量消息—带 room 键且空串＝已清空房间归属
+        # （换房间/取消区域都会即时推送，见 device_manager 注册表 update 监听）。
+        payload["room"] = ha_area_name(data["device_manager"], device_sn)
         return payload
 
 

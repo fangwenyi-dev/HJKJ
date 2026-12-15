@@ -436,7 +436,29 @@ class WindowControllerDeviceManager:
         """
         try:
             data = getattr(event, "data", None) or {}
-            if data.get("action") != "remove":
+            action = data.get("action")
+            # v2.2.0（房间同步）：用户在 HA 里把开窗器拖到另一个区域/改名时，
+            # 设备注册表发 update 事件。房间名是设备注册表的派生字段，不跟着
+            # 状态上报（005 只报设备属性），不等下一次 005/heartbeat 就能推送：
+            # 直接把该设备标脏，让 LAN device_update + 云快照立即带新 room。
+            if action == "update":
+                device_sn = self._device_id_to_sn.get(data.get("device_id"))
+                if not device_sn or getattr(self, "_closed", False):
+                    return
+                if device_sn not in self.devices:
+                    return
+                changes = data.get("changes")
+                if changes:
+                    try:
+                        keys = set(changes.keys()) if isinstance(changes, dict) else set(changes)
+                    except Exception:
+                        keys = set()
+                    # 只认会影响小程序展示的字段；其他元数据更新不为它多推一帧。
+                    if keys and not (keys & {"area_id", "name_by_user", "name"}):
+                        return
+                self._notify_status_listeners(device_sn)
+                return
+            if action != "remove":
                 return
             device_sn = self._device_id_to_sn.pop(data.get("device_id"), None)
             if not device_sn or self._closed:
@@ -1197,6 +1219,58 @@ class WindowControllerDeviceManager:
                 return ""
             name = getattr(device, "name_by_user", None)
         except Exception:  # noqa: BLE001 - 名称是可选装饰，读不到不许拖垮状态上行
+            return ""
+        if not isinstance(name, str):
+            return ""
+        return name.strip()
+
+    def get_ha_area_name(self, device_sn: str) -> str:
+        """取子设备在 HA 里所属区域的名称（空串＝未分房/取不到）。
+
+        小程序 LoRa 网关页的房间栏自动同步自 HA「区域」（2026-12-15 定案）：
+        用户在 HA 设备页给开窗器设区域，加载项把区域名随三条状态通道下发。
+        为什么读注册表而不是在集成里另存一份：HA 的区域归属只有设备注册表的
+        ``area_id`` 是真源，用户随时可改；缓存一份必然漂。
+
+        任何取不到/异常都回空串（可选装饰，不许拖垮状态上行）；老 HA/测试替身
+        没有 area_registry 时同样回空串。
+        """
+        try:
+            device_registry = async_get(self.hass)
+            if device_registry is None:
+                return ""
+            entry_id = getattr(getattr(self, "entry", None), "entry_id", None)
+            device = get_device_by_sn(device_registry, device_sn, entry_id)
+            if device is None:
+                return ""
+            area_id = getattr(device, "area_id", None)
+            if not isinstance(area_id, str) or not area_id:
+                return ""
+            # 区域注册表：延迟导入，缺 homeassistant.helpers.area_registry 的
+            # 测试替身不影响模块 import。
+            try:
+                from homeassistant.helpers.area_registry import async_get as _async_get_areas
+            except Exception:  # noqa: BLE001 — 老 core/测试替身：按"取不到"处理
+                return ""
+            try:
+                area_registry = _async_get_areas(self.hass)
+            except Exception:  # noqa: BLE001 — 注册表未就绪/替身缺实现
+                return ""
+            if area_registry is None:
+                return ""
+            area = None
+            getter = getattr(area_registry, "async_get_area", None)
+            if callable(getter):
+                try:
+                    area = getter(area_id)
+                except Exception:  # noqa: BLE001 — 换用 .areas 兜底
+                    area = None
+            if area is None:
+                areas = getattr(area_registry, "areas", None)
+                if isinstance(areas, dict):
+                    area = areas.get(area_id)
+            name = getattr(area, "name", None)
+        except Exception:  # noqa: BLE001 - 房间名是可选装饰，读不到不许拖垮状态上行
             return ""
         if not isinstance(name, str):
             return ""

@@ -335,13 +335,23 @@ check "属性全集双向相等：小程序下发 == 加载项域表键，且两
 #    ② 只认 name_by_user（认注册表默认名＝把更长的默认名搬进小程序）；
 #    ③ 消费端 LAN 与云两侧都真读（只加生产侧＝白加一个字段）。
 check "子设备名 name：加载项 device_list/device_update/云快照三通道同源取名" \
-  "grep -qF 'ha_custom_device_name(manager, dev_sn)' '$WSGW' && grep -qF 'ha_custom_device_name(data[\"device_manager\"], device_sn)' '$WSGW' && grep -qF 'from .ws_gateway import ha_custom_device_name' '$PYHUB'"
+  "grep -qF 'ha_custom_device_name(manager, dev_sn)' '$WSGW' && grep -qF 'ha_custom_device_name(data[\"device_manager\"], device_sn)' '$WSGW' && grep -qF 'ha_custom_device_name as _ha_custom_name' '$PYHUB'"
 check "子设备名 name：只认注册表 name_by_user（未改名不下发默认名）" \
   "grep -qF 'def get_ha_custom_name' '$DEVMGR' && grep -qF 'name_by_user' '$DEVMGR' && ! grep -qF 'device.get(\"name\")' '$WSGW'"
 check "子设备名 name：小程序 LAN+云两侧都读（含归一与 HA 名优先级）" \
   "grep -qF 'normalizeHaName' '$WSJS' && grep -qF 'normalizeHaName' '$GWR' && grep -qF 'haName' '$WSJS' && grep -qF 'dev.haName' '$GWR' && grep -qF 'haName' '$SHEET'"
 check "子设备名 name：小程序详情页保留 HA 名时不给本地改名入口（wxml 收口）" \
   "grep -qF '名称跟随 HA，请在 HA 中修改' '$SHEET' && grep -qF '名称跟随 HA' '$SHEET_WXML'"
+
+# ㉗ 房间自动同步（加载项 v2.2.0 / 小程序 v1.5.0，2026-12-15 用户定案）。
+#    加载项从 HA 设备注册表 area_id → 区域名，三条状态通道都带 room（空串＝未分房）；
+#    小程序 LAN/云两侧都读，页面按 room 生成房间 tab。任一侧漏字段＝房间不显示/不同步。
+check "房间 room：加载项 device_list/device_update/云快照三通道同源（空串＝未分房）" \
+  "grep -qF 'ha_area_name(manager, dev_sn)' '$WSGW' && grep -qF 'ha_area_name(data[\"device_manager\"], device_sn)' '$WSGW' && grep -qF 'ha_area_name as _ha_area_name' '$PYHUB' && grep -qF 'def get_ha_area_name' '$DEVMGR'"
+check "房间 room：小程序 LAN+云两侧都读（含归一）" \
+  "grep -qF 'normalizeRoom' '$WSJS' && grep -qF 'normalizeRoom' '$GWR' && grep -qF 'room: typeof s.room' '$CGW'"
+check "房间 room：页面按 room 生成房间栏并支持左右滑动" \
+  "grep -qF 'roomTabs' '$PAGE' && grep -qF 'onRoomTouchStart' '$PAGE' && grep -qF 'onRoomTouchEnd' '$PAGE'"
 
 echo
 echo "跨仓契约: $pass passed, $fail failed"

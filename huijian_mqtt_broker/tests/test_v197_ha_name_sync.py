@@ -211,7 +211,10 @@ class TestSingleSourcePins:
         from pathlib import Path
         src = (Path(__file__).resolve().parents[1] / "custom_components"
                / "window_controller_gateway" / "hub_client.py").read_text(encoding="utf-8")
-        assert "from .ws_gateway import ha_custom_device_name" in src, \
-            "云快照自己算名字＝第三条通道开始漂"
+        # v2.2.0：懒 import 改成多行，同时带 name/room 两个共享取值函数
+        assert "from .ws_gateway import" in src and \
+               "ha_custom_device_name as _ha_custom_name" in src and \
+               "ha_area_name as _ha_area_name" in src, \
+            "云快照自己算名字/房间＝第三条通道开始漂"
         body = src.split("def build_state_snapshot", 1)[1]
         assert 'view["name"] = _ha_custom_name(manager, dev_sn)' in body

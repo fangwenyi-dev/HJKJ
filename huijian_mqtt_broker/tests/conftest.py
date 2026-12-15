@@ -29,6 +29,7 @@ ha_helpers_entity = _pkg("homeassistant.helpers.entity")
 ha_helpers_entity_platform = _pkg("homeassistant.helpers.entity_platform")
 ha_helpers_device_registry = _pkg("homeassistant.helpers.device_registry")
 ha_helpers_entity_registry = _pkg("homeassistant.helpers.entity_registry")
+ha_helpers_area_registry = _pkg("homeassistant.helpers.area_registry")
 ha_helpers_config_validation = _pkg("homeassistant.helpers.config_validation")
 ha_helpers_restore_state = _pkg("homeassistant.helpers.restore_state")
 ha_components = _pkg("homeassistant.components")
@@ -266,6 +267,7 @@ def _noop(*args, **kwargs):
 ha_helpers_event.async_track_time_interval = lambda *a, **k: (lambda: None)
 ha_helpers_device_registry.async_get = lambda hass: None
 ha_helpers_entity_registry.async_get = lambda hass: None
+ha_helpers_area_registry.async_get = lambda hass: None
 
 
 class EntityCategory(enum.Enum):
