@@ -9,6 +9,7 @@ gateway (parent) and child devices for a given config entry.
 from __future__ import annotations
 
 import logging
+import re
 
 from homeassistant.components import http
 from homeassistant.core import HomeAssistant
@@ -20,10 +21,44 @@ from .utils import get_device_config_entry_ids, iter_devices
 
 _LOGGER = logging.getLogger(__name__)
 
+# 全屋 HA 设备视图（v2.3.0）：
+# 只暴露“家庭设备”的归一化字段。系统/集成/更新、区域聚合器、手机定位、桥/协调器
+# 不进入面板；同一物理设备的 Music Assistant/Apple TV 重复播放入口在这里合并。
+_HA_EXCLUDED_PLATFORMS = frozenset({
+    "window_controller_gateway",
+    "linus_dashboard",
+    "hassio",
+    "marketplace",
+    "backup",
+    "sun",
+    "mobile_app",
+})
+_HA_ENV_SENSOR_CLASSES = frozenset({
+    "temperature", "humidity", "illuminance", "co2", "pm25", "pm10",
+    "pressure", "volatile_organic_compounds",
+})
+_HA_TYPE_LABELS = {
+    "light": "灯光",
+    "climate": "空调",
+    "media_player": "媒体",
+    "sensor": "传感器",
+    "keypad": "场景面板",
+    "voice": "语音终端",
+}
+_HA_TYPE_ORDER = {
+    "climate": 0,
+    "light": 1,
+    "media_player": 2,
+    "sensor": 3,
+    "keypad": 4,
+    "voice": 5,
+}
+
 
 def async_setup_api(hass: HomeAssistant) -> None:
     """Register the device-list REST view."""
     hass.http.register_view(WindowGatewayDevicesView())
+    hass.http.register_view(WindowGatewayHaOverviewView())
     hass.http.register_view(WindowGatewaySecurityView())
     hass.http.register_view(WindowGatewayHubView())
     hass.http.register_view(WindowGatewayHubBindCodeView())
@@ -421,3 +456,468 @@ class WindowGatewayHubMemberRenameView(http.HomeAssistantView):
         name = body.get("name")
         ok = await client.set_member_alias(mid, name)
         return self.json(_member_op_view(client, renameOk=bool(ok)))
+
+
+# ============================================================================
+# v2.3.0：全屋 HA 设备视图（Web 面板的“其他设备”与“场景/快捷”）
+# ============================================================================
+
+
+def _ha_all_states(hass):
+    """取全部状态，供 scene/input_button 与设备状态共用。
+
+    新 HA 的 StateMachine 带 async_all；测试替身可能只实现 get。两条都容错，
+    视图失败时退化成空列表，不能让 Web 面板因为挂件注册表缺失而白屏。
+    """
+    states = getattr(hass, "states", None)
+    if states is None:
+        return []
+    try:
+        all_states = getattr(states, "async_all", None)
+        if callable(all_states):
+            return list(all_states())
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return list(states)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _ha_area_names(area_registry) -> list:
+    """区域名列表（保持 HA 区域注册表的顺序，供 Web 房间栏排序）。"""
+    if area_registry is None:
+        return []
+    areas = getattr(area_registry, "areas", None)
+    if not isinstance(areas, dict):
+        return []
+    names = []
+    for area in areas.values():
+        name = getattr(area, "name", None)
+        if isinstance(name, str):
+            name = name.strip()
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _ha_state_of(hass, entity_id):
+    states = getattr(hass, "states", None)
+    if states is None:
+        return None
+    try:
+        return states.get(entity_id)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _ha_attrs(state) -> dict:
+    attrs = getattr(state, "attributes", None)
+    return dict(attrs) if attrs else {}
+
+
+def _ha_online(state) -> bool:
+    return state is not None and getattr(state, "state", None) not in (
+        "unavailable", "unknown",
+    )
+
+
+def _ha_entity_domain(entity) -> str:
+    return getattr(entity, "domain", None) or str(
+        getattr(entity, "entity_id", "")
+    ).split(".", 1)[0]
+
+
+def _ha_entity_usable(entity) -> bool:
+    if getattr(entity, "disabled_by", None):
+        return False
+    if getattr(entity, "entity_category", None) in ("config", "diagnostic"):
+        return False
+    return True
+
+
+def _ha_entity_platforms(entities) -> set:
+    return {
+        str(getattr(entity, "platform", "") or "")
+        for entity in entities
+    }
+
+
+def _ha_primary_type(hass, entities):
+    """把一台 HA 设备归一成设计里的一种卡片类型。
+
+    优先级：语音终端 > 四键事件 > 空调 > 灯 > 媒体 > 环境传感器。
+    同一台空调常带 Indicator Light；先认 climate 才不会把指示灯拆成另一张灯卡。
+    """
+    usable = [entity for entity in entities if _ha_entity_usable(entity)]
+    if not usable:
+        return None
+    platforms = _ha_entity_platforms(usable)
+    if platforms and platforms.issubset(_HA_EXCLUDED_PLATFORMS):
+        return None
+    domains = {_ha_entity_domain(entity) for entity in usable}
+    if "assist_satellite" in domains:
+        return "voice"
+    if "event" in domains:
+        return "keypad"
+    if "climate" in domains:
+        return "climate"
+    if "light" in domains:
+        return "light"
+    if "media_player" in domains:
+        return "media_player"
+    for entity in usable:
+        if _ha_entity_domain(entity) != "sensor":
+            continue
+        state = _ha_state_of(hass, getattr(entity, "entity_id", ""))
+        if _ha_attrs(state).get("device_class") in _HA_ENV_SENSOR_CLASSES:
+            return "sensor"
+    return None
+
+
+def _ha_device_name(device) -> str:
+    name = getattr(device, "name_by_user", None) or getattr(device, "name", None)
+    if isinstance(name, str):
+        name = name.strip()
+    return name or "未命名设备"
+
+
+def _ha_display_name(device, room: str, kind: str) -> str:
+    name = _ha_device_name(device)
+    model = getattr(device, "model", None)
+    model = model.strip() if isinstance(model, str) else ""
+    # HA 的 Apple TV / Music Assistant 设备名常直接等于房间名；面板补 HomePod
+    # 型号，避免“展厅”这张媒体卡和房间同名而难以辨认。
+    if kind == "media_player" and name == room and "homepod" in model.lower():
+        return (room + " HomePod").strip()
+    return name
+
+
+def _ha_first(entities, domain: str, *, usable_only: bool = True):
+    for entity in entities:
+        if usable_only and not _ha_entity_usable(entity):
+            continue
+        if _ha_entity_domain(entity) == domain:
+            return entity
+    return None
+
+
+def _ha_media_key(name: str) -> str:
+    """合并同一只音箱的两个 HA 入口：音乐助手常追加「播放控制」。"""
+    key = re.sub(r"\s+", " ", str(name or "")).strip()
+    key = re.sub(r"\s*播放控制\s*$", "", key)
+    return key.casefold()
+
+
+def _ha_device_payload(hass, device, entities, kind, area_registry):
+    """生成一间设备的归一化卡片数据；只返回面板需要的字段。"""
+    room = _room_name_from_registry(
+        area_registry, getattr(device, "area_id", None))
+    name = _ha_display_name(device, room, kind)
+    model = getattr(device, "model", None)
+    manufacturer = getattr(device, "manufacturer", None)
+    platforms = sorted(_ha_entity_platforms(entities))
+    base = {
+        "device_id": getattr(device, "id", ""),
+        "name": name,
+        "room": room,
+        "domain": kind,
+        "type_label": _HA_TYPE_LABELS.get(kind, "设备"),
+        "model": model if isinstance(model, str) else "",
+        "manufacturer": manufacturer if isinstance(manufacturer, str) else "",
+        "platforms": platforms,
+    }
+
+    if kind == "light":
+        entity = _ha_first(entities, "light")
+        if entity is None:
+            return None
+        state = _ha_state_of(hass, entity.entity_id)
+        attrs = _ha_attrs(state)
+        online = _ha_online(state)
+        brightness = attrs.get("brightness")
+        level = 0
+        if online and state.state == "on" and isinstance(brightness, (int, float)):
+            level = max(0, min(100, round(float(brightness) / 255.0 * 100)))
+        base.update({
+            "id": entity.entity_id,
+            "entity_id": entity.entity_id,
+            "online": online,
+            "on": bool(online and state.state == "on"),
+            "level": level,
+        })
+        return base
+
+    if kind == "climate":
+        entity = _ha_first(entities, "climate")
+        if entity is None:
+            return None
+        state = _ha_state_of(hass, entity.entity_id)
+        attrs = _ha_attrs(state)
+        online = _ha_online(state)
+        mode = state.state if online else "unavailable"
+        target = attrs.get("temperature")
+        current = attrs.get("current_temperature")
+        base.update({
+            "id": entity.entity_id,
+            "entity_id": entity.entity_id,
+            "online": online,
+            "on": bool(online and mode not in ("off", "unavailable", "unknown")),
+            "mode": mode,
+            "target": target if isinstance(target, (int, float)) else None,
+            "current": current if isinstance(current, (int, float)) else None,
+            "fan": attrs.get("fan_mode") or "",
+            "fan_modes": [
+                str(item) for item in (attrs.get("fan_modes") or [])
+            ],
+            "hvac_modes": [
+                str(item) for item in (attrs.get("hvac_modes") or [])
+            ],
+            "min_temp": attrs.get("min_temp") if isinstance(
+                attrs.get("min_temp"), (int, float)) else 16,
+            "max_temp": attrs.get("max_temp") if isinstance(
+                attrs.get("max_temp"), (int, float)) else 30,
+            "humidity": attrs.get("current_humidity") if isinstance(
+                attrs.get("current_humidity"), (int, float)) else None,
+        })
+        return base
+
+    if kind == "media_player":
+        entity = _ha_first(entities, "media_player")
+        if entity is None:
+            return None
+        state = _ha_state_of(hass, entity.entity_id)
+        attrs = _ha_attrs(state)
+        online = _ha_online(state)
+        playing = bool(online and state.state == "playing")
+        title = attrs.get("media_title")
+        artist = attrs.get("media_artist")
+        base.update({
+            "id": entity.entity_id,
+            "entity_id": entity.entity_id,
+            "online": online,
+            "playing": playing,
+            "track": title if isinstance(title, str) and title else "待机",
+            "artist": artist if isinstance(artist, str) and artist else name,
+            "_has_title": bool(isinstance(title, str) and title),
+            "_platforms": set(platforms),
+        })
+        return base
+
+    if kind == "sensor":
+        readings = {}
+        for entity in entities:
+            if not _ha_entity_usable(entity):
+                continue
+            if _ha_entity_domain(entity) != "sensor":
+                continue
+            state = _ha_state_of(hass, entity.entity_id)
+            attrs = _ha_attrs(state)
+            device_class = attrs.get("device_class")
+            if device_class in _HA_ENV_SENSOR_CLASSES:
+                readings.setdefault(device_class, (entity, state, attrs))
+        if not readings:
+            return None
+        primary = None
+        for device_class in ("temperature", "humidity"):
+            candidate = readings.get(device_class)
+            if candidate is not None and _ha_online(candidate[1]):
+                primary = candidate
+                break
+        primary = primary or (
+            readings.get("temperature")
+            or readings.get("humidity")
+            or next(iter(readings.values()))
+        )
+        entity, state, attrs = primary
+        online = any(_ha_online(item[1]) for item in readings.values())
+        value = state.state if state is not None else "—"
+        unit = attrs.get("unit_of_measurement") or "°"
+        sub_parts = []
+        humidity = readings.get("humidity")
+        if humidity and primary[0] is not humidity[0] and _ha_online(humidity[1]):
+            hum_state = humidity[1]
+            if hum_state is not None:
+                sub_parts.append("湿度 " + str(hum_state.state) + "%")
+        base.update({
+            "id": entity.entity_id,
+            "entity_id": entity.entity_id,
+            "online": online,
+            "value": value,
+            "unit": unit,
+            "sub": " · ".join(sub_parts),
+        })
+        return base
+
+    if kind == "keypad":
+        events = [
+            entity for entity in entities
+            if _ha_entity_usable(entity) and _ha_entity_domain(entity) == "event"
+        ]
+        if not events:
+            return None
+        buttons = []
+        for index, entity in enumerate(events, 1):
+            match = re.search(r"(\d+)\s*$", entity.entity_id)
+            buttons.append(match.group(1) if match else str(index))
+        online = any(
+            _ha_online(_ha_state_of(hass, entity.entity_id))
+            for entity in events
+        )
+        base.update({
+            "id": getattr(device, "id", ""),
+            "entity_id": events[0].entity_id,
+            "online": online,
+            "buttons": buttons,
+        })
+        return base
+
+    if kind == "voice":
+        entity = _ha_first(entities, "assist_satellite")
+        if entity is None:
+            return None
+        state = _ha_state_of(hass, entity.entity_id)
+        base.update({
+            "id": entity.entity_id,
+            "entity_id": entity.entity_id,
+            "online": _ha_online(state),
+        })
+        return base
+
+    return None
+
+
+def _ha_media_rank(payload):
+    """重复播放入口排序：先留有房间的实体设备，再优先有曲目的入口。"""
+    return (
+        0 if payload.get("room") else 1,
+        0 if payload.get("online") else 1,
+        0 if payload.get("_has_title") else 1,
+        0 if "music_assistant" not in (payload.get("_platforms") or set()) else 1,
+        0 if payload.get("manufacturer") == "huijian" else 1,
+    )
+
+
+def _ha_scene_room(
+    attrs, entity_by_id, device_by_id, area_registry,
+) -> str:
+    targets = attrs.get("entity_id")
+    if isinstance(targets, str):
+        targets = [targets]
+    if not isinstance(targets, list):
+        return ""
+    for target in targets:
+        entity = entity_by_id.get(target)
+        if entity is None:
+            continue
+        device = device_by_id.get(getattr(entity, "device_id", None))
+        if device is None:
+            continue
+        room = _room_name_from_registry(
+            area_registry, getattr(device, "area_id", None))
+        if room:
+            return room
+    return ""
+
+
+def _build_ha_overview(hass) -> dict:
+    """聚合全屋其他 HA 设备与场景/快捷按钮（不包含本集成开窗器）。"""
+    area_registry = _room_registry(hass)
+    device_registry = dr.async_get(hass)
+    entity_registry = er.async_get(hass)
+    devices = list(iter_devices(device_registry))
+    entity_by_id = {}
+    by_device = {}
+    for entity in entity_registry.entities.values():
+        entity_by_id[entity.entity_id] = entity
+        if getattr(entity, "device_id", None):
+            by_device.setdefault(entity.device_id, []).append(entity)
+    device_by_id = {getattr(device, "id", None): device for device in devices}
+    area_names = _ha_area_names(area_registry)
+
+    payloads = []
+    for device in devices:
+        if getattr(device, "disabled_by", None):
+            continue
+        if getattr(device, "entry_type", None) == "service":
+            continue
+        entities = by_device.get(getattr(device, "id", None), [])
+        if not entities:
+            continue
+        kind = _ha_primary_type(hass, entities)
+        if kind is None:
+            continue
+        payload = _ha_device_payload(hass, device, entities, kind, area_registry)
+        if payload is not None:
+            payloads.append(payload)
+
+    # 同一只音箱可能同时有 Apple TV / Music Assistant / Xiaomi 入口；按归一化
+    # 名称合并，保留有房间、带曲目、可用的那一个。没有房间的 Music Assistant
+    # 虚拟播放器（Web / YW-Studio）不进面板，但 HUIJIAN-EB60 这种慧尖语音硬件保留。
+    media = [p for p in payloads if p["domain"] == "media_player"]
+    others = [p for p in payloads if p["domain"] != "media_player"]
+    media_groups = {}
+    for payload in media:
+        media_groups.setdefault(_ha_media_key(payload["name"]), []).append(payload)
+    chosen_media = []
+    for group in media_groups.values():
+        group.sort(key=_ha_media_rank)
+        chosen = group[0]
+        if not chosen.get("room") and chosen.get("manufacturer") != "huijian":
+            continue
+        chosen_media.append(chosen)
+    payloads = others + chosen_media
+    for payload in payloads:
+        payload.pop("_has_title", None)
+        payload.pop("_platforms", None)
+
+    order = {name: index for index, name in enumerate(area_names)}
+    payloads.sort(key=lambda p: (
+        order.get(p.get("room") or "", len(order) + 1),
+        _HA_TYPE_ORDER.get(p.get("domain"), 99),
+        p.get("name") or "",
+    ))
+
+    scenes = []
+    for state in _ha_all_states(hass):
+        entity_id = getattr(state, "entity_id", "")
+        if entity_id.startswith("scene."):
+            attrs = _ha_attrs(state)
+            scenes.append({
+                "id": entity_id,
+                "name": attrs.get("friendly_name") or entity_id,
+                "kind": "scene",
+                "room": _ha_scene_room(
+                    attrs, entity_by_id, device_by_id, area_registry),
+            })
+        elif entity_id.startswith("input_button."):
+            attrs = _ha_attrs(state)
+            scenes.append({
+                "id": entity_id,
+                "name": attrs.get("friendly_name") or entity_id,
+                "kind": "button",
+                "room": "",
+            })
+    # Scenes first (design's 观影), then shortcuts (打开/关闭).
+    scenes.sort(key=lambda item: 0 if item.get("kind") == "scene" else 1)
+
+    return {
+        "devices": payloads,
+        "scenes": scenes,
+        "areas": area_names,
+    }
+
+
+class WindowGatewayHaOverviewView(http.HomeAssistantView):
+    """v2.3.0：Web 面板用——其它 HA 设备 + 场景/快捷 + 区域顺序。"""
+
+    url = "/api/window_controller_gateway/ha_overview"
+    name = "api:window_controller_gateway:ha_overview"
+
+    async def get(self, request):
+        hass = request.app["hass"]
+        try:
+            return self.json(_build_ha_overview(hass))
+        except Exception:  # noqa: BLE001 - 全屋卡片是增强面，不能拖垮开窗器面板
+            _LOGGER.exception("ha_overview 构建失败，退回空清单")
+            return self.json({"devices": [], "scenes": [], "areas": []})

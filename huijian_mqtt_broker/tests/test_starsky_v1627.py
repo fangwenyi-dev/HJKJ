@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 WWW = ROOT / "www"
 CSS = (WWW / "css/huijian.css").read_text(encoding="utf-8")
+HA_CSS = (WWW / "css/ha-devices.css").read_text(encoding="utf-8")
 INDEX = (WWW / "index.html").read_text(encoding="utf-8")
 SKY = (WWW / "js/starsky.js").read_text(encoding="utf-8")
 JS = (WWW / "js/huijian.js").read_text(encoding="utf-8")
@@ -238,11 +239,14 @@ class TestDomHookCoverage:
                     if re.fullmatch(r"[A-Za-z][\w-]*", tok):
                         used.add(tok)
         # 白名单：无独立样式语义的钩子（position-slider 继承滑块主色；
-        # *-value 三子类和 checkUpdateBtn 经基类 .slider-value/.btn 合成生效）
+        # *-value 三子类和 checkUpdateBtn 经基类 .slider-value/.btn 合成生效；
+        # typeClass 是 v2.3.0 HA 卡片模板里的 JS 变量，被 class="..." 正则
+        # 跨字符串拼接误抓，不是真实类名）。
         skip = {"position-slider", "checkUpdateBtn",
-                "position-value", "speed-value", "strength-value"}
+                "position-value", "speed-value", "strength-value", "typeClass"}
         missing = {c for c in used - skip
-                   if not re.search(rf"\.{re.escape(c)}\b", CSS)}
+                   if not re.search(rf"\.{re.escape(c)}\b", CSS)
+                   and not re.search(rf"\.{re.escape(c)}\b", HA_CSS)}
         assert not missing, f"重设计遗漏样式归属: {sorted(missing)}"
 
     def test_functions_called_by_onclick_survive(self):
