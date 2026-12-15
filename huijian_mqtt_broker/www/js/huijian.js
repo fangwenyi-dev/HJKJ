@@ -48,6 +48,15 @@
         // delete 掉并立刻重建列表 ⇒ 配对在服务端仍生效的 30 多秒里徽标显示"在线"，
         // 用户误判失败反复点击——正是 PAIRING_UNTIL 注释要防的场景。
         const PAIRING_TIMERS = {};
+        // v2.2.1（Web 房间栏）：当前选中的房间、搜索文本、是否只看在线。
+        // 房间数据不另存一份——设备注册表始终是唯一真源，卡片上的 data-room
+        // 由 /devices 的 room 渲染，切房间只隐藏/显示既有卡片，不重建 DOM。
+        const ROOM_STATE = {
+            current: 'all',
+            search: '',
+            onlyOnline: false,
+        };
+        let ROOM_TAB_SIG = '';
 
         // ========== 初始化 ==========
         async function init() {
@@ -1077,6 +1086,7 @@
         // ========== 加载网关列表 ==========
         async function loadGateways() {
             const container = document.getElementById('gatewayContainer');
+            const roomGrid = document.getElementById('roomDeviceGrid');
             try {
                 const resp = await haApi('/config/config_entries/entry?domain=' + DOMAIN);
                 if (!resp.ok) throw new Error('HA API ' + resp.status);
@@ -1093,9 +1103,15 @@
                 for (const k of Object.keys(ENTRY_SIG)) delete ENTRY_SIG[k];
                 if (!entries || entries.length === 0) {
                     container.innerHTML = '<div class="empty-state"><div class="icon">📡</div><p>暂无网关</p><p class="hint">LoRa 网关上电后自动发现，或手动添加集成</p></div>';
+                    if (roomGrid) {
+                        roomGrid.innerHTML = '';
+                        syncRoomUI();
+                    }
                     return true;   // 拿到了"零网关"这个事实，算一轮成功
                 }
                 let html = '';
+                let roomHtml = '';
+                let enabledCount = 0;
                 let ok = true;
                 for (const entry of entries) {
                     ENTRY_SIG[entry.entry_id] = entryRenderSig(entry);
@@ -1113,8 +1129,20 @@
                     const gwSn = (entry.data && entry.data.gateway_sn) || '未知';
                     const gwName = entry.title || '慧尖网关';
                     html += renderGateway(gwName, gwSn, entry.entry_id);
+                    // 设备卡片容器放在统一的房间网格里；网关瓦片与设备列表
+                    // 不再嵌套，设备才能跨网关按同一房间排进一个网格。
+                    roomHtml += '<div class="device-list" id="devices-' + escapeHtml(entry.entry_id) + '"></div>';
+                    enabledCount++;
+                }
+                if (enabledCount > 0) {
+                    html += '<button class="gw-add" type="button" onclick="openGatewayPicker()">' +
+                        '<span class="plus">＋</span>配对设备</button>';
                 }
                 container.innerHTML = html;
+                if (roomGrid) {
+                    roomGrid.innerHTML = roomHtml;
+                    syncRoomUI();
+                }
                 for (const entry of entries) {
                     // 审计 2026-09-30 B-7：本循环原先遍历**全部** entries，把
                     // 上面判为禁用的条目也喂进 loadGatewayDevices——它按 id 覆写
@@ -1128,6 +1156,7 @@
                         ok = false;
                     }
                 }
+                if (roomGrid) syncRoomUI();
                 return ok;
             } catch (e) {
                 // v1.7.18（第 7 轮审计 BUG-19）：区分超时/断连/权限——旧版
@@ -1142,6 +1171,10 @@
                     container.innerHTML = '<div class="empty-state"><div class="icon">📡</div><p>无法连接 HA API</p><p class="hint">' + escapeHtml(_msg) + '（请确认 HA 正在运行、本页面经 HA 侧边栏打开）</p></div>';
                 }
                 container.innerHTML += '<div class="info-box"><h3>使用说明</h3><p>1. 重启 HA → 添加「慧尖」集成<br>2. 在网关设备上点击「配对」按钮添加子设备<br>3. 在 HA 设备页面控制子设备</p></div>';
+                if (roomGrid) {
+                    roomGrid.innerHTML = '';
+                    syncRoomUI();
+                }
                 return false;
             }
         }
@@ -1150,25 +1183,24 @@
             const safeName = escapeHtml(name);
             const safeSn = escapeHtml(sn);
             const safeEntryId = escapeHtml(entryId);
-            // 事件属性统一 jsAttr（先 JS 转义后 HTML 转义，v1.6.3）；
-            // SN 不再烘焙进 onclick——按钮触发时实时读 GATEWAY_SN_BY_ENTRY，
-            // 避免渲染时 SN 未知/变更导致把「未知」当真实 SN 发给服务（假成功）
+            const pairBadge = Date.now() < (PAIRING_UNTIL[entryId] || 0)
+                // v1.7.18（BUG-17）：配对窗口内重建直接渲染黄徽；状态探针不会
+                // 拿"检测中"盖掉仍在生效的配对窗口。
+                ? '<span class="badge badge-warn" id="gw-status-' + safeEntryId + '">配对中</span>'
+                : '<span class="badge badge-info" id="gw-status-' + safeEntryId + '">检测中</span>';
             return '<div class="gateway-item" id="gw-' + safeEntryId + '">' +
-                '<div class="gateway-header"><div class="gw-id"><span class="gw-avatar">📡</span><div class="gw-meta">' +
+                '<div class="gateway-header" role="button" tabindex="0" ' +
+                    'onclick="openGatewaySheet(\'' + jsAttr(entryId) + '\')" ' +
+                    'onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();openGatewaySheet(\'' + jsAttr(entryId) + '\')};" ' +
+                    'title="点击管理网关 / 配对子设备">' +
+                '<div class="gw-id"><span class="gw-avatar">📡</span><div class="gw-meta">' +
                 '<span class="gateway-name">' + safeName + '</span>' +
                 '<span class="gateway-sn">SN: ' + safeSn + '</span>' +
-                '</div></div><div style="display:flex;align-items:center;gap:8px;">' +
-                // v1.7.18（第 7 轮审计 BUG-17）：配对窗口内重建直接渲染黄徽——
-                // 旧版重建后恒为 badge-info"检测中"，updateGatewayStatus 的
-                // L-3 守卫以 DOM 现值为前提（badge-warn 才护），守卫失效被
-                // 覆写"离线"，用户误判配对失败而重复点击
-                (Date.now() < (PAIRING_UNTIL[entryId] || 0)
-                    ? '<span class="badge badge-warn" id="gw-status-' + safeEntryId + '">配对中</span>'
-                    : '<span class="badge badge-info" id="gw-status-' + safeEntryId + '">检测中</span>') +
-                '<button class="btn btn-success btn-sm" onclick="startPairing(\'' + jsAttr(entryId) + '\')">🔗 配对</button>' +
-                '<button class="btn btn-slate btn-sm" onclick="checkGatewayStatus(\'' + jsAttr(entryId) + '\')" title="检查网关连接状态">状态</button>' +
-                '</div></div>' +
-                '<div class="device-list" id="devices-' + safeEntryId + '"><div class="loading"><div class="spinner" style="width:16px;height:16px;"></div></div></div>' +
+                '<span class="gateway-count" id="gw-count-' + safeEntryId + '">—</span>' +
+                '</div></div><div class="gw-tile-side">' +
+                pairBadge +
+                '<span class="gw-chev" aria-hidden="true">›</span></div>' +
+                '</div>' +
                 '</div>';
         }
 
@@ -1180,16 +1212,16 @@
             if (disabledBy === 'user') why = '已被用户禁用';
             else if (disabledBy) why = '已被 ' + disabledBy + ' 禁用';
             else if (state && state !== 'loaded') why = '状态: ' + state;
-            return '<div class="gateway-item" id="gw-' + escapeHtml(entryId) + '">' +
+            return '<div class="gateway-item is-disabled" id="gw-' + escapeHtml(entryId) + '">' +
                 '<div class="gateway-header"><div class="gw-id"><span class="gw-avatar">📡</span><div class="gw-meta">' +
                 '<span class="gateway-name">' + escapeHtml(name) + '</span>' +
                 '<span class="gateway-sn">SN: ' + escapeHtml(sn) + '</span>' +
-                '</div></div><div style="display:flex;align-items:center;gap:8px;">' +
+                '</div></div><div class="gw-tile-side">' +
                 '<span class="badge badge-gray" title="条目未启用：' + escapeHtml(why) +
                 '——请到 设置→设备与服务 启用后再操作">' + escapeHtml(why) + '</span>' +
                 '</div></div>' +
-                '<div class="device-list" id="devices-' + escapeHtml(entryId) +
-                '"><p class="empty-hint">条目未启用，暂不可用</p></div></div>';
+                '<p class="gw-disabled-note">条目未启用，暂不可用</p>' +
+                '</div>';
         }
 
         async function loadGatewayDevices(entryId, gatewaySn) {
@@ -1212,12 +1244,15 @@
                 statusEl = document.getElementById('gw-status-' + entryId);
                 if (!deviceListEl) return false;
                 if (!devices || devices.length === 0) {
-                    deviceListEl.innerHTML = '<p class="empty-hint">暂无子设备，点击「配对」按钮添加</p>';
+                    // v2.2.1：空态统一由房间区给出（房间栏/搜索筛选都会影响可见性），
+                    // 不再在每个网关容器里塞一条会跨房间漏出的 empty-hint。
+                    deviceListEl.innerHTML = '';
                     // v1.7.12（第 6 轮审计 M-1）：'offline' 红标改 'unknown'——
                     // 本分支连网关设备都没有，gateway_online 无从读取，
                     // "无数据"≠"离线"。v1.7.11 awaiting 条目/在线但未配
                     // 子设备的网关此前必现假红「离线」。
                     updateGatewayStatus(statusEl, 'unknown');
+                    if (document.getElementById('roomDeviceGrid')) syncRoomUI();
                     return true;   // 读到"零子设备"这个事实，算成功
                 }
                 let subDevices = [];
@@ -1265,13 +1300,15 @@
                     }
                     updateGatewayStatus(statusEl, gwStatus);
                     if (subDevices.length === 0) {
-                        deviceListEl.innerHTML = '<p class="empty-hint">暂无子设备，点击「配对」按钮添加</p>';
+                        deviceListEl.innerHTML = '';
+                        if (document.getElementById('roomDeviceGrid')) syncRoomUI();
                         return true;
                     }
                     let html = '';
                     for (const dev of subDevices) html += renderDevice(dev, entryId, states);
                     deviceListEl.innerHTML = html;
                     for (const dev of subDevices) loadDeviceState(dev, states);
+                    if (document.getElementById('roomDeviceGrid')) syncRoomUI();
                     // v1.8.5（审计 G-4）：整建成功 ⇒ 清降级标记（否则每轮都整建）。
                     delete PENDING_REBUILD[entryId];
                     delete REBUILD_LAST[entryId];
@@ -1284,7 +1321,8 @@
                         updateGatewayStatus(statusEl, 'unknown');
                     }
                     if (subDevices.length === 0) {
-                        deviceListEl.innerHTML = '<p class="empty-hint">暂无子设备，点击「配对」按钮添加</p>';
+                        deviceListEl.innerHTML = '';
+                        if (document.getElementById('roomDeviceGrid')) syncRoomUI();
                         return false;   // /states 失败：没读到状态，本轮不算新鲜
                     }
                     let html = '';
@@ -1301,6 +1339,7 @@
                     // 让"不支持百分比定位"与滑块状态回到真值。
                     PENDING_REBUILD[entryId] = true;
                     for (const dev of subDevices) loadDeviceState(dev, []);
+                    if (document.getElementById('roomDeviceGrid')) syncRoomUI();
                     return false;   // 降级渲染：状态没读到，本轮不算新鲜
                 }
             } catch (e) {
@@ -1383,10 +1422,16 @@
                 // 与服务端 d.id 直接可比
                 const renderedIds = Array.from(deviceListEl.querySelectorAll('.device-item'))
                     .map(el => el.id.slice('dev-'.length)).sort().join(',');
+                // v2.2.1：房间归属也属于"设备集合"——HA 里把开窗器换区域时
+                // 没有增删设备，但房间栏/卡片归属必须立刻跟上；同样升级整建。
+                const serverRooms = subDevices.map(d =>
+                    (typeof d.room === 'string' ? d.room.trim() : '')).join(',');
+                const renderedRooms = Array.from(deviceListEl.querySelectorAll('.device-item'))
+                    .map(el => (el.getAttribute ? (el.getAttribute('data-room') || '') : '')).join(',');
                 // v1.8.5（审计 G-4）：上一轮是 /states 失败的降级渲染 ⇒ 即使 id
                 // 集合未变也必须整建一次。否则"不支持百分比定位"的假声明与丢失的
                 // 位置滑块永远回不来（只更新既有元素，不会重建能力判据）。
-                if (serverIds !== renderedIds) {
+                if (serverIds !== renderedIds || serverRooms !== renderedRooms) {
                     // 设备集合真变了：新设备必须尽快出现，不节流。
                     REBUILD_LAST[entryId] = performance.now();
                     return await loadGatewayDevices(entryId, gwSn || gatewaySn);
@@ -1432,6 +1477,7 @@
                         const devEl = document.getElementById('dev-' + dev.id);
                         if (devEl) loadDeviceState(dev, states);
                     }
+                    if (document.getElementById('roomDeviceGrid')) syncRoomUI();
                     return true;
                 } catch (e) {
                     if (gwDevice && typeof gwDevice.gateway_online === 'boolean') {
@@ -1462,6 +1508,11 @@
             const devName = dev.name_by_user || dev.name || '未命名设备';
             const devId = dev.id;
             const sn = deviceSnOf(dev) || '未知';
+            // v2.2.1：房间名来自 /devices 的 room（HA 设备注册表 area_id 派生）。
+            // 空串＝未分房；房间栏没有打开（所有设备都未分房）时由 CSS 隐藏。
+            const roomLabel = typeof dev.room === 'string' ? dev.room.trim() : '';
+            const roomChip = '<span class="room-chip' + (roomLabel ? '' : ' unassigned') + '">' +
+                escapeHtml(roomLabel || '未分配') + '</span>';
             const supportsWindLock = sn.startsWith('5005');
             const coverEntity = findEntityState(dev, 'cover', 'cover', states);
             // v1.7.33：移除 online 实体判据——子设备永无 binary_sensor online
@@ -1499,11 +1550,11 @@
             // 最容易被读懂的隐喻（icons.md › Best practices「familiar visual metaphors」），
             // 具体语义由 aria-label / title 补足（同页「Provide alternative text labels」）。
             const _svgTilt = '<svg class="ctrl-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h11a3 3 0 1 0-3-3M3 12h15a3 3 0 1 1-3 3M3 16h8"/></svg>';
-            let html = '<div class="device-item" id="dev-' + safeDevId + '" data-devstate="unknown">' +
+            let html = '<div class="device-item" id="dev-' + safeDevId + '" data-devstate="unknown" data-room="' + escapeHtml(roomLabel) + '">' +
                 '<div class="device-top">' +
                 '<div class="device-info"><div class="device-name dev-name" title="双击打开设置" ondblclick="openDeviceSettings(\'' + jsAttr(devId) + '\')">' +
                 '<span class="dev-dot dot-unknown" id="dev-dot-' + safeDevId + '"></span>' +
-                '<span class="dev-name-text">' + safeName + '</span></div>' +
+                '<span class="dev-name-text">' + safeName + '</span>' + roomChip + '</div>' +
                 '<div class="device-sn">SN: ' + safeSn + '</div></div>' +
                 '<div class="device-actions">' +
                 '<button class="btn btn-slate btn-icon" type="button" data-device-settings="1" title="设置：速度 / 力度 / 模式 / 移除" aria-label="设置" onclick="openDeviceSettings(\'' + jsAttr(devId) + '\')">' + _svgGear + '<span class="sr-only">设置</span></button>' +
@@ -1588,6 +1639,210 @@
 
             html += '</div>'; // close device-item
             return html;
+        }
+
+        // ========== Web 房间栏（v2.2.1）==========
+        // 卡片全部留在 DOM（每个网关一个 devices-<entryId> 容器，display:contents
+        // 合并进同一个 room-grid）；切房间/搜索/只看在线只切换 hidden，
+        // 不重建卡片，滑块/控制/设置抽屉与既有状态刷新链路保持原样。
+        function _roomOfCard(card) {
+            return (card.getAttribute('data-room') || '').trim();
+        }
+
+        function _cardIsOnline(card) {
+            const dot = card.querySelector('.dev-dot');
+            return !!(dot && dot.classList && dot.classList.contains('dot-online'));
+        }
+
+        function _roomTabHtml(key, label, count, active) {
+            return '<button class="room-tab' + (active ? ' active' : '') +
+                '" type="button" data-room="' + escapeHtml(key) + '">' +
+                escapeHtml(label) + '<span class="cnt">' + count + '</span></button>';
+        }
+
+        function syncRoomUI() {
+            const grid = document.getElementById('roomDeviceGrid');
+            const tabsEl = document.getElementById('roomTabs');
+            const bar = document.getElementById('roomBar');
+            if (!grid) return;
+
+            const cards = Array.from(grid.querySelectorAll('.device-item'));
+            const roomOrder = [];
+            const roomCounts = {};
+            let unassigned = 0;
+            let onlineTotal = 0;
+            for (const card of cards) {
+                const room = _roomOfCard(card);
+                if (room) {
+                    if (!roomCounts[room]) {
+                        roomCounts[room] = 0;
+                        roomOrder.push(room);
+                    }
+                    roomCounts[room]++;
+                } else {
+                    unassigned++;
+                }
+                if (_cardIsOnline(card)) onlineTotal++;
+            }
+
+            const showBar = roomOrder.length > 0;
+            if (bar) bar.hidden = !showBar;
+            if (showBar) {
+                const valid = ['all'].concat(roomOrder);
+                if (unassigned > 0) valid.push('__unassigned__');
+                if (valid.indexOf(ROOM_STATE.current) < 0) ROOM_STATE.current = 'all';
+                const sig = 'on|' + roomOrder.map(r => r + ':' + roomCounts[r]).join('|') +
+                    '|u:' + unassigned + '|total:' + cards.length;
+                if (tabsEl && sig !== ROOM_TAB_SIG) {
+                    let tabHtml = _roomTabHtml('all', '全屋', cards.length, ROOM_STATE.current === 'all');
+                    for (const room of roomOrder) {
+                        tabHtml += _roomTabHtml(room, room, roomCounts[room], ROOM_STATE.current === room);
+                    }
+                    if (unassigned > 0) {
+                        tabHtml += _roomTabHtml('__unassigned__', '未分配', unassigned,
+                            ROOM_STATE.current === '__unassigned__');
+                    }
+                    tabsEl.innerHTML = tabHtml;
+                    ROOM_TAB_SIG = sig;
+                }
+            } else {
+                ROOM_STATE.current = 'all';
+                if (tabsEl && ROOM_TAB_SIG !== 'off') {
+                    tabsEl.innerHTML = '';
+                    ROOM_TAB_SIG = 'off';
+                }
+            }
+
+            if (tabsEl) {
+                for (const tab of tabsEl.querySelectorAll('.room-tab')) {
+                    tab.classList.toggle('active', tab.getAttribute('data-room') === ROOM_STATE.current);
+                }
+            }
+            grid.setAttribute('data-room-mode', showBar ? 'on' : 'off');
+            grid.setAttribute('data-room-view', ROOM_STATE.current === 'all' ? 'all' : 'room');
+
+            const query = ROOM_STATE.search.trim().toLowerCase();
+            let currentTotal = 0;
+            let currentOnline = 0;
+            let visible = 0;
+            for (const card of cards) {
+                const room = _roomOfCard(card);
+                const inRoom = ROOM_STATE.current === 'all'
+                    || (ROOM_STATE.current === '__unassigned__' ? !room : room === ROOM_STATE.current);
+                const online = _cardIsOnline(card);
+                if (inRoom) {
+                    currentTotal++;
+                    if (online) currentOnline++;
+                }
+                const nameEl = card.querySelector('.dev-name-text');
+                const snEl = card.querySelector('.device-sn');
+                const haystack = ((nameEl ? nameEl.textContent : '') + ' ' +
+                    (snEl ? snEl.textContent : '')).toLowerCase();
+                const matchesSearch = !query || haystack.indexOf(query) >= 0;
+                const matchesOnline = !ROOM_STATE.onlyOnline || online;
+                const show = inRoom && matchesSearch && matchesOnline;
+                card.hidden = !show;
+                if (show) visible++;
+            }
+
+            const titleEl = document.getElementById('roomTitle');
+            const subEl = document.getElementById('roomSub');
+            if (titleEl) {
+                setTextIfChanged(titleEl, ROOM_STATE.current === 'all'
+                    ? '全屋设备'
+                    : (ROOM_STATE.current === '__unassigned__' ? '未分配' : ROOM_STATE.current));
+            }
+            if (subEl) {
+                let sub;
+                if (ROOM_STATE.current === 'all') {
+                    sub = '共 ' + cards.length + ' 台设备 · ' + onlineTotal + ' 台在线';
+                } else {
+                    const label = ROOM_STATE.current === '__unassigned__' ? '未分配' : ROOM_STATE.current;
+                    sub = label + ' · ' + currentTotal + ' 台设备 · ' + currentOnline + ' 台在线';
+                    if (ROOM_STATE.current !== '__unassigned__') sub += ' · 全屋 ' + cards.length + ' 台';
+                }
+                if (ROOM_STATE.search || ROOM_STATE.onlyOnline) sub += ' · 显示 ' + visible + ' 台';
+                setTextIfChanged(subEl, sub);
+            }
+
+            const overviewEl = document.getElementById('overviewCounts');
+            if (overviewEl) {
+                let gatewayCount = 0;
+                for (const item of document.querySelectorAll('#gatewayContainer .gateway-item')) {
+                    gatewayCount++;
+                }
+                let onlineOverview = 0;
+                for (const card of cards) if (_cardIsOnline(card)) onlineOverview++;
+                setTextIfChanged(overviewEl, gatewayCount + ' 台网关 · ' + cards.length +
+                    ' 台子设备' + (cards.length ? ' · ' + onlineOverview + ' 台在线' : ''));
+            }
+            for (const item of document.querySelectorAll('#gatewayContainer .gateway-item')) {
+                const entryId = (item.id || '').replace(/^gw-/, '');
+                const countEl = document.getElementById('gw-count-' + entryId);
+                const listEl = document.getElementById('devices-' + entryId);
+                if (!countEl) continue;
+                if (!listEl || item.classList.contains('is-disabled')) {
+                    setTextIfChanged(countEl, '—');
+                    continue;
+                }
+                const count = listEl.querySelectorAll('.device-item').length;
+                setTextIfChanged(countEl, count + ' 台设备');
+            }
+
+            const emptyEl = document.getElementById('roomEmpty');
+            if (emptyEl) {
+                const emptyTitle = document.getElementById('roomEmptyTitle');
+                const emptyDesc = document.getElementById('roomEmptyDesc');
+                if (visible === 0) {
+                    emptyEl.hidden = false;
+                    if (emptyTitle) setTextIfChanged(emptyTitle,
+                        cards.length === 0 ? '暂无子设备' : '没有符合条件的设备');
+                    if (emptyDesc) setTextIfChanged(emptyDesc,
+                        cards.length === 0
+                            ? '网关连接后，在 HA 里添加开窗器会自动出现在这里。'
+                            : '调整搜索或筛选条件试试。');
+                } else {
+                    emptyEl.hidden = true;
+                }
+            }
+
+            const filterEl = document.getElementById('roomFilter');
+            if (filterEl) {
+                for (const btn of filterEl.querySelectorAll('.seg-btn')) {
+                    btn.classList.toggle('active',
+                        (btn.getAttribute('data-room-filter') === 'online') === ROOM_STATE.onlyOnline);
+                }
+            }
+        }
+
+        function bindRoomControls() {
+            const tabsEl = document.getElementById('roomTabs');
+            if (tabsEl) {
+                tabsEl.addEventListener('click', function (event) {
+                    const tab = event.target && event.target.closest
+                        ? event.target.closest('.room-tab') : null;
+                    if (!tab) return;
+                    ROOM_STATE.current = tab.getAttribute('data-room') || 'all';
+                    syncRoomUI();
+                });
+            }
+            const filterEl = document.getElementById('roomFilter');
+            if (filterEl) {
+                filterEl.addEventListener('click', function (event) {
+                    const btn = event.target && event.target.closest
+                        ? event.target.closest('.seg-btn') : null;
+                    if (!btn) return;
+                    ROOM_STATE.onlyOnline = btn.getAttribute('data-room-filter') === 'online';
+                    syncRoomUI();
+                });
+            }
+            const searchEl = document.getElementById('roomSearchInput');
+            if (searchEl) {
+                searchEl.addEventListener('input', function () {
+                    ROOM_STATE.search = searchEl.value || '';
+                    syncRoomUI();
+                });
+            }
         }
 
         function loadDeviceState(dev, states) {
@@ -1832,6 +2087,116 @@
                 // 回到"未知"由下次刷新重新判定
                 updateGatewayStatus(document.getElementById('gw-status-' + entryId), 'unknown');
             }
+        }
+
+        // ========== 网关操作面板（v2.2.1）==========
+        // 顶部网关变成瓦片后，配对/状态入口仍保留：点瓦片开本面板，或点
+        // 「＋ 配对设备」在多网关间选择。复用 .sheet-root 骨架，不新增全局样式。
+        function _gatewayInfoFromDom(entryId) {
+            const item = document.getElementById('gw-' + entryId);
+            if (!item) return null;
+            const nameEl = item.querySelector('.gateway-name');
+            const snEl = item.querySelector('.gateway-sn');
+            const countEl = document.getElementById('gw-count-' + entryId);
+            return {
+                entryId: entryId,
+                name: nameEl ? nameEl.textContent : '慧尖网关',
+                sn: snEl ? snEl.textContent.replace(/^SN:\s*/, '') : '未知',
+                count: countEl ? countEl.textContent : '—',
+                disabled: item.classList.contains('is-disabled'),
+            };
+        }
+
+        function ensureGatewaySheet() {
+            const existing = document.getElementById('gwSheetRoot');
+            if (existing) return existing;
+            const root = document.createElement('div');
+            root.id = 'gwSheetRoot';
+            root.className = 'sheet-root';
+            root.setAttribute('onkeydown', "if(event.key==='Escape'){closeGatewaySheet()}");
+            root.innerHTML = '<div class="sheet-mask" onclick="closeGatewaySheet()"></div>' +
+                '<div class="sheet-panel" id="gwSheetPanel" role="dialog" aria-modal="true"></div>';
+            document.body.appendChild(root);
+            return root;
+        }
+
+        function closeGatewaySheet() {
+            const root = document.getElementById('gwSheetRoot');
+            if (root) root.className = 'sheet-root';
+            document.body.classList.remove('sheet-locked');
+        }
+
+        function _showGatewaySheet(panelHtml) {
+            ensureGatewaySheet();
+            const panel = document.getElementById('gwSheetPanel');
+            if (!panel) return;
+            panel.innerHTML = panelHtml;
+            const root = document.getElementById('gwSheetRoot');
+            if (root) root.className = 'sheet-root is-open';
+            document.body.classList.add('sheet-locked');
+            const closeBtn = panel.querySelector('.sheet-close');
+            if (closeBtn) closeBtn.focus();
+        }
+
+        function openGatewaySheet(entryId) {
+            const info = _gatewayInfoFromDom(entryId);
+            if (!info) {
+                showToast('网关信息已刷新，请再点一次', 'warn');
+                return;
+            }
+            if (info.disabled) {
+                showToast('该网关当前未启用，无法配对或检查状态', 'warn');
+                return;
+            }
+            const safeEntry = jsAttr(entryId);
+            _showGatewaySheet(
+                '<div class="sheet-head"><div class="sheet-head-main">' +
+                    '<div class="sheet-title">网关操作</div>' +
+                    '<div class="sheet-sub">' + escapeHtml(info.name) + ' · SN ' + escapeHtml(info.sn) + '</div>' +
+                '</div><button class="sheet-close" type="button" onclick="closeGatewaySheet()" aria-label="关闭">✕</button></div>' +
+                '<div class="gw-sheet-status">' +
+                    '<span class="badge badge-info" id="gwSheetStatusBadge">' +
+                        escapeHtml((document.getElementById('gw-status-' + entryId) || {}).textContent || '状态未知') +
+                    '</span>' +
+                    '<span>' + escapeHtml(info.count) + '</span>' +
+                '</div>' +
+                '<div class="gw-sheet-actions">' +
+                    '<button class="btn btn-success" type="button" onclick="closeGatewaySheet();startPairing(\'' + safeEntry + '\')">🔗 开始配对</button>' +
+                    '<button class="btn btn-slate" type="button" onclick="closeGatewaySheet();checkGatewayStatus(\'' + safeEntry + '\')">检查状态</button>' +
+                '</div>' +
+                '<div class="sheet-tip">配对启动后请在 60 秒内操作子设备；子设备靠近网关再试。</div>'
+            );
+        }
+
+        function openGatewayPicker() {
+            const itemEls = Array.from(
+                document.querySelectorAll('#gatewayContainer .gateway-item:not(.is-disabled)'));
+            if (itemEls.length === 0) {
+                showToast('没有可用的网关', 'warn');
+                return;
+            }
+            if (itemEls.length === 1) {
+                openGatewaySheet(itemEls[0].id.replace(/^gw-/, ''));
+                return;
+            }
+            let list = '';
+            for (const item of itemEls) {
+                const entryId = item.id.replace(/^gw-/, '');
+                const info = _gatewayInfoFromDom(entryId);
+                if (!info) continue;
+                list += '<button class="gw-pick-item" type="button" onclick="openGatewaySheet(\'' +
+                    jsAttr(entryId) + '\')"><span class="gw-avatar">📡</span>' +
+                    '<span class="gw-pick-main"><span class="gw-pick-name">' + escapeHtml(info.name) +
+                    '</span><span class="gw-pick-sn">SN ' + escapeHtml(info.sn) + '</span></span>' +
+                    '<span class="gw-pick-go">›</span></button>';
+            }
+            _showGatewaySheet(
+                '<div class="sheet-head"><div class="sheet-head-main">' +
+                    '<div class="sheet-title">选择网关</div>' +
+                    '<div class="sheet-sub">选择要配对子设备的 LoRa 网关</div>' +
+                '</div><button class="sheet-close" type="button" onclick="closeGatewaySheet()" aria-label="关闭">✕</button></div>' +
+                '<div class="gw-pick-list">' + list + '</div>'
+            );
         }
 
         async function renameDevice(deviceId, entryId, currentName) {
@@ -2626,6 +2991,7 @@
         }
 
         // ========== 启动 ==========
+        bindRoomControls();
         init();
         // 定时无感刷新：只更新状态值，不重建 DOM，避免页面闪烁。
         // v1.6.3：页面不可见（后台标签/手机锁屏内嵌页）时跳过——

@@ -1314,6 +1314,203 @@ body.sheet-locked { overflow: hidden; }
        旧写法在"布局视口 > 视觉视口"的环境里会让面板比屏幕还宽、左侧标题被裁。 */
     .sheet-panel { width: auto; left: 0; right: 0; top: auto; bottom: 0; transform: none; max-width: 100%; max-height: 92vh; border-radius: 24px 24px 0 0; padding: 16px 16px calc(16px + env(safe-area-inset-bottom,0px)); }
 }
+
+/* =====================================================================
+ * v2.2.1 · Web 房间化（用户 2026-12-15 定案：对齐小程序房间栏）
+ * 顶部概览横跨主列/右栏；网关改为瓦片；设备进入房间栏过滤的单一网格。
+ * 保留既有 .device-item / .ctrl-btn / 设置抽屉全部样式与 id 契约。
+ * ===================================================================== */
+#statusCard {
+    position: relative; overflow: hidden;
+    margin-bottom: 14px; padding: 18px 18px 16px;
+}
+#statusCard::before {
+    content: ''; position: absolute; inset: 0 auto 0 0; width: 3px;
+    background: linear-gradient(180deg, var(--glow), var(--primary));
+    box-shadow: 0 0 16px rgba(125, 211, 252, .45);
+}
+#statusCard .status-top { margin-bottom: 13px; }
+#statusCard .status-top p { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+#statusCard .status-top .panel-sync-tip { font-size: 11px; }
+#statusCard .status-grid { margin-bottom: 14px; }
+#gatewayContainer {
+    display: flex; flex-wrap: wrap; align-items: stretch; gap: 9px;
+    min-height: 0;
+}
+#gatewayContainer .gateway-item {
+    flex: 1 1 250px; min-width: 0; max-width: 520px; margin: 0;
+}
+#gatewayContainer .gateway-item > .gateway-header {
+    margin-bottom: 0; height: 100%; min-height: 66px;
+    cursor: pointer;
+}
+#gatewayContainer .gateway-item > .gateway-header:focus-visible {
+    outline: 2px solid var(--primary-light); outline-offset: 3px;
+}
+#gatewayContainer .gateway-item.is-disabled > .gateway-header {
+    cursor: default; opacity: .84;
+}
+#gatewayContainer .gateway-sn { display: inline-block; margin-top: 3px; }
+#gatewayContainer .gateway-count {
+    display: inline-block; margin-top: 4px; margin-left: 6px;
+    color: rgba(148, 163, 184, .78); font-size: 10px;
+}
+#gatewayContainer .gateway-loading {
+    flex: 1 1 100%; padding: 22px 10px;
+}
+.gw-tile-side { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.gw-tile-side .badge { font-size: 10.5px; padding: 3px 8px; }
+.gw-chev { color: rgba(148, 163, 184, .55); font-size: 16px; line-height: 1; }
+.gw-add {
+    flex: 0 0 160px; min-height: 66px; display: flex; align-items: center; justify-content: center; gap: 6px;
+    border-radius: var(--radius-sm); border: 1px dashed rgba(56, 189, 248, .30);
+    color: var(--primary-light); background: rgba(56, 189, 248, .045);
+    font-family: inherit; font-size: 12px; font-weight: 650; cursor: pointer;
+    transition: background .18s, border-color .18s;
+}
+.gw-add:hover { background: rgba(56, 189, 248, .09); border-color: rgba(56, 189, 248, .5); }
+.gw-add .plus { font-size: 17px; line-height: 1; font-weight: 400; }
+.gw-disabled-note {
+    margin-top: 6px; color: var(--text-secondary); font-size: 10.5px; line-height: 1.45;
+}
+
+/* 房间栏 */
+.room-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 7px 9px; margin-bottom: 14px; border-radius: 18px;
+    background: rgba(10, 28, 49, .52); border: 1px solid rgba(255, 255, 255, .09);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .18);
+    -webkit-backdrop-filter: blur(14px) saturate(130%);
+    backdrop-filter: blur(14px) saturate(130%);
+}
+.room-bar[hidden] { display: none !important; }
+.room-tabs { display: flex; align-items: center; gap: 4px; min-width: 0; flex-wrap: wrap; }
+.room-tab {
+    display: inline-flex; align-items: center; gap: 6px;
+    min-height: 38px; padding: 0 12px; border: 1px solid transparent; border-radius: 12px;
+    background: transparent; color: var(--text-secondary);
+    font-family: inherit; font-size: 12.5px; font-weight: 650;
+    white-space: nowrap; cursor: pointer;
+    transition: color .16s, background .16s, border-color .16s, box-shadow .16s;
+}
+.room-tab:hover { color: var(--text-primary); background: rgba(255, 255, 255, .045); }
+.room-tab .cnt {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 19px; height: 19px; padding: 0 3px; border-radius: 999px;
+    background: rgba(255, 255, 255, .055); color: rgba(148, 163, 184, .85);
+    font-size: 10px; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.room-tab.active {
+    color: #f8fbff;
+    background: linear-gradient(180deg, rgba(56, 189, 248, .19), rgba(14, 165, 233, .07));
+    border-color: rgba(56, 189, 248, .36);
+    box-shadow: 0 6px 16px rgba(14, 165, 233, .14), inset 0 1px 0 rgba(255, 255, 255, .10);
+}
+.room-tab.active .cnt { color: #e0f2fe; background: rgba(56, 189, 248, .18); }
+.room-note {
+    flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px;
+    color: rgba(148, 163, 184, .66); font-size: 10.5px; white-space: nowrap;
+}
+.room-note .dot { width: 5px; height: 5px; background: rgba(56, 189, 248, .65); box-shadow: none; }
+
+/* 房间标题与工具 */
+#roomSection { padding: 2px 0 0; }
+.room-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; margin: 2px 0 12px; }
+.room-head h2 { font-size: 22px; line-height: 1.1; letter-spacing: -.035em; color: var(--text-primary); }
+.room-head p { margin-top: 5px; color: var(--text-secondary); font-size: 12px; line-height: 1.45; }
+.room-tools { display: flex; align-items: center; gap: 9px; flex: 0 0 auto; }
+.search-box {
+    display: flex; align-items: center; gap: 7px; width: 208px; height: 38px;
+    padding: 0 11px; border-radius: 12px;
+    color: var(--text-secondary); background: rgba(255, 255, 255, .04);
+    border: 1px solid rgba(255, 255, 255, .08);
+}
+.search-box svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; flex-shrink: 0; }
+.search-box input {
+    width: 100%; min-width: 0; border: 0; outline: 0; background: transparent;
+    color: var(--text-primary); font-family: inherit; font-size: 12px;
+}
+.search-box input::placeholder { color: rgba(148, 163, 184, .65); }
+.seg-filter {
+    display: flex; align-items: center; gap: 2px; padding: 3px;
+    border-radius: 12px; background: rgba(255, 255, 255, .04); border: 1px solid rgba(255, 255, 255, .075);
+}
+.seg-btn {
+    height: 30px; padding: 0 10px; border: 0; border-radius: 9px; background: transparent;
+    color: var(--text-secondary); font-family: inherit; font-size: 11.5px; font-weight: 650;
+    cursor: pointer; white-space: nowrap;
+}
+.seg-btn:hover { color: var(--text-primary); }
+.seg-btn.active { color: var(--text-primary); background: rgba(56, 189, 248, .13); box-shadow: inset 0 0 0 1px rgba(56, 189, 248, .16); }
+
+/* 单一设备网格：每台网关的 devices-<entryId> 在网格内做 display:contents，
+   设备卡片因此跨网关排进同一个房间网格；旧 id 容器仍保留，刷新/状态更新照旧。 */
+.room-grid {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px; margin-top: 0 !important;
+}
+.room-grid > * { min-width: 0; }
+.room-grid > .device-list { display: contents; margin-top: 0; }
+.room-grid .device-item[hidden] { display: none !important; }
+.room-grid .device-item { animation: none; }
+.room-chip {
+    display: inline-flex; align-items: center; margin-left: 6px; padding: 2px 7px;
+    border-radius: 999px; color: var(--primary-light); background: rgba(56, 189, 248, .10);
+    border: 1px solid rgba(56, 189, 248, .16); font-size: 10px; font-weight: 650;
+    line-height: 1.5; white-space: nowrap;
+}
+.room-chip.unassigned { color: rgba(203, 213, 225, .72); background: rgba(148, 163, 184, .10); border-color: rgba(148, 163, 184, .16); }
+.room-grid[data-room-mode="off"] .room-chip { display: none !important; }
+.room-grid[data-room-view="room"] .room-chip { display: none !important; }
+.room-grid .device-item .device-name { min-width: 0; }
+.room-grid .device-item .dev-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 空态 */
+.room-empty {
+    text-align: center; padding: 30px 16px 36px; color: var(--text-secondary);
+}
+.room-empty[hidden] { display: none !important; }
+.room-empty-ico { font-size: 28px; opacity: .65; margin-bottom: 8px; }
+.room-empty-title { color: var(--text-primary); font-size: 13px; font-weight: 700; margin-bottom: 5px; }
+.room-empty-desc { font-size: 11px; line-height: 1.6; color: var(--text-secondary); }
+
+/* 网关操作面板（沿用 .sheet-root 骨架，补一小组专用排版） */
+.gw-pick-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.gw-pick-item {
+    display: flex; align-items: center; gap: 10px; width: 100%; padding: 11px 12px;
+    border-radius: 13px; border: 1px solid var(--card-border); background: rgba(255, 255, 255, .04);
+    color: var(--text-primary); font-family: inherit; text-align: left; cursor: pointer;
+}
+.gw-pick-item:hover { background: rgba(56, 189, 248, .07); border-color: rgba(56, 189, 248, .30); }
+.gw-pick-item .gw-pick-main { min-width: 0; flex: 1; }
+.gw-pick-item .gw-pick-name { display: block; font-size: 13px; font-weight: 700; }
+.gw-pick-item .gw-pick-sn { display: block; margin-top: 3px; color: var(--text-secondary); font-size: 10px; font-family: "SF Mono", Consolas, monospace; }
+.gw-pick-item .gw-pick-go { color: var(--primary-light); font-size: 16px; }
+.gw-sheet-status { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: var(--text-secondary); font-size: 11.5px; }
+.gw-sheet-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
+.gw-sheet-actions .btn { min-height: 42px; justify-content: center; }
+
+@media (max-width: 1450px) {
+    .room-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 980px) {
+    .room-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .room-bar { align-items: flex-start; flex-direction: column; gap: 4px; }
+    .room-note { padding-left: 6px; }
+    .room-head { align-items: flex-start; flex-direction: column; }
+    .room-tools { flex-wrap: wrap; }
+    #gatewayContainer .gateway-item { flex-basis: 220px; }
+    .gw-add { flex-basis: 140px; }
+}
+@media (max-width: 640px) {
+    .room-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .room-head h2 { font-size: 19px; }
+    .search-box { width: 100%; }
+    .room-tools { width: 100%; }
+    .room-tab { min-height: 34px; padding: 0 10px; }
+    #gatewayContainer .gateway-item { flex-basis: 100%; max-width: none; }
+    .gw-add { flex-basis: 100%; min-height: 44px; }
+}
 @media (prefers-reduced-motion: reduce) {
     * { animation: none !important; transition: none !important; }
 }
@@ -1499,3 +1696,21 @@ body.is-scrolling .star-bg div { animation-play-state: paused !important; }
 /* 备注：这里原本还加了 content-visibility: auto 做屏外跳过绘制，实测收益接近 0
    （去掉 backdrop-filter 后已是满帧），却会让首屏滚动条按 contain-intrinsic-size
    的占位高度抖动、并让卡片的 ::before 顶部色条有被裁风险，故不采用。 */
+
+/* v2.2.1 收口：上面的 .device-list 宽屏规则在本节之后出现，必须用 id 提高
+   特异性，否则房间网格会被 auto-fill 覆盖（本地 1600 实测会变 5 列）。 */
+#roomDeviceGrid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 0 !important;
+}
+@media (max-width: 1450px) {
+    #roomDeviceGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 980px) {
+    #roomDeviceGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+    #roomDeviceGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+}

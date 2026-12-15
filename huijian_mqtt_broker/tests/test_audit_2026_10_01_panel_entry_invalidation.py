@@ -108,11 +108,24 @@ Object.defineProperty(container, 'innerHTML', {
     probe.innerHTMLWrites++;
     for (const m of _containerHtml.matchAll(/id="([^"]+)"/g)) { mkEl(m[1]); }
     _items = Array.from(
-      _containerHtml.matchAll(/class="gateway-item" id="gw-([^"]+)"/g), m => m[1]);
+      _containerHtml.matchAll(/class="gateway-item(?: is-disabled)?" id="gw-([^"]+)"/g), m => m[1]);
   }
 });
 container.querySelectorAll = (sel) =>
   (sel === '.gateway-item' ? _items.map(id => ({ id: 'gw-' + id })) : []);
+
+// v2.2.1：设备容器不再嵌套在网关卡里，而由 loadGateways 建在统一房间网格。
+// 假 DOM 同样按 id 登记它，loadGatewayDevices 的桩才能把设备行写回。
+const roomGrid = mkEl('roomDeviceGrid');
+let _roomHtml = '';
+Object.defineProperty(roomGrid, 'innerHTML', {
+  get() { return _roomHtml; },
+  set(v) {
+    _roomHtml = String(v);
+    for (const m of _roomHtml.matchAll(/id="([^"]+)"/g)) { mkEl(m[1]); }
+  }
+});
+function syncRoomUI() {}
 
 const document = {
   getElementById: (id) => (_els[id] ? _els[id] : null),
@@ -328,13 +341,14 @@ def test_maps_cleared_before_empty_list_early_return():
 
 
 def test_fake_dom_contract_markers_still_hold():
-    """假 DOM 靠两种渲染里的 id 标记工作；标记形制一变解析就失效。"""
+    """假 DOM 靠这些 id 标记工作；标记形制一变解析就失效。"""
     for fn in ("renderGateway", "renderGatewayDisabled"):
         body = _extract(fn)
-        assert 'class="gateway-item" id="gw-' in body, \
+        assert 'class="gateway-item' in body and ' id="gw-' in body, \
             "%s 不再产出 .gateway-item 卡片，假 DOM 的卡片清单解析会失效" % fn
-        assert 'id="devices-' in body, \
-            "%s 不再建 devices-<entryId> 容器，回收断言无从检查" % fn
+    loadg = _extract("loadGateways")
+    assert 'id="devices-' in loadg, \
+        "loadGateways 不再建 devices-<entryId> 容器，回收断言无从检查"
 
 
 # ── 行为钉（本文件的主断言）────────────────────────────────────────

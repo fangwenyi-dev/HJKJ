@@ -111,6 +111,41 @@ def _entity_view(hass: HomeAssistant, entity_entry) -> dict:
     }
 
 
+def _room_registry(hass: HomeAssistant):
+    """取 HA 区域注册表；老 HA/测试替身缺失一律按"没有房间数据"处理。
+
+    Web 面板房间栏与小程序同源：设备注册表的 ``area_id`` 是真源，区域名从
+    区域注册表读取；任何异常都只让 room 退化为空串，不能拖垮设备列表。
+    """
+    try:
+        from homeassistant.helpers.area_registry import async_get as async_get_areas
+        return async_get_areas(hass)
+    except Exception:  # noqa: BLE001 - 房间是可选展示字段
+        return None
+
+
+def _room_name_from_registry(area_registry, area_id) -> str:
+    """把设备注册表的 area_id 解析成区域名（空串＝未分房/取不到）。"""
+    if area_registry is None or not isinstance(area_id, str) or not area_id:
+        return ""
+    try:
+        area = None
+        getter = getattr(area_registry, "async_get_area", None)
+        if callable(getter):
+            try:
+                area = getter(area_id)
+            except Exception:  # noqa: BLE001 - 换用 .areas 兜底
+                area = None
+        if area is None:
+            areas = getattr(area_registry, "areas", None)
+            if isinstance(areas, dict):
+                area = areas.get(area_id)
+        name = getattr(area, "name", None)
+    except Exception:  # noqa: BLE001 - 房间名是可选装饰
+        return ""
+    return name.strip() if isinstance(name, str) else ""
+
+
 class WindowGatewayDevicesView(http.HomeAssistantView):
     """Return device registry devices (parent + via children) for a config entry."""
 
@@ -134,6 +169,7 @@ class WindowGatewayDevicesView(http.HomeAssistantView):
         # "网关上报过 = 在线"，不依赖 binary_sensor 实体（实体可能未创建，
         # 且 v1.5.5 前 Web UI 因匹配失败一直显示"未知"——2026-08-28 实测）。
         gateway_online: bool | None = None
+        area_registry = _room_registry(hass)
         if config_entry_id and DOMAIN in hass.data:
             entry_data = hass.data[DOMAIN].get(config_entry_id)
             if isinstance(entry_data, dict):
@@ -156,6 +192,9 @@ class WindowGatewayDevicesView(http.HomeAssistantView):
                 "config_entries": list(entry_ids),
                 "entities": [],
                 "gateway_online": gateway_online,
+                # v2.2.1：Web 房间栏。空串＝未分房；老集成/取不到区域不拖垮视图。
+                "room": _room_name_from_registry(
+                    area_registry, getattr(device, "area_id", None)),
             })
 
         # v2.0.10（审计 Q-21）：先收窄目标设备，再只为它们构造实体视图。
