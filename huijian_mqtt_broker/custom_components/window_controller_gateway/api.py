@@ -636,6 +636,18 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
         attrs = _ha_attrs(state)
         online = _ha_online(state)
         brightness = attrs.get("brightness")
+        modes = attrs.get("supported_color_modes")
+        features = attrs.get("supported_features")
+        if isinstance(modes, (list, tuple, set)) and modes:
+            supports_brightness = any(
+                str(mode) != "onoff" for mode in modes
+            ) or brightness is not None
+        elif isinstance(features, int):
+            # 现代 HA 灯多数会报 supported_color_modes；没有该字段的旧集成
+            # 用 0 判纯开关，其余保留旧的“有滑杆”行为。
+            supports_brightness = bool(features & 1) or features != 0
+        else:
+            supports_brightness = True
         level = 0
         if online and state.state == "on" and isinstance(brightness, (int, float)):
             level = max(0, min(100, round(float(brightness) / 255.0 * 100)))
@@ -645,6 +657,7 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
             "online": online,
             "on": bool(online and state.state == "on"),
             "level": level,
+            "supports_brightness": bool(supports_brightness),
         })
         return base
 
@@ -788,7 +801,7 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
 
 
 def _ha_media_rank(payload):
-    """重复播放入口排序：先留有房间的实体设备，再优先有曲目的入口。"""
+    """同一房间内重复播放入口排序：可用 > 有曲目 > 实体入口 > 慧尖硬件。"""
     return (
         0 if payload.get("room") else 1,
         0 if payload.get("online") else 1,
@@ -799,25 +812,74 @@ def _ha_media_rank(payload):
 
 
 def _ha_scene_room(
-    attrs, entity_by_id, device_by_id, area_registry,
+    attrs, entity_by_id, device_by_id, area_registry, entity=None,
 ) -> str:
     targets = attrs.get("entity_id")
     if isinstance(targets, str):
         targets = [targets]
-    if not isinstance(targets, list):
-        return ""
-    for target in targets:
-        entity = entity_by_id.get(target)
-        if entity is None:
-            continue
-        device = device_by_id.get(getattr(entity, "device_id", None))
-        if device is None:
-            continue
+    if isinstance(targets, list):
+        for target in targets:
+            target_entity = entity_by_id.get(target)
+            if target_entity is None:
+                continue
+            room = _room_name_from_registry(
+                area_registry, getattr(target_entity, "area_id", None))
+            if room:
+                return room
+            device = device_by_id.get(getattr(target_entity, "device_id", None))
+            if device is None:
+                continue
+            room = _room_name_from_registry(
+                area_registry, getattr(device, "area_id", None))
+            if room:
+                return room
+    # 场景本体可能被显式挂到某个区域；快捷按钮没有目标实体，也走这条。
+    if entity is not None:
         room = _room_name_from_registry(
-            area_registry, getattr(device, "area_id", None))
+            area_registry, getattr(entity, "area_id", None))
         if room:
             return room
+        device = device_by_id.get(getattr(entity, "device_id", None))
+        if device is not None:
+            room = _room_name_from_registry(
+                area_registry, getattr(device, "area_id", None))
+            if room:
+                return room
     return ""
+
+
+def _ha_merge_media(media):
+    """按归一化名称合并重复播放入口，但每间房各保留一张。
+
+    名称相同不代表是同一只音箱：两个房间各有一个「小爱音箱」都应保留。
+    同房间的多个入口（Apple TV / Music Assistant / 小米实体）只留最优的一张；
+    有房间版本时丢弃未分配房间的重复入口；全部未分配时只保留慧尖硬件。
+    """
+    media_groups = {}
+    for payload in media:
+        media_groups.setdefault(_ha_media_key(payload["name"]), []).append(payload)
+    chosen_media = []
+    for group in media_groups.values():
+        by_room = {}
+        for payload in group:
+            room = str(payload.get("room") or "").strip()
+            by_room.setdefault(room, []).append(payload)
+        rooms = sorted(room for room in by_room if room)
+        if rooms:
+            for room in rooms:
+                items = sorted(by_room[room], key=_ha_media_rank)
+                chosen_media.append(items[0])
+        else:
+            # 全部未分配时只保留慧尖硬件；不能只看排序第一名，否则同名
+            # 非慧尖在线播放器会把离线的 HUIJIAN-EB60 挤掉。
+            items = sorted(
+                (item for item in by_room.get("", [])
+                 if item.get("manufacturer") == "huijian"),
+                key=_ha_media_rank,
+            )
+            if items:
+                chosen_media.append(items[0])
+    return chosen_media
 
 
 def _build_ha_overview(hass) -> dict:
@@ -852,21 +914,11 @@ def _build_ha_overview(hass) -> dict:
             payloads.append(payload)
 
     # 同一只音箱可能同时有 Apple TV / Music Assistant / Xiaomi 入口；按归一化
-    # 名称合并，保留有房间、带曲目、可用的那一个。没有房间的 Music Assistant
-    # 虚拟播放器（Web / YW-Studio）不进面板，但 HUIJIAN-EB60 这种慧尖语音硬件保留。
+    # 名称 + 房间合并，同房只留最优入口。没有房间的 Music Assistant 虚拟播放器
+    # （Web / YW-Studio）不进面板，但 HUIJIAN-EB60 这种慧尖语音硬件保留。
     media = [p for p in payloads if p["domain"] == "media_player"]
     others = [p for p in payloads if p["domain"] != "media_player"]
-    media_groups = {}
-    for payload in media:
-        media_groups.setdefault(_ha_media_key(payload["name"]), []).append(payload)
-    chosen_media = []
-    for group in media_groups.values():
-        group.sort(key=_ha_media_rank)
-        chosen = group[0]
-        if not chosen.get("room") and chosen.get("manufacturer") != "huijian":
-            continue
-        chosen_media.append(chosen)
-    payloads = others + chosen_media
+    payloads = others + _ha_merge_media(media)
     for payload in payloads:
         payload.pop("_has_title", None)
         payload.pop("_platforms", None)
@@ -888,7 +940,8 @@ def _build_ha_overview(hass) -> dict:
                 "name": attrs.get("friendly_name") or entity_id,
                 "kind": "scene",
                 "room": _ha_scene_room(
-                    attrs, entity_by_id, device_by_id, area_registry),
+                    attrs, entity_by_id, device_by_id, area_registry,
+                    entity_by_id.get(entity_id)),
             })
         elif entity_id.startswith("input_button."):
             attrs = _ha_attrs(state)
@@ -896,7 +949,9 @@ def _build_ha_overview(hass) -> dict:
                 "id": entity_id,
                 "name": attrs.get("friendly_name") or entity_id,
                 "kind": "button",
-                "room": "",
+                "room": _ha_scene_room(
+                    attrs, entity_by_id, device_by_id, area_registry,
+                    entity_by_id.get(entity_id)),
             })
     # Scenes first (design's 观影), then shortcuts (打开/关闭).
     scenes.sort(key=lambda item: 0 if item.get("kind") == "scene" else 1)
@@ -919,5 +974,8 @@ class WindowGatewayHaOverviewView(http.HomeAssistantView):
         try:
             return self.json(_build_ha_overview(hass))
         except Exception:  # noqa: BLE001 - 全屋卡片是增强面，不能拖垮开窗器面板
-            _LOGGER.exception("ha_overview 构建失败，退回空清单")
-            return self.json({"devices": [], "scenes": [], "areas": []})
+            _LOGGER.exception("ha_overview 构建失败，保留上一轮卡片")
+            return self.json(
+                {"devices": [], "scenes": [], "areas": [], "error": "unavailable"},
+                status_code=503,
+            )

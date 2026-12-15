@@ -275,6 +275,96 @@ def test_ha_overview_scenes_and_shortcuts(monkeypatch):
     assert scenes[1]["room"] == ""
 
 
+def test_media_merge_keeps_same_name_in_different_rooms():
+    """同名音箱在两个房间各一个时必须保留两张，只合并同房重复入口。"""
+    def payload(room, name, *, online=True, title=False, platform="xiaomi_miot",
+                manufacturer="xiaomi"):
+        return {
+            "name": name, "room": room, "online": online,
+            "manufacturer": manufacturer,
+            "_has_title": title, "_platforms": {platform},
+        }
+
+    merged = api_mod._ha_merge_media([
+        payload("客厅", "小爱音箱", platform="xiaomi_miot"),
+        payload("客厅", "小爱音箱", platform="music_assistant"),
+        payload("办公室", "小爱音箱", platform="xiaomi_miot"),
+        payload("", "小爱音箱", platform="music_assistant"),
+    ])
+    assert len(merged) == 2
+    assert {(item["room"], item["name"]) for item in merged} == {
+        ("客厅", "小爱音箱"), ("办公室", "小爱音箱"),
+    }
+    # 完全没有房间时，非慧尖的虚拟播放器不进入面板。
+    assert api_mod._ha_merge_media([
+        payload("", "Web Player", platform="music_assistant",
+                manufacturer="Google Inc."),
+    ]) == []
+    # 全部未分配时离线的慧尖硬件不能被同名在线非慧尖播放器挤掉。
+    huijian = api_mod._ha_merge_media([
+        payload("", "EB60", online=False, manufacturer="huijian"),
+        payload("", "EB60", online=True, manufacturer="xiaomi"),
+    ])
+    assert len(huijian) == 1 and huijian[0]["manufacturer"] == "huijian"
+
+
+def test_input_button_room_can_fall_back_to_entity_area():
+    """快捷按钮没有目标实体；若实体被显式挂区，房间归属可走实体区域。"""
+    entity = SimpleNamespace(area_id="area_office")
+    assert api_mod._ha_scene_room(
+        {}, {}, {}, _AreaReg({"area_office": SimpleNamespace(name="办公室")}),
+        entity,
+    ) == "办公室"
+
+
+def test_scene_room_prefers_target_entity_area_then_device_and_self_device():
+    area_reg = _AreaReg({
+        "area_office": SimpleNamespace(name="办公室"),
+        "area_living": SimpleNamespace(name="客厅"),
+        "area_scene": SimpleNamespace(name="测试区"),
+    })
+    target = SimpleNamespace(area_id="area_office", device_id="d-target")
+    assert api_mod._ha_scene_room(
+        {"entity_id": ["light.target"]}, {"light.target": target},
+        {"d-target": SimpleNamespace(area_id="area_living")}, area_reg,
+    ) == "办公室"
+    target = SimpleNamespace(area_id=None, device_id="d-target")
+    assert api_mod._ha_scene_room(
+        {"entity_id": ["light.target"]}, {"light.target": target},
+        {"d-target": SimpleNamespace(area_id="area_living")}, area_reg,
+    ) == "客厅"
+    scene_entity = SimpleNamespace(area_id=None, device_id="d-scene")
+    assert api_mod._ha_scene_room(
+        {}, {}, {"d-scene": SimpleNamespace(area_id="area_scene")},
+        area_reg, scene_entity,
+    ) == "测试区"
+
+
+def test_light_brightness_capability_and_missing_climate_target():
+    states = _States([
+        _State("light.onoff", "on", {
+            "friendly_name": "开关灯", "supported_color_modes": ["onoff"],
+            "supported_features": 0,
+        }),
+        _State("climate.no_target", "cool", {
+            "friendly_name": "无目标空调", "supported_features": 937,
+        }),
+    ])
+    hass = SimpleNamespace(states=states, data={})
+    area_reg = _AreaReg({"area_office": SimpleNamespace(name="办公室")})
+    onoff = api_mod._ha_device_payload(
+        hass, _device("d-onoff", "开关灯", area_id="area_office"),
+        [_entity("light.onoff", "d-onoff", "zha")], "light", area_reg,
+    )
+    assert onoff["supports_brightness"] is False
+    climate = api_mod._ha_device_payload(
+        hass, _device("d-ac", "无目标空调", area_id="area_office"),
+        [_entity("climate.no_target", "d-ac", "xiaomi_miot")],
+        "climate", area_reg,
+    )
+    assert climate["target"] is None
+
+
 def test_ha_overview_view_endpoint_is_registered():
     assert api_mod.WindowGatewayHaOverviewView.url == (
         "/api/window_controller_gateway/ha_overview")
@@ -291,7 +381,7 @@ def test_web_ha_cards_anchors_and_bridge():
         'id="sceneBar"', 'id="sceneRow"', 'id="haDeviceGrid"',
         'id="openerGroupLabel"', 'id="haGroupLabel"',
         'id="roomScope"',
-        'href="css/ha-devices.css?v=2.3.0"',
+        'href="css/ha-devices.css?v=2.3.1"',
     ):
         assert token in html, "缺少 Web HA 卡片锚点: " + token
     # 设备网格必须仍在房间栏之后；场景栏在房间工具之后、开窗器网格之前。
@@ -308,3 +398,30 @@ def test_web_ha_cards_anchors_and_bridge():
     assert "ha-device" in css and "bento-card" in css and "scene-card" in css
     assert ".bento-light" in css and ".bento-climate" in css
     assert ".bento-sensor" in css and ".bento-media" in css
+    assert "supports_brightness" in js, "灯卡需按亮度能力决定是否显示滑杆"
+    assert "rawBase" in js and "canStep" in js, "空调无目标温度时禁止 ±0.5 误下发"
+    assert "activeAfter" in js and "focusout" in js, "在途响应与失焦刷新保护缺失"
+
+
+def test_mobile_scene_filtering_and_apple_collections_css():
+    """场景房间过滤与手机横滑集合的锚点。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    js = (root / "www" / "js" / "huijian.js").read_text(encoding="utf-8")
+    css = (root / "www" / "css" / "ha-devices.css").read_text(encoding="utf-8")
+    # 场景卡带房间，syncRoomUI 按房间隐藏；全局快捷按钮 data-room=""。
+    assert '" data-room="' in js
+    assert "sceneRoom === ROOM_STATE.current" in js
+    assert "sceneCard.hidden = !sceneInRoom" in js
+    assert ".scene-card[hidden]" in css
+    for token in (
+        ".gw-add { display: none !important; }",
+        "flex-wrap: nowrap; overflow-x: auto",
+        "scroll-snap-type: x mandatory",
+        ".room-tabs",
+        ".scene-row",
+        ".ha-device.bento-wide,",
+        "grid-template-columns: 26px minmax(0, 1fr)",
+    ):
+        assert token in css, "手机端 Apple 集合样式缺失: " + token

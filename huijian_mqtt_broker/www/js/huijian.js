@@ -71,6 +71,7 @@
         };
         let _haRefreshInFlight = null;
         let _haForceNextRefresh = false;
+        let _haForceTarget = null;
         // 面板房间栏的常用顺序；不在表里的房间沿用 HA 区域注册表顺序。
         // 设计稿 v3 的 客厅→展厅→会议室→办公室→厕所→测试区 由此稳定下来，
         // 不依赖 HA 区域对象在 JSON 里的插入顺序。
@@ -1764,6 +1765,8 @@
             var modes = (d.hvac_modes || []).filter(function (mode) { return mode !== 'off'; });
             if (!modes.length) modes = ['cool', 'heat', 'fan_only', 'auto'];
             if (d.mode && d.mode !== 'off' && modes.indexOf(d.mode) < 0) modes.push(d.mode);
+            var canStep = d.online && d.target !== null && d.target !== undefined
+                && isFinite(Number(d.target));
             var modeButtons = modes.map(function (mode) {
                 return '<button class="bento-chip' + (d.mode === mode ? ' active' : '') +
                     '" type="button" aria-pressed="' + (d.mode === mode) +
@@ -1779,10 +1782,10 @@
             return '<div class="bento-body climate-body">' +
                 '<div class="thermo-wrap">' +
                     '<button class="thermo-step" type="button" data-ha-temp-step="-0.5" aria-label="降低目标温度"' +
-                        (d.online ? '' : ' disabled') + '>−</button>' +
+                        (canStep ? '' : ' disabled') + '>−</button>' +
                     haClimateDial(d) +
                     '<button class="thermo-step" type="button" data-ha-temp-step="0.5" aria-label="提高目标温度"' +
-                        (d.online ? '' : ' disabled') + '>+</button>' +
+                        (canStep ? '' : ' disabled') + '>+</button>' +
                 '</div>' +
                 '<div class="climate-side">' +
                     '<span class="bento-label">模式</span>' +
@@ -1821,12 +1824,18 @@
             var body = '';
             if (domain === 'light') {
                 var level = Number(d.level) || 0;
-                body = '<div class="bento-body light-body">' +
-                    '<div class="bento-value light-value">' + level + '<span class="unit">%</span></div>' +
-                    '<div class="light-slider"><input class="bento-slider" type="range" min="0" max="100" value="' +
-                        level + '" style="--val:' + level + '%" data-ha-light="1" aria-label="' +
-                        escapeHtml(d.name) + '亮度"' + (online ? '' : ' disabled') + '></div>' +
-                '</div>';
+                if (d.supports_brightness === false) {
+                    body = '<div class="bento-body light-body">' +
+                        '<div class="bento-value light-value">' + (on ? '已开启' : '已关闭') + '</div>' +
+                    '</div>';
+                } else {
+                    body = '<div class="bento-body light-body">' +
+                        '<div class="bento-value light-value">' + level + '<span class="unit">%</span></div>' +
+                        '<div class="light-slider"><input class="bento-slider" type="range" min="0" max="100" value="' +
+                            level + '" style="--val:' + level + '%" data-ha-light="1" aria-label="' +
+                            escapeHtml(d.name) + '亮度"' + (online ? '' : ' disabled') + '></div>' +
+                    '</div>';
+                }
             } else if (domain === 'climate') {
                 body = haClimateBody(d);
             } else if (domain === 'media_player') {
@@ -1885,11 +1894,12 @@
         function haSceneCard(s) {
             var primary = s.kind === 'scene';
             var meta = primary
-                ? ('一键执行' + (s.room ? ' · ' + s.room : ''))
-                : '快捷按钮';
+                ? ('一键执行 · ' + (s.room || '全屋'))
+                : ('快捷按钮 · ' + (s.room || '全屋'));
             return '<button class="scene-card' + (primary ? ' scene-card-primary' : ' scene-card-quick') +
                 '" type="button" data-ha-scene-id="' + escapeHtml(s.id) +
                 '" data-ha-scene-kind="' + escapeHtml(s.kind || 'scene') +
+                '" data-room="' + escapeHtml(s.room || '') +
                 '" aria-label="' + escapeHtml((s.name || '场景') + '，' + meta) + '">' +
                 '<span class="scene-card-icon">' + (primary ? haIconSvg('scene') : HA_POWER_SVG) + '</span>' +
                 '<span class="scene-card-copy">' +
@@ -1923,9 +1933,11 @@
             var active = document.activeElement;
             if (active && grid.contains && grid.contains(active)) {
                 var tag = String(active.tagName || '').toUpperCase();
-                if ((tag === 'INPUT' || tag === 'SELECT') && !_haForceNextRefresh) return true;
+                var sameAction = _haForceNextRefresh && active === _haForceTarget;
+                if ((tag === 'INPUT' || tag === 'SELECT') && !sameAction) return true;
             }
             _haForceNextRefresh = false;
+            _haForceTarget = null;
             try {
                 var resp = await haApi('/window_controller_gateway/ha_overview');
                 if (!resp.ok) return false;
@@ -1937,6 +1949,14 @@
                     return typeof x === 'string';
                 }) : [];
                 var sig = JSON.stringify({ devices: devices, scenes: scenes, areas: areas });
+                // 请求在途期间焦点可能刚落进滑杆/下拉；此时不能换掉整片
+                // DOM，否则正在拖动的控件会被销毁。焦点离开后由 focusout
+                // 补一次刷新。
+                var activeAfter = document.activeElement;
+                if (activeAfter && grid.contains && grid.contains(activeAfter)) {
+                    var tagAfter = String(activeAfter.tagName || '').toUpperCase();
+                    if (tagAfter === 'INPUT' || tagAfter === 'SELECT') return true;
+                }
                 HA_STATE.loaded = true;
                 if (sig === HA_STATE.sig) return true;
                 HA_STATE.sig = sig;
@@ -1951,7 +1971,15 @@
         }
 
         async function loadHaDevices() {
-            if (_haRefreshInFlight) return _haRefreshInFlight;
+            if (_haRefreshInFlight) {
+                var inFlight = _haRefreshInFlight;
+                if (!_haForceNextRefresh) return inFlight;
+                // 动作后的强制刷新撞上在途轮询：等旧请求收口后再补一轮，
+                // 不要被合并逻辑吞掉。
+                await inFlight.catch(function () {});
+                if (_haRefreshInFlight === inFlight) _haRefreshInFlight = null;
+                return loadHaDevices();
+            }
             var p = _loadHaDevicesNow();
             _haRefreshInFlight = p;
             try { return await p; }
@@ -1978,6 +2006,7 @@
                 // 亮度滑杆/风速下拉在 change 后仍可能保持焦点；强制下一次重绘
                 // 拿到服务端真值（否则 30s 轮询前会看起来“点了没变”）。
                 _haForceNextRefresh = true;
+                _haForceTarget = button;
                 setTimeout(function () { loadHaDevices(); }, 900);
             });
         }
@@ -2020,7 +2049,9 @@
                 return;
             }
             if (target.hasAttribute('data-ha-temp-step')) {
-                var base = Number(card.getAttribute('data-ha-target'));
+                var rawBase = card.getAttribute('data-ha-target');
+                if (rawBase === null || String(rawBase).trim() === '') return;
+                var base = Number(rawBase);
                 var step = Number(target.getAttribute('data-ha-temp-step'));
                 if (!isFinite(base) || !isFinite(step)) return;
                 var lo = Number(card.getAttribute('data-ha-min'));
@@ -2079,6 +2110,10 @@
                 grid.addEventListener('click', haHandleAction);
                 grid.addEventListener('change', haHandleChange);
                 grid.addEventListener('input', haHandleInput);
+                grid.addEventListener('focusout', function () {
+                    // 滑杆/下拉失焦后补一轮刷新；在途响应曾因焦点保护跳过渲染。
+                    setTimeout(function () { loadHaDevices(); }, 80);
+                });
             }
             var sceneRow = document.getElementById('sceneRow');
             if (sceneRow) {
@@ -2151,6 +2186,18 @@
                 }
                 if (_cardIsOnline(card)) onlineTotal++;
             }
+            // 场景/快捷的房间也可能没有受支持的设备卡；把这类房间并入
+            // 房间栏，否则该房间的场景只能在「全屋」里看到。
+            const sceneRowForRooms = document.getElementById('sceneRow');
+            if (sceneRowForRooms) {
+                for (const sceneCard of sceneRowForRooms.querySelectorAll('.scene-card')) {
+                    const sceneRoom = (sceneCard.getAttribute('data-room') || '').trim();
+                    if (sceneRoom && !Object.prototype.hasOwnProperty.call(roomCounts, sceneRoom)) {
+                        roomCounts[sceneRoom] = 0;
+                        roomOrder.push(sceneRoom);
+                    }
+                }
+            }
             // v2.3.0：HA 区域注册表顺序（客厅/展厅/会议室/办公室/厕所/测试区）优先；
             // 测试替身没有 HA_STATE 时保持旧顺序，老断言不受影响。
             if (typeof HA_STATE !== 'undefined'
@@ -2213,6 +2260,24 @@
             if (haGrid) {
                 haGrid.setAttribute('data-room-mode', showBar ? 'on' : 'off');
                 haGrid.setAttribute('data-room-view', ROOM_STATE.current === 'all' ? 'all' : 'room');
+            }
+
+            // 场景/快捷：全屋显示全部；进房间后只显示该房间的。
+            // 无房间的快捷按钮（如全局开/关窗）只在全屋出现，不塞进「未分配」。
+            const sceneRowEl = document.getElementById('sceneRow');
+            const sceneBarEl = document.getElementById('sceneBar');
+            const sceneCountEl = document.getElementById('sceneCount');
+            if (sceneRowEl) {
+                let visibleScenes = 0;
+                for (const sceneCard of sceneRowEl.querySelectorAll('.scene-card')) {
+                    const sceneRoom = (sceneCard.getAttribute('data-room') || '').trim();
+                    const sceneInRoom = ROOM_STATE.current === 'all'
+                        || (!!sceneRoom && sceneRoom === ROOM_STATE.current);
+                    sceneCard.hidden = !sceneInRoom;
+                    if (sceneInRoom) visibleScenes++;
+                }
+                if (sceneBarEl) sceneBarEl.hidden = visibleScenes === 0;
+                if (sceneCountEl) setTextIfChanged(sceneCountEl, String(visibleScenes));
             }
 
             const query = ROOM_STATE.search.trim().toLowerCase();
@@ -2356,6 +2421,12 @@
                     if (!tab) return;
                     ROOM_STATE.current = tab.getAttribute('data-room') || 'all';
                     syncRoomUI();
+                    if (window.matchMedia && window.matchMedia('(max-width: 640px)').matches) {
+                        const active = tabsEl.querySelector('.room-tab.active');
+                        if (active && active.scrollIntoView) {
+                            active.scrollIntoView({block: 'nearest', inline: 'center', behavior: 'smooth'});
+                        }
+                    }
                 });
             }
             const filterEl = document.getElementById('roomFilter');

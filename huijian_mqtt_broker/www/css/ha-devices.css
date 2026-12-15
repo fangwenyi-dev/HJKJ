@@ -401,6 +401,161 @@
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a8b3c7' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat; background-position: right 12px center; background-size: 12px;
 }
+
+/* ==========================================================================
+   v2.3.1 · 手机端（Apple 式紧凑分组 / 横向集合 / 44pt 触控）
+   - Web 端布局保持原样；
+   - 顶部网关收成一张横向集合，隐藏「＋配对设备」；配对仍从网关瓦片面版进入；
+   - 状态项、房间标签、场景卡、网关瓦片都改为可手动横滑的滚动集合；
+   - 空调卡在手机上纵向排布，避免模式/风速按钮被卡片裁切。
+   ========================================================================== */
+.scene-card[hidden] { display: none !important; }
+
+@media (max-width: 640px) {
+    .page { padding: 8px 10px 36px; }
+    .header { padding: 10px 2px 8px; margin-bottom: 6px; }
+    .header h1 { font-size: 21px; letter-spacing: -.035em; }
+    .brand-logo { width: 40px; height: 40px; }
+
+    /* 顶部概览：压缩高度，状态条与网关瓦片各自横向滑动。 */
+    #statusCard { padding: 10px 12px; margin-bottom: 10px; border-radius: 18px; }
+    #statusCard .status-top { margin-bottom: 7px; align-items: center; gap: 8px; }
+    #statusCard .status-top h2 { font-size: 15px; }
+    #statusCard .status-top p { margin-top: 2px; font-size: 10.5px; line-height: 1.35; }
+    #statusCard .status-grid {
+        display: flex; flex-wrap: nowrap; gap: 6px; overflow-x: auto;
+        margin-bottom: 8px; padding: 0 0 2px;
+        scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+    }
+    #statusCard .status-grid::-webkit-scrollbar { display: none; }
+    #statusCard .status-item {
+        flex: 0 0 auto; min-width: 144px; min-height: 32px;
+        padding: 5px 8px; gap: 6px; border-radius: 10px;
+        scroll-snap-align: start;
+    }
+    #statusCard .status-item .dot { width: 7px; height: 7px; }
+    #statusCard .status-item .label { font-size: 9.5px; }
+    #statusCard .status-item .value { font-size: 10px; padding-left: 4px; }
+
+    #gatewayContainer {
+        flex-wrap: nowrap; overflow-x: auto; gap: 8px; padding: 0 0 3px;
+        scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+    }
+    #gatewayContainer::-webkit-scrollbar { display: none; }
+    #gatewayContainer .gateway-item {
+        flex: 0 0 84%; max-width: none; min-width: 0; scroll-snap-align: start;
+    }
+    #gatewayContainer .gateway-item > .gateway-header {
+        min-height: 54px; padding: 8px 10px 8px 12px; border-radius: 14px;
+        flex-wrap: nowrap;
+    }
+    #gatewayContainer .gw-id { min-width: 0; flex: 1; }
+    #gatewayContainer .gw-meta { min-width: 0; width: auto; }
+    #gatewayContainer .gw-avatar { width: 30px; height: 30px; font-size: 15px; }
+    /* 手机上取消顶部的配对入口；单网关里的「开始配对」仍然保留。 */
+    .gw-add { display: none !important; }
+
+    /* 房间栏：单行横向滑动，不再换行；隐藏说明，给标签留出宽度。 */
+    .room-bar {
+        padding: 6px 8px; margin-bottom: 9px; border-radius: 16px;
+        align-items: stretch; gap: 0;
+    }
+    .room-tabs {
+        width: 100%; flex-wrap: nowrap; gap: 4px; overflow-x: auto;
+        padding: 1px 1px 2px;
+        scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+    }
+    .room-tabs::-webkit-scrollbar { display: none; }
+    .room-tab {
+        flex: 0 0 auto; min-height: 44px; padding: 0 12px;
+        scroll-snap-align: start;
+    }
+    .room-note { display: none; }
+
+    /* 房间标题与搜索/筛选：减少纵向堆叠，保持分段控件可点。 */
+    .room-head { gap: 8px; }
+    .room-head h2 { font-size: 20px; }
+    .room-tools { gap: 7px; justify-content: flex-start; }
+    .search-box { min-height: 40px; border-radius: 12px; }
+    .room-tools .seg-filter { flex: 0 1 auto; }
+
+    /* 房间网格会覆盖 mobile 的两行名称规则；恢复两行，避免“平推窗”被压成“平…”。 */
+    .room-grid .device-item .device-name {
+        gap: 5px; flex-wrap: wrap; row-gap: 2px; align-items: center;
+    }
+    .room-grid .device-item .dev-name-text {
+        flex: 1 1 auto;
+        white-space: normal; display: -webkit-box; -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical; overflow: hidden; text-overflow: clip;
+        line-height: 1.22;
+    }
+    .room-grid .device-item .room-chip { margin-left: 0; }
+
+    /* 场景/快捷：横向集合，下一张露出一部分，提示可横滑。 */
+    .scene-bar { margin-bottom: 10px; }
+    .scene-row {
+        flex-wrap: nowrap; overflow-x: auto; gap: 8px;
+        padding: 0 2px 4px; scroll-snap-type: x mandatory;
+        -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    }
+    .scene-row::-webkit-scrollbar { display: none; }
+    .scene-card {
+        flex: 0 0 82%; max-width: none; min-height: 64px;
+        border-radius: 16px; scroll-snap-align: start;
+    }
+    .scene-head .scene-source { font-size: 10px; }
+
+    .group-label { margin: 8px 0 7px; }
+    #haDeviceGrid { gap: 8px; }
+    .ha-device.bento-card { padding: 12px; border-radius: 18px; }
+    .ha-device .bento-power,
+    .ha-device .bento-round { width: 44px; height: 44px; }
+
+    /* 设计稿在 ≤560px 把 bento 卡压成单轨；这里的宿主网格仍是两列，
+       灯/媒体/空调必须继续跨两列，否则操作区会被裁掉。 */
+    .ha-device.bento-wide,
+    .ha-device.bento-climate { grid-column: span 2; }
+
+    /* 手机上的空调卡：缩成紧凑横排——温度盘在左，模式/风速在右，
+       不再占满整屏高度；320px 仍能容纳三列模式。 */
+    .ha-device.bento-climate { grid-row: auto; min-height: 0; }
+    .ha-device.bento-climate .climate-body {
+        flex-direction: row; align-items: center; gap: 8px; padding-top: 4px;
+    }
+    .ha-device.bento-climate .thermo-wrap { justify-content: flex-start; gap: 0; }
+    .ha-device.bento-climate .thermo-dial { width: 96px; height: 96px; }
+    .ha-device.bento-climate .thermo-value { font-size: 29px; }
+    .ha-device.bento-climate .thermo-value .degree { font-size: 16px; }
+    .ha-device.bento-climate .thermo-label { font-size: 9px; }
+    .ha-device.bento-climate .thermo-current {
+        margin-top: 2px; font-size: 9px; line-height: 1.25;
+    }
+    .ha-device.bento-climate .thermo-step {
+        width: 32px; height: 32px; font-size: 18px;
+    }
+    .ha-device.bento-climate .climate-side {
+        width: auto; flex: 1; min-width: 0;
+        display: grid; grid-template-columns: 26px minmax(0, 1fr);
+        align-items: center; gap: 4px 6px;
+    }
+    .ha-device.bento-climate .bento-label { display: block; font-size: 9px; }
+    .ha-device.bento-climate .mode-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px;
+    }
+    .ha-device.bento-climate .bento-chip {
+        min-height: 34px; padding: 0 5px; border-radius: 10px; font-size: 10.5px;
+    }
+    .ha-device.bento-climate .ha-select {
+        min-height: 34px; padding: 0 26px 0 10px; font-size: 10.5px;
+        background-position: right 9px center;
+    }
+}
+@media (max-width: 360px) {
+    .ha-device.bento-climate .mode-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 1120px) {
     .bento-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

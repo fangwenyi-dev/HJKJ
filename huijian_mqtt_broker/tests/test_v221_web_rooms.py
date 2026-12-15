@@ -153,6 +153,24 @@ const cards = [
   card('主卧', '北窗', 'B1', true),
   card('', '高窗', 'C1', true)
 ];
+function scene(room, name) {
+  return {
+    hidden: false,
+    getAttribute(k) { return k === 'data-room' ? room : null; },
+    querySelector() { return null; },
+  };
+}
+const sceneCards = [
+  scene('客厅', '观影'),
+  scene('书房', '阅读'),
+  scene('', '打开'),
+  scene('', '关闭')
+];
+const sceneRow = {
+  querySelectorAll(sel) { return sel === '.scene-card' ? sceneCards : []; }
+};
+const sceneBar = { hidden: false };
+const sceneCount = { textContent: '' };
 const attrs = {};
 const grid = {
   querySelectorAll(sel) { return sel === '.device-item' ? cards : []; },
@@ -186,7 +204,7 @@ const document = {
     return ({
       roomDeviceGrid: grid, roomTabs: tabsEl, roomBar,
       roomTitle, roomSub, overviewCounts, roomEmpty, roomEmptyTitle,
-      roomEmptyDesc, roomFilter
+      roomEmptyDesc, roomFilter, sceneRow, sceneBar, sceneCount
     })[id] || null;
   },
   querySelectorAll() { return []; }
@@ -198,9 +216,12 @@ function want(c, m) { if (!c) { console.log('FAIL ' + m); bad++; } }
 syncRoomUI();
 want(roomBar.hidden === false, '有房间数据时应显示房间栏');
 want(grid.attrs['data-room-mode'] === 'on', '房间模式应开启');
-want(tabs.map(t => t.key).join(',') === 'all,客厅,主卧,__unassigned__',
+want(tabs.map(t => t.key).join(',') === 'all,客厅,主卧,书房,__unassigned__',
      '房间 tab 顺序/未分配错误: ' + tabs.map(t => t.key).join(','));
 want(cards.every(c => c.hidden === false), '全屋初始应显示全部设备');
+want(sceneCards.every(c => c.hidden === false) && sceneBar.hidden === false &&
+     sceneCount.textContent === '4', '全屋应显示全部场景/全局快捷按钮');
+want(tabs.map(t => t.key).includes('书房'), '只有场景的房间也应出现在房间栏');
 ROOM_STATE.current = '客厅';
 syncRoomUI();
 want(roomTitle.textContent === '客厅', '切房间标题没变: ' + roomTitle.textContent);
@@ -208,6 +229,10 @@ want(grid.attrs['data-room-view'] === 'room', '房间模式标记没设');
 want(cards[0].hidden === false && cards[1].hidden === false &&
      cards[2].hidden === true && cards[3].hidden === true,
      '客厅只应显示客厅两张卡');
+want(sceneCards[0].hidden === false && sceneCards[1].hidden === true &&
+     sceneCards[2].hidden === true && sceneCards[3].hidden === true &&
+     sceneBar.hidden === false &&
+     sceneCount.textContent === '1', '客厅只应显示客厅场景，隐藏全屋快捷按钮');
 ROOM_STATE.onlyOnline = true;
 syncRoomUI();
 want(cards[0].hidden === false && cards[1].hidden === true,
@@ -221,6 +246,11 @@ ROOM_STATE.search = '';
 ROOM_STATE.current = 'all';
 syncRoomUI();
 want(cards.every(c => c.hidden === false), '搜索/筛选清空后全屋应全部可见');
+want(sceneCards.every(c => c.hidden === false), '回到全屋应恢复全部场景/快捷');
+ROOM_STATE.current = '主卧';
+syncRoomUI();
+want(sceneCards.every(c => c.hidden === true) && sceneBar.hidden === true &&
+     sceneCount.textContent === '0', '没有场景的房间应隐藏场景栏');
 if (bad) { console.log('syncRoomUI 真跑不符: ' + bad + ' 处'); process.exit(1); }
 console.log('OK');
 """

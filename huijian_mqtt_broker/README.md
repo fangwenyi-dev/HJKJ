@@ -1,6 +1,6 @@
 # 慧尖 LoRa 网关一体化插件
 
-[![version](https://img.shields.io/badge/version-v2.3.0-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.3.0)
+[![version](https://img.shields.io/badge/version-v2.3.1-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.3.1)
 
 慧尖开窗器 LoRa 网关的 Home Assistant 一体化插件：**内置 Mosquitto Broker（端口 2022）+ mDNS 广播 + 网关集成 + 管理 Web UI + 小程序局域网直连**，装一个插件即可获得全部能力，无需再装官方 MQTT 加载项。
 
@@ -130,13 +130,17 @@ broker，单 broker 即全家桶，**无需共存桥**。
 设备区左右滑动即可切换房间，无需在小程序里做任何配置。设备未设置区域时归
 `未分配`；全部设备都未分房时房间栏自动隐藏。
 
-**Web 全屋 HA 设备**（v2.3.0）：Web 面板的房间栏同时统计开窗器与 HA 中
+**Web 全屋 HA 设备**（v2.3.0，v2.3.1 补齐分房与手机端）：Web 面板的房间栏同时统计开窗器与 HA 中
 其他家庭设备——灯、空调、媒体播放器、温湿度传感器、四键场景面板、语音终端
 按 HA 区域显示，场景 `scene.*` 与快捷 `input_button.*` 放在「场景与快捷」栏。
 灯/空调/媒体/场景/快捷按钮可直接控制（经 HA services），传感器只读；系统
 更新、区域聚合器、桥/协调器、手机定位与虚拟播放器不进入面板，同一音箱的
 多个播放入口自动合并。**升级加载项后请重启一次 HA**，新集成 API 才会生效；
 重启前 Web 只会隐藏「其他设备/场景」区，开窗器与既有控制不受影响。
+
+**v2.3.1**：场景/快捷按房间筛选（全屋全局开/关窗按钮只留在全屋）；手机端
+按 Apple 风格收紧顶部网关、隐藏顶部配对入口（仍从网关面板上配对）、房间标签/
+场景/网关横向滑动，空调卡改为紧凑横排。
 
 ## 局域网安全边界（交付前请读）
 
