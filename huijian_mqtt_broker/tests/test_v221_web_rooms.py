@@ -265,3 +265,14 @@ def test_gateway_tile_markup_closes_every_div():
         body = extract(fn)
         assert body.count("<div") == body.count("</div>"), \
             "%s 的 <div> 开闭不平衡（会破坏网关容器结构）" % fn
+
+
+def test_gateway_overview_stays_compact():
+    """顶部概览的高度收口不能回退到 2.2.1 的 88px 瓦片/250px 卡片。"""
+    css = CSS.replace("\r\n", "\n")
+    assert "#statusCard { padding: 12px 16px 12px;" in css
+    assert "#statusCard .status-grid { margin-bottom: 9px;" in css
+    assert "#gatewayContainer .gw-meta {" in css
+    assert "grid-template-columns: max-content max-content;" in css
+    assert "#gatewayContainer .gateway-item > .gateway-header {\n    min-height: 58px;" in css
+    assert ".gw-add { min-height: 58px; }" in css

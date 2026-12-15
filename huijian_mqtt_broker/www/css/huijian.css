@@ -1714,3 +1714,37 @@ body.is-scrolling .star-bg div { animation-play-state: paused !important; }
 @media (max-width: 640px) {
     #roomDeviceGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 }
+
+/* v2.2.2 收口：顶部概览压缩。原 2.2.1 把系统状态、网关瓦片收进一张通栏卡后，
+   卡片高度 ≈ 250px、网关瓦片 88px，在 1440/1600 桌面视口下显得过高、比例失衡。
+   只收高度：网关瓦片的 SN 与设备数并到同一行，头像/内边距/状态条同步缩小；
+   信息项、控制入口和房间栏行为都不变。 */
+#statusCard { padding: 12px 16px 12px; margin-bottom: 12px; border-radius: 20px; }
+#statusCard::before { width: 2px; box-shadow: 0 0 10px rgba(125, 211, 252, .32); }
+#statusCard .status-top { margin-bottom: 7px; }
+#statusCard .status-top h2 { font-size: 16px; }
+#statusCard .status-top p { margin-top: 2px; font-size: 11.5px; line-height: 1.35; }
+#statusCard .status-grid { margin-bottom: 9px; gap: 6px; }
+#statusCard .status-item { padding: 6px 10px; border-radius: 11px; }
+#statusCard .status-item .label { font-size: 10.5px; }
+#statusCard .status-item .value { font-size: 11.5px; }
+#gatewayContainer { gap: 8px; }
+#gatewayContainer .gateway-item > .gateway-header {
+    min-height: 58px; padding: 8px 12px 8px 16px; border-radius: 14px;
+}
+#gatewayContainer .gw-avatar { width: 32px; height: 32px; font-size: 16px; border-radius: 9px; }
+#gatewayContainer .gw-meta {
+    display: grid; grid-template-columns: max-content max-content;
+    align-items: center; column-gap: 6px; row-gap: 2px; min-width: 0;
+}
+#gatewayContainer .gw-meta .gateway-name { grid-column: 1 / -1; font-size: 14px; line-height: 1.25; }
+#gatewayContainer .gw-meta .gateway-sn {
+    grid-column: 1; margin-top: 0; font-size: 10px; line-height: 1.35;
+}
+#gatewayContainer .gw-meta .gateway-count {
+    grid-column: 2; margin-top: 0; margin-left: 0; font-size: 9.5px; line-height: 1.35;
+}
+.gw-add { min-height: 58px; }
+@media (max-width: 640px) {
+    .gw-add { min-height: 44px; }
+}
