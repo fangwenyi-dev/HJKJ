@@ -371,13 +371,18 @@ def test_ha_overview_view_endpoint_is_registered():
 
 
 def _addon_version() -> str:
-    """读 config.yaml 的 version（版本单一真源），供"带版本号的锚点"复用。"""
+    """读 config.yaml 的 version（版本单一真源），供"带版本号的锚点"复用。
+
+    刻意用正则而不是 yaml：CI 的 lint 步骤只装 pytest/pytest-asyncio/voluptuous/
+    aiohttp/qrcode，**没有 PyYAML**——为一条版本锚点引入新依赖会让整步在收集期炸。
+    """
+    import re
     from pathlib import Path
 
-    import yaml
-
     cfg = Path(__file__).resolve().parents[1] / "config.yaml"
-    return str(yaml.safe_load(cfg.read_text(encoding="utf-8"))["version"])
+    m = re.search(r'^version:\s*"?([0-9]+(?:\.[0-9]+)*)"?', cfg.read_text(encoding="utf-8"), re.M)
+    assert m, "config.yaml 缺 version"
+    return m.group(1)
 
 
 def test_web_ha_cards_anchors_and_bridge():
