@@ -3,6 +3,39 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.3.6] - 2026-12-16 · HA 详情面板补齐：空调可输入温度、灯光色温/效果、媒体传输控制 + 掌上端同源
+
+### 一、空调温度支持直接输入
+
+- Web 详情面板把目标温度由只读大数字改成 `<input type=number>`（回车/失焦提交），
+  仍夹在 min/max、按 `target_temp_step` 归一步长；± 按钮同步更新 `data-ha-target`
+  （否则连续点两次基准还是旧值）。
+- 小程序空调弹层同款：读数盘中心改为 `input type=digit`，`onHaTempInput` 只回显、
+  `onHaTempCommit` 才下发；非法输入还原设备真值、越界夹到 min/max。
+
+### 二、灯光详情补齐（Web 早就有，小程序只认亮度）
+
+- `ha_bridge` 白名单新增 `light.color_temp` → `light.turn_on(color_temp_kelvin)`、
+  `light.effect` → `light.turn_on(effect)`；色温 1000–10000K 越界即拒（不夹值）。
+- 小程序灯详情、空调详情、媒体详情都随 `_haDeviceView` 带全 HA 字段（色温区间、
+  当前色温、效果列表、摆风/预设/风速、媒体能力位与进度等），能力不足的控件不渲染。
+
+### 三、媒体播放器补齐传输控制
+
+- Web 详情面板新增 `_haDetailMedia`：封面/曲目/专辑/进度时间 + 上一首/播放暂停/下一首
+  + 音量/静音/音源/随机/循环（按 `can_prev/can_next/can_volume/can_mute/can_source/
+  can_shuffle/can_repeat` 出现）；**媒体实体的主按钮改为播放/暂停**，不再用电源键
+  ——媒体没有统一 turn_on/turn_off 语义，且原处理器把 media 当 light 发 `light.turn_on`
+  （对 media 实体必失败）。
+- 小程序媒体弹层从只有「播放/暂停/下一首」扩展到与 Web 同一套控制面（能力位驱动）。
+- `ha_bridge` 补 `media_player` 的 `mute/source/shuffle/repeat` 动作。
+
+### 四、测试
+
+- 新增 `tests/test_v236_ha_detail_v2.py`；`test_v240_home_bridge.py` 补 5 组动作断言（42 条）。
+- `pytest tests -q` → 2162+ passed / 17 failed（既有 Windows 环境红，基线一致）。
+- 小程序 `npm test` → 19 文件全绿；`home-bridge.test.js` 172 条。
+
 ## [2.3.5] - 2026-12-16 · 网关名与 Web 面板同源 + 小程序端两处"看不见"的根因
 
 ### 一、网关名同步（用户报障：Web 叫「展厅网关」，小程序叫「网关 123f」）

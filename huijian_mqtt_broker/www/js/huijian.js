@@ -1951,6 +1951,9 @@
                 ' data-ha-target="' + (d.target === null || d.target === undefined ? '' : escapeHtml(String(d.target))) + '"' +
                 ' data-ha-min="' + escapeHtml(String(d.min_temp == null ? '' : d.min_temp)) + '"' +
                 ' data-ha-max="' + escapeHtml(String(d.max_temp == null ? '' : d.max_temp)) + '"' +
+                ' data-ha-muted="' + (d.muted ? '1' : '0') + '"' +
+                ' data-ha-shuffle="' + (d.shuffle ? '1' : '0') + '"' +
+                ' data-ha-repeat="' + escapeHtml(String(d.repeat || 'off')) + '"' +
                 ' tabindex="0"' +
                 ' data-devstate="' + (online ? 'open' : 'offline') + '"';
             return '<article class="device-item ha-device bento-card bento-' + typeClass + layout +
@@ -2099,7 +2102,8 @@
         function haHandleAction(event) {
             var target = event.target && event.target.closest ? event.target.closest(
                 '[data-ha-power],[data-ha-mode],[data-ha-temp-step],[data-ha-preset-mode],[data-ha-media],' +
-                '[data-ha-media-prev],[data-ha-media-next],[data-ha-media-mute],[data-ha-media-source],[data-ha-volume]') : null;
+                '[data-ha-media-prev],[data-ha-media-next],[data-ha-media-mute],[data-ha-media-source],[data-ha-volume],' +
+                '[data-ha-shuffle],[data-ha-repeat],[data-ha-temp]') : null;
             if (!target) return;
             // v2.3.2：卡片与详情面板同一套动作解析。面板不在卡片里（body 级单例，
             // 见 ensureHaDetailSheet），所以上下文元素要按作用域取，不能只认 .ha-device。
@@ -2110,13 +2114,17 @@
             if (target.hasAttribute('data-ha-power')) {
                 var type = card.getAttribute('data-ha-type');
                 var on = card.getAttribute('data-ha-on') === '1';
-                var powerDomain = type === 'climate' ? 'climate' : 'light';
-                if (type === 'light') powerDomain = 'light';
+                // v2.3.6：media_player 没有统一的 turn_on/turn_off 语义，遇到它走播放暂停
+                var powerDomain = type === 'climate' ? 'climate'
+                    : (type === 'media_player' ? 'media_player' : 'light');
                 haRunAction(target, function () {
+                    if (powerDomain === 'media_player') {
+                        return haCallService('media_player', 'media_play_pause', { entity_id: entity });
+                    }
                     return haCallService(powerDomain, on ? 'turn_off' : 'turn_on', {
                         entity_id: entity
                     });
-                }, on ? '已关闭' : '已开启');
+                }, powerDomain === 'media_player' ? '播放/暂停已发送' : (on ? '已关闭' : '已开启'));
                 return;
             }
             if (target.hasAttribute('data-ha-media')) {
@@ -2138,6 +2146,7 @@
             }
             if (target.hasAttribute('data-ha-media-mute')) {
                 var nowMuted = card.getAttribute('data-ha-muted') === '1';
+                card.setAttribute('data-ha-muted', nowMuted ? '0' : '1');
                 // 设备不支持单独的取消静音时用 volume_set 兜底（有些集成只实现其一）。
                 haRunAction(target, function () {
                     return haCallService('media_player', 'volume_mute', {
@@ -2149,6 +2158,29 @@
                         });
                     });
                 }, nowMuted ? '已取消静音' : '已静音');
+                return;
+            }
+            // v2.3.6：随机 / 循环（能力位 can_shuffle / can_repeat 决定是否渲染）
+            if (target.hasAttribute('data-ha-shuffle')) {
+                var nowShuffle = card.getAttribute('data-ha-shuffle') === '1';
+                card.setAttribute('data-ha-shuffle', nowShuffle ? '0' : '1');
+                haRunAction(target, function () {
+                    return haCallService('media_player', 'shuffle_set', {
+                        entity_id: entity, shuffle: !nowShuffle
+                    });
+                }, nowShuffle ? '随机播放已关' : '随机播放已开');
+                return;
+            }
+            if (target.hasAttribute('data-ha-repeat')) {
+                var nowRepeat = card.getAttribute('data-ha-repeat') || 'off';
+                var repeatOrder = ['off', 'all', 'one'];
+                var nextRepeat = repeatOrder[(repeatOrder.indexOf(nowRepeat) + 1) % repeatOrder.length];
+                card.setAttribute('data-ha-repeat', nextRepeat);
+                haRunAction(target, function () {
+                    return haCallService('media_player', 'repeat_set', {
+                        entity_id: entity, repeat: nextRepeat
+                    });
+                }, '循环模式：' + _haRepeatLabel(nextRepeat));
                 return;
             }
             if (target.hasAttribute('data-ha-volume')) {
@@ -2185,11 +2217,16 @@
                 if (!isFinite(lo)) lo = 16;
                 if (!isFinite(hi)) hi = 30;
                 var next = Math.max(lo, Math.min(hi, Math.round((base + step) * 2) / 2));
+                card.setAttribute('data-ha-target', String(next));
                 haRunAction(target, function () {
                     return haCallService('climate', 'set_temperature', {
                         entity_id: entity, temperature: next
                     });
                 }, '目标温度: ' + haNumberText(next) + '°C');
+                return;
+            }
+            if (target.hasAttribute('data-ha-temp')) {
+                // 回车提交 = 走 change 事件那一条（浏览器 number input 回车会触发 change）
                 return;
             }
             if (target.hasAttribute('data-ha-preset-mode')) {
@@ -2217,6 +2254,26 @@
                         entity_id: entity, brightness_pct: level
                     });
                 }, '亮度已设置');
+            } else if (target.matches('input[data-ha-temp]')) {
+                // v2.3.6：空调目标温度可直接输入（此前只有 ± 步进）。
+                var tRaw = Number(target.value);
+                if (!isFinite(tRaw)) { target.value = card.getAttribute('data-ha-target') || ''; return; }
+                var tLo = Number(card.getAttribute('data-ha-min'));
+                var tHi = Number(card.getAttribute('data-ha-max'));
+                if (!isFinite(tLo)) tLo = 16;
+                if (!isFinite(tHi)) tHi = 30;
+                var tStep = Number(card.getAttribute('data-ha-step'));
+                if (!isFinite(tStep) || tStep <= 0) tStep = 0.5;
+                var tNext = Math.max(tLo, Math.min(tHi, tRaw));
+                tNext = Math.round((tNext - tLo) / tStep) * tStep + tLo;
+                tNext = Math.round(tNext * 100) / 100;
+                target.value = haNumberText(tNext);
+                card.setAttribute('data-ha-target', String(tNext));
+                haRunAction(target, function () {
+                    return haCallService('climate', 'set_temperature', {
+                        entity_id: entity, temperature: tNext
+                    });
+                }, '目标温度: ' + haNumberText(tNext) + '°C');
             } else if (target.matches('input[data-ha-volume]')) {
                 // 松手才发（input 事件只更新本地数字）：一次拖动几十个 input 事件，
                 // 每个都发一次服务＝把 HA 的服务队列打满。
@@ -2470,6 +2527,24 @@
 
         /** 灯/空调详情共用的标题与电源行。 */
         function _haDetailHead(d, stateText) {
+            // v2.3.6：媒体实体的主按钮是**播放/暂停**，不是电源——媒体没有统一的
+            // turn_on/turn_off 语义（有的平台 turn_on 会把进度条拉回 0），HA 自己的
+            // 卡片用的也是 media_play_pause。此前这里一律画电源键，且动作处理器
+            // 把 media_player 当 light 发 light.turn_on（对 media 实体必然失败）。
+            var heroBtn;
+            if (d.domain === 'media_player') {
+                heroBtn = '<button class="ha-detail-power' + (d.playing ? ' is-on' : '') + '" type="button"' +
+                    ' aria-pressed="' + (d.playing ? 'true' : 'false') + '"' +
+                    ' aria-label="' + (d.playing ? '暂停' : '播放') + escapeHtml(d.name || '') + '"' +
+                    ' data-ha-media="1"' + (d.online ? '' : ' disabled') + '>' +
+                    (d.playing ? HA_PAUSE_SVG : HA_PLAY_SVG) + '</button>';
+            } else {
+                heroBtn = '<button class="ha-detail-power' + (d.on ? ' is-on' : '') + '" type="button"' +
+                    ' aria-pressed="' + (d.on ? 'true' : 'false') + '"' +
+                    ' aria-label="' + (d.on ? '关闭' : '打开') + escapeHtml(d.name || '') + '"' +
+                    ' data-ha-power="1"' + (d.online ? '' : ' disabled') + '>' +
+                    HA_POWER_SVG + '</button>';
+            }
             return '<div class="sheet-head">' +
                     '<div class="sheet-head-main">' +
                         '<div class="sheet-title">' + escapeHtml(d.name || '未命名设备') + '</div>' +
@@ -2484,11 +2559,7 @@
                         '<span class="ha-detail-icon">' + haIconSvg(d.domain) + '</span>' +
                         '<span class="ha-detail-state">' + escapeHtml(stateText) + '</span>' +
                     '</div>' +
-                    '<button class="ha-detail-power' + (d.on ? ' is-on' : '') + '" type="button"' +
-                        ' aria-pressed="' + (d.on ? 'true' : 'false') + '"' +
-                        ' aria-label="' + (d.on ? '关闭' : '打开') + escapeHtml(d.name || '') + '"' +
-                        ' data-ha-power="1"' + (d.online ? '' : ' disabled') + '>' +
-                        HA_POWER_SVG + '</button>' +
+                    heroBtn +
                 '</div>';
         }
 
@@ -2566,8 +2637,12 @@
                     '<button class="ha-temp-step" type="button" data-ha-temp-step="-' + step + '"' +
                         ' aria-label="降低目标温度"' + (canStep ? '' : ' disabled') + '>−</button>' +
                     '<div class="ha-temp-copy">' +
-                        '<span class="ha-temp-value">' + haNumberText(d.target) +
-                            '<span class="degree">°</span></span>' +
+                        '<span class="ha-temp-value-wrap"><input class="ha-temp-value ha-temp-input" type="number" inputmode="decimal" step="' +
+                            escapeHtml(String(step)) + '" min="' + escapeHtml(String(min)) + '" max="' +
+                            escapeHtml(String(max)) + '" value="' +
+                            escapeHtml(d.target === null || d.target === undefined ? '' : String(d.target)) +
+                            '" data-ha-temp="1" aria-label="目标温度（可直接输入）"' +
+                            (online ? '' : ' disabled') + '><span class="degree">°</span></span>' +
                         '<span class="ha-temp-current">室温 ' + escapeHtml(current) + '°C' +
                             (d.humidity === null || d.humidity === undefined
                                 ? '' : ' · 湿度 ' + escapeHtml(String(d.humidity)) + '%') + '</span>' +
@@ -2642,6 +2717,95 @@
             return html;
         }
 
+        function _haRepeatLabel(mode) {
+            if (mode === 'all') return '列表';
+            if (mode === 'one') return '单曲';
+            return '关';
+        }
+
+        /** 媒体详情：封面/曲目/进度 + 上一首/播放暂停/下一首 + 音量静音音源随机循环。
+         *  按实体能力位出现（can_prev/can_volume/...），不假造不支持的按钮。 */
+        function _haDetailMedia(d) {
+            const online = !!d.online;
+            const dis = online ? '' : ' disabled';
+            const dur = Number(d.duration) || 0;
+            const pos = Number(d.position) || 0;
+            const pct = dur > 0 ? Math.max(0, Math.min(100, (pos / dur) * 100)) : 0;
+            const art = (typeof d.art === 'string') ? d.art : '';
+            const canVolume = d.can_volume === true
+                || (d.can_volume === undefined && d.volume !== null && d.volume !== undefined);
+            const sources = Array.isArray(d.sources) ? d.sources : [];
+            const vol = (typeof d.volume === 'number')
+                ? Math.max(0, Math.min(100, Math.round(d.volume))) : 0;
+            let html = _haDetailHead(d, !online ? '不可用' : (d.playing ? '播放中' : '待机'));
+            html += '<div class="sheet-sec">' +
+                '<div class="sheet-sec-title">正在播放</div>' +
+                '<div class="ha-detail-media-head">' +
+                    (art
+                        ? '<div class="media-art"><img src="' + escapeHtml(art) +
+                          '" alt="" loading="lazy" onerror="this.parentNode.classList.add(\'noart\');this.remove()"></div>'
+                        : '<div class="media-art noart"></div>') +
+                    '<div class="ha-detail-media-copy">' +
+                        '<div class="ha-detail-track">' + escapeHtml(d.track || '待机') + '</div>' +
+                        '<div class="ha-detail-artist">' + escapeHtml(d.artist || d.name || '') + '</div>' +
+                        (d.album ? '<div class="ha-detail-album">' + escapeHtml(d.album) + '</div>' : '') +
+                    '</div>' +
+                '</div>' +
+                (dur > 0
+                    ? '<div class="media-progress"><span style="width:' + pct.toFixed(1) + '%"></span></div>' +
+                      '<div class="media-time"><span>' + escapeHtml(haClock(pos)) +
+                        '</span><span>' + escapeHtml(haClock(dur)) + '</span></div>'
+                    : '') +
+                '<div class="ha-detail-ctrl">' +
+                    (d.can_prev !== false
+                        ? '<button class="media-btn" type="button" data-ha-media-prev="1" aria-label="上一曲"' +
+                          dis + '>' + HA_PREV_SVG + '</button>'
+                        : '') +
+                    '<button class="media-btn primary" type="button" data-ha-media="1" aria-label="' +
+                        (d.playing ? '暂停' : '播放') + '"' + dis + '>' +
+                        (d.playing ? HA_PAUSE_SVG : HA_PLAY_SVG) + '</button>' +
+                    (d.can_next !== false
+                        ? '<button class="media-btn" type="button" data-ha-media-next="1" aria-label="下一曲"' +
+                          dis + '>' + HA_NEXT_SVG + '</button>'
+                        : '') +
+                '</div>' +
+                '<div class="ha-detail-extras">' +
+                    (canVolume
+                        ? '<div class="media-vol"><button class="media-mini" type="button" data-ha-media-mute="1" aria-label="' +
+                          (d.muted ? '取消静音' : '静音') + '"' +
+                          (online && d.can_mute !== false ? '' : ' disabled') + '>' +
+                          (d.muted ? HA_MUTE_SVG : HA_VOL_SVG) + '</button>' +
+                          '<input class="bento-slider media-slider" type="range" min="0" max="100" step="1" value="' +
+                          escapeHtml(String(vol)) + '" data-ha-volume="1" aria-label="音量"' + dis + '>' +
+                          '<span class="media-vol-num">' + escapeHtml(String(vol)) + '</span></div>'
+                        : '') +
+                    (d.can_repeat
+                        ? '<button class="media-btn" type="button" data-ha-repeat="1" aria-label="切换循环模式"' +
+                          dis + '><span class="media-btn-txt">循环：' + escapeHtml(_haRepeatLabel(d.repeat)) +
+                          '</span></button>'
+                        : '') +
+                    (d.can_shuffle
+                        ? '<button class="media-btn' + (d.shuffle ? ' active' : '') +
+                          '" type="button" data-ha-shuffle="1" aria-label="切换随机播放"' + dis +
+                          '><span class="media-btn-txt">随机</span></button>'
+                        : '') +
+                '</div>' +
+            '</div>';
+            if (d.can_source && sources.length) {
+                html += '<div class="sheet-sec">' +
+                    '<div class="sheet-sec-title">音源</div>' +
+                    '<select class="bento-select media-source" data-ha-media-source="1" aria-label="音源"' +
+                        dis + '>' +
+                        sources.map(function (src) {
+                            return '<option value="' + escapeHtml(src) + '"' +
+                                (d.source === src ? ' selected' : '') + '>' + escapeHtml(src) + '</option>';
+                        }).join('') +
+                    '</select>' +
+                '</div>';
+            }
+            return html;
+        }
+
         function renderHaDetail() {
             const panel = document.getElementById('haDetailPanel');
             const d = _haDetailId ? haDeviceByEntity(_haDetailId) : null;
@@ -2654,6 +2818,11 @@
             panel.setAttribute('data-ha-target', d.target === null || d.target === undefined ? '' : String(d.target));
             panel.setAttribute('data-ha-min', d.min_temp == null ? '' : String(d.min_temp));
             panel.setAttribute('data-ha-max', d.max_temp == null ? '' : String(d.max_temp));
+            panel.setAttribute('data-ha-step', (isFinite(Number(d.target_step)) && Number(d.target_step) > 0)
+                ? String(Number(d.target_step)) : '0.5');
+            panel.setAttribute('data-ha-muted', d.muted ? '1' : '0');
+            panel.setAttribute('data-ha-shuffle', d.shuffle ? '1' : '0');
+            panel.setAttribute('data-ha-repeat', String(d.repeat || 'off'));
 
             let html = '';
             if (domain === 'light') {
@@ -2661,12 +2830,7 @@
             } else if (domain === 'climate') {
                 html = _haDetailClimate(d);
             } else if (domain === 'media_player') {
-                html = _haDetailHead(d, d.online ? (d.playing ? '播放中' : '待机') : '不可用') +
-                    '<div class="sheet-sec">' +
-                        '<div class="sheet-sec-title">正在播放</div>' +
-                        '<div class="ha-detail-track">' + escapeHtml(d.track || '待机') + '</div>' +
-                        '<div class="ha-detail-artist">' + escapeHtml(d.artist || d.name || '') + '</div>' +
-                    '</div>';
+                html = _haDetailMedia(d);
             } else if (domain === 'sensor') {
                 html = _haDetailHead(d, d.online ? '在线' : '不可用') +
                     '<div class="sheet-sec">' +

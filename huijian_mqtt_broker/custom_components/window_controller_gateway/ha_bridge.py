@@ -105,7 +105,16 @@ def allowed_entities(snapshot: Dict[str, Any]) -> set:
 # 结构：domain → action → 服务名（服务域与实体域一致的占绝大多数）。
 # 参数由 _service_payload 单独构造，**不接受客户端传 service/data**。
 _ACTIONS: Dict[str, Dict[str, str]] = {
-    "light": {"on": "turn_on", "off": "turn_off", "toggle": "toggle", "brightness": "turn_on"},
+    "light": {
+        "on": "turn_on",
+        "off": "turn_off",
+        "toggle": "toggle",
+        "brightness": "turn_on",
+        # v2.3.6：色温与效果是灯实体最常见的两个能力（Web 详情面板早就有，
+        # 小程序经 ha_bridge 只认亮度，面板自然只能做"亮不亮"）。
+        "color_temp": "turn_on",
+        "effect": "turn_on",
+    },
     "switch": {"on": "turn_on", "off": "turn_off", "toggle": "toggle"},
     "fan": {"on": "turn_on", "off": "turn_off", "toggle": "toggle"},
     "input_boolean": {"on": "turn_on", "off": "turn_off", "toggle": "toggle"},
@@ -115,6 +124,8 @@ _ACTIONS: Dict[str, Dict[str, str]] = {
         "temperature": "set_temperature",
         "mode": "set_hvac_mode",
         "fan": "set_fan_mode",
+        "swing": "set_swing_mode",
+        "preset": "set_preset_mode",
     },
     "media_player": {
         "play": "media_play",
@@ -123,6 +134,10 @@ _ACTIONS: Dict[str, Dict[str, str]] = {
         "next": "media_next_track",
         "prev": "media_previous_track",
         "volume": "volume_set",
+        "mute": "volume_mute",
+        "source": "select_source",
+        "shuffle": "shuffle_set",
+        "repeat": "repeat_set",
     },
     "cover": {
         "open": "open_cover",
@@ -185,6 +200,50 @@ def _service_payload(entity_id: str, domain: str, action: str,
         if level is None:
             return None
         return {"volume_level": max(0.0, min(1.0, level / 100.0))}
+    if domain == "light" and action == "color_temp":
+        kelvin = _number(value)
+        if kelvin is None:
+            return None
+        # HA 的色温是 1000–10000K；越界一律拒（不夹值——夹出来的颜色不是用户要的）
+        if kelvin < 1000 or kelvin > 10000:
+            return None
+        return {"color_temp_kelvin": int(round(kelvin))}
+    if domain == "light" and action == "effect":
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return {"effect": value.strip()}
+    if domain == "climate" and action == "swing":
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return {"swing_mode": value.strip()}
+    if domain == "climate" and action == "preset":
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return {"preset_mode": value.strip()}
+    if domain == "media_player" and action == "mute":
+        if isinstance(value, bool):
+            return {"is_volume_muted": value}
+        if isinstance(value, (int, float)) and value in (0, 1):
+            return {"is_volume_muted": bool(value)}
+        if isinstance(value, str) and value.strip().lower() in ("true", "false", "1", "0"):
+            return {"is_volume_muted": value.strip().lower() in ("true", "1")}
+        return None
+    if domain == "media_player" and action == "source":
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return {"source": value.strip()}
+    if domain == "media_player" and action == "shuffle":
+        if isinstance(value, bool):
+            return {"shuffle": value}
+        if isinstance(value, (int, float)) and value in (0, 1):
+            return {"shuffle": bool(value)}
+        if isinstance(value, str) and value.strip().lower() in ("true", "false", "1", "0"):
+            return {"shuffle": value.strip().lower() in ("true", "1")}
+        return None
+    if domain == "media_player" and action == "repeat":
+        if not isinstance(value, str) or value.strip() not in ("off", "all", "one"):
+            return None
+        return {"repeat": value.strip()}
     if domain == "cover" and action == "position":
         pos = _number(value)
         if pos is None:

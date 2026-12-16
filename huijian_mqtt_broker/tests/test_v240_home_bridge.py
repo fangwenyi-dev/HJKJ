@@ -108,6 +108,50 @@ class TestResolveCall:
         assert ha_bridge.resolve_call("media_player.a", "volume", 35) == (
             "media_player", "volume_set", {"volume_level": 0.35})
 
+    # ---- v2.3.6：灯/空调/媒体 详情面板新增动作 ----
+    def test_light_color_temp_and_effect(self):
+        assert ha_bridge.resolve_call("light.a", "color_temp", 2700) == (
+            "light", "turn_on", {"color_temp_kelvin": 2700})
+        assert ha_bridge.resolve_call("light.a", "color_temp", 500) is None
+        assert ha_bridge.resolve_call("light.a", "color_temp", "x") is None
+        assert ha_bridge.resolve_call("light.a", "effect", "彩虹") == (
+            "light", "turn_on", {"effect": "彩虹"})
+        assert ha_bridge.resolve_call("light.a", "effect", "") is None
+
+    def test_climate_swing_and_preset(self):
+        assert ha_bridge.resolve_call("climate.a", "swing", "vertical") == (
+            "climate", "set_swing_mode", {"swing_mode": "vertical"})
+        assert ha_bridge.resolve_call("climate.a", "swing", "") is None
+        assert ha_bridge.resolve_call("climate.a", "preset", "eco") == (
+            "climate", "set_preset_mode", {"preset_mode": "eco"})
+        assert ha_bridge.resolve_call("climate.a", "preset", None) is None
+
+    def test_media_mute_source_shuffle_repeat(self):
+        assert ha_bridge.resolve_call("media_player.a", "mute", True) == (
+            "media_player", "volume_mute", {"is_volume_muted": True})
+        assert ha_bridge.resolve_call("media_player.a", "mute", "false") == (
+            "media_player", "volume_mute", {"is_volume_muted": False})
+        assert ha_bridge.resolve_call("media_player.a", "mute", "maybe") is None
+        assert ha_bridge.resolve_call("media_player.a", "source", "AirPlay") == (
+            "media_player", "select_source", {"source": "AirPlay"})
+        assert ha_bridge.resolve_call("media_player.a", "source", "") is None
+        assert ha_bridge.resolve_call("media_player.a", "shuffle", True) == (
+            "media_player", "shuffle_set", {"shuffle": True})
+        assert ha_bridge.resolve_call("media_player.a", "shuffle", "no") is None
+        assert ha_bridge.resolve_call("media_player.a", "repeat", "all") == (
+            "media_player", "repeat_set", {"repeat": "all"})
+        assert ha_bridge.resolve_call("media_player.a", "repeat", "loop") is None
+
+    def test_media_prev_next_play_pause_still_present(self):
+        assert ha_bridge.resolve_call("media_player.a", "prev", None) == (
+            "media_player", "media_previous_track", {})
+        assert ha_bridge.resolve_call("media_player.a", "next", None) == (
+            "media_player", "media_next_track", {})
+        assert ha_bridge.resolve_call("media_player.a", "play", None) == (
+            "media_player", "media_play", {})
+        assert ha_bridge.resolve_call("media_player.a", "pause", None) == (
+            "media_player", "media_pause", {})
+
     def test_cover_position(self):
         assert ha_bridge.resolve_call("cover.a", "position", 55) == (
             "cover", "set_cover_position", {"position": 55})
