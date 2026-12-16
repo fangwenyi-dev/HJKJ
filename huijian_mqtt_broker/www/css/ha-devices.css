@@ -223,6 +223,40 @@
 .media-progress { height: 3px; margin-top: 8px; border-radius: 999px; background: rgba(255, 255, 255, .16); overflow: hidden; }
 .media-progress span { display: block; height: 100%; border-radius: inherit; background: rgba(255, 255, 255, .78); }
 
+/* v2.3.4 富媒体卡：封面 / 真实进度 / 上一曲-播放-下一曲 / 音量 / 音源。
+   之前这里只有标题 + 一条写死 42% 的进度条，等于把播放器退化成一行字。 */
+.bento-media .media-body { gap: 12px; align-items: center; }
+.media-art { width: 64px; height: 64px; border-radius: 14px; overflow: hidden; flex: 0 0 auto;
+    background: linear-gradient(135deg, rgba(var(--accent-rgb), .38), rgba(255, 255, 255, .07));
+    display: flex; align-items: center; justify-content: center; }
+.media-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.media-art.noart::after { content: '♪'; color: rgba(255, 255, 255, .55); font-size: 24px; line-height: 1; }
+.media-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.media-time { display: flex; justify-content: space-between; margin-top: 4px;
+    color: rgba(235, 235, 245, .5); font-size: 9.5px; font-variant-numeric: tabular-nums; }
+.media-actions { display: flex; align-items: center; gap: 8px; margin-top: 7px; flex-wrap: wrap; }
+.media-ctrl { display: flex; align-items: center; gap: 6px; }
+.media-btn { width: 28px; height: 28px; border: 1px solid rgba(255, 255, 255, .12); border-radius: 10px;
+    background: rgba(255, 255, 255, .07); color: rgba(235, 235, 245, .85);
+    display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0;
+    transition: background .15s, border-color .15s, color .15s; }
+.media-btn svg { width: 14px; height: 14px; fill: currentColor; }
+.media-btn:hover { background: rgba(255, 255, 255, .14); }
+.media-btn.primary { width: 32px; height: 32px; border-radius: 50%; border-color: transparent;
+    background: var(--accent); color: #071426; }
+.media-btn.primary svg { width: 16px; height: 16px; }
+.media-btn:disabled { opacity: .38; cursor: not-allowed; }
+.media-vol { display: flex; align-items: center; gap: 6px; min-width: 108px; flex: 1; }
+.media-mini { width: 24px; height: 24px; padding: 0; border: 0; background: transparent;
+    color: rgba(235, 235, 245, .7); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.media-mini svg { width: 15px; height: 15px; fill: currentColor; }
+.media-mini:disabled { opacity: .35; cursor: not-allowed; }
+.media-slider { height: 22px; flex: 1; min-width: 60px; }
+.media-vol-num { min-width: 22px; text-align: right; color: rgba(235, 235, 245, .55);
+    font-size: 9.5px; font-variant-numeric: tabular-nums; }
+.media-source { min-height: 26px; padding: 0 24px 0 8px; font-size: 10px; max-width: 132px; }
+
+
 /* 窗帘：位置读数 + 开/关圆钮，摘要卡保持轻。 */
 .bento-cover { --accent: #64d2ff; --accent-rgb: 100, 210, 255; }
 .cover-body { justify-content: space-between; padding-top: 8px; }
@@ -546,6 +580,15 @@
     .ha-device.bento-climate .mode-grid {
         grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px;
     }
+
+    /* 手机上媒体卡：封面缩到 48、控制区更紧，避免比旁边的卡高出一截（211 → ~180）。 */
+    .ha-device.bento-media .media-art { width: 48px; height: 48px; border-radius: 12px; }
+    .ha-device.bento-media .media-body { gap: 9px; }
+    .ha-device.bento-media .media-actions { gap: 6px; margin-top: 5px; }
+    .ha-device.bento-media .media-btn { width: 26px; height: 26px; }
+    .ha-device.bento-media .media-btn.primary { width: 30px; height: 30px; }
+    .ha-device.bento-media .media-vol { min-width: 84px; }
+    .ha-device.bento-media .media-source { max-width: 96px; }
     .ha-device.bento-climate .bento-chip {
         min-height: 34px; padding: 0 5px; border-radius: 10px; font-size: 10.5px;
     }
@@ -566,6 +609,34 @@
     .thermo-value { font-size: 38px; }
     .thermo-step { width: 34px; height: 34px; }
 }
+/* 桌面端空调卡（v2.3.3）：原来跨**两行**（实测 283px），旁边的灯/媒体卡只有 128px，
+   一块空调卡顶两张，右侧还被 2 列 × 3 层模式按钮撑得很空。改成单行横排——
+   温度盘 | 模式（3 列 2 层）+ 风速，高度对齐其它卡片；手机上那套更紧的规则不受影响
+   （≤560px 的媒体查询在后面，特异性相同、后到者胜）。 */
+.ha-device.bento-climate { grid-row: span 1; align-content: center; }
+.ha-device.bento-climate .climate-body {
+    flex-direction: row; align-items: center; gap: 12px; padding-top: 2px;
+}
+.ha-device.bento-climate .thermo-wrap { gap: 0; }
+.ha-device.bento-climate .thermo-dial { width: 96px; height: 96px; }
+.ha-device.bento-climate .thermo-value { font-size: 28px; }
+.ha-device.bento-climate .thermo-value .degree { font-size: 15px; }
+.ha-device.bento-climate .thermo-label { font-size: 9px; }
+.ha-device.bento-climate .thermo-current { margin-top: 2px; font-size: 9px; line-height: 1.25; }
+.ha-device.bento-climate .thermo-step { width: 28px; height: 28px; font-size: 16px; }
+/* 标签改成左侧 30px 一列、控件在右：原来"模式/风速"各占一整行，白吃掉 36px，
+   这是桌面端这块卡最后剩下的高度来源（实测 194 → 154）。 */
+.ha-device.bento-climate .climate-side {
+    display: grid; grid-template-columns: 30px minmax(0, 1fr);
+    align-items: center; gap: 4px 8px;
+}
+.ha-device.bento-climate .bento-label { font-size: 9px; line-height: 1.2; }
+.ha-device.bento-climate .mode-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.ha-device.bento-climate .bento-chip {
+    min-height: 28px; padding: 0 6px; border-radius: 9px; font-size: 10.5px;
+}
+.ha-device.bento-climate .ha-select { min-height: 28px; padding: 0 24px 0 8px; font-size: 10.5px; }
+
 @media (max-width: 560px) {
     .bento-grid { grid-template-columns: 1fr; grid-auto-rows: auto; }
     .bento-card, .bento-wide, .bento-climate { grid-column: auto; grid-row: auto; }

@@ -9,6 +9,7 @@ gateway (parent) and child devices for a given config entry.
 from __future__ import annotations
 
 import logging
+import math
 import re
 
 from homeassistant.components import http
@@ -766,17 +767,74 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
         state = _ha_state_of(hass, entity.entity_id)
         attrs = _ha_attrs(state)
         online = _ha_online(state)
-        playing = bool(online and state.state == "playing")
-        title = attrs.get("media_title")
-        artist = attrs.get("media_artist")
+        state_raw = str(getattr(state, "state", "") or "")
+        playing = bool(online and state_raw == "playing")
+
+        def _text(key: str) -> str:
+            value = attrs.get(key)
+            return value.strip() if isinstance(value, str) and value.strip() else ""
+
+        def _num(key: str):
+            value = attrs.get(key)
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                # OverflowError：设备属性里塞了 10**400 这种大整数时 float() 会抛，
+                # 它不是 ValueError 的子类，漏接就把异常炸进整份设备列表（10-05 审计 #3 的同型坑）。
+                return None
+            # NaN / inf / 负数一律当"没有"：媒体时长与进度只会是非负数，把脏值
+            # 透给前端会变成 NaN% 的进度条。
+            return number if math.isfinite(number) and number >= 0 else None
+
+        title = _text("media_title")
+        artist = _text("media_artist")
+        album = _text("media_album_name")
+        # MediaPlayerEntityFeature 位（HA 稳定枚举）：1 PAUSE / 4 VOLUME_SET /
+        # 8 VOLUME_MUTE / 16 PREVIOUS / 32 NEXT / 2048 SELECT_SOURCE /
+        # 32768 SHUFFLE_SET / 262144 REPEAT_SET。设备报 0（老集成不填）时按
+        # HTTP 上通用的"能播就能上下曲"退让，避免全灰——但音量/音源必须有位。
+        features = int(_num("supported_features") or 0)
+        volume_raw = attrs.get("volume_level")
+        try:
+            volume_pct = int(round(float(volume_raw) * 100))
+            volume_pct = max(0, min(100, volume_pct))
+        except (TypeError, ValueError, OverflowError):
+            volume_pct = None
+        sources = [s for s in (attrs.get("source_list") or [])
+                   if isinstance(s, str) and s.strip()][:12]
+        picture = _text("entity_picture")
+        if picture.startswith("/api/"):
+            # HA 的封面是**要鉴权**的代理地址；浏览器这边经 nginx 的 /api/ha/
+            # 前缀拿（token 由 nginx 注入，不进浏览器），否则封面恒 401。
+            picture = "/api/ha/" + picture[len("/api/"):]
+        duration = _num("media_duration")
+        position = _num("media_position")
         base.update({
             "id": entity.entity_id,
             "entity_id": entity.entity_id,
             "online": online,
             "playing": playing,
-            "track": title if isinstance(title, str) and title else "待机",
-            "artist": artist if isinstance(artist, str) and artist else name,
-            "_has_title": bool(isinstance(title, str) and title),
+            "media_state": state_raw,
+            "track": title or "待机",
+            "artist": artist or name,
+            "album": album,
+            "art": picture,
+            "duration": int(duration or 0),
+            "position": int(position or 0),
+            "volume": volume_pct,
+            "muted": bool(attrs.get("is_volume_muted")),
+            "source": _text("source"),
+            "sources": sources,
+            "shuffle": bool(attrs.get("shuffle")),
+            "repeat": _text("repeat"),
+            "can_prev": bool(features & 16) or not features,
+            "can_next": bool(features & 32) or not features,
+            "can_volume": bool(features & 4) or volume_pct is not None,
+            "can_mute": bool(features & 8),
+            "can_source": bool(features & 2048) and bool(sources),
+            "can_shuffle": bool(features & 32768),
+            "can_repeat": bool(features & 262144),
+            "_has_title": bool(title),
             "_platforms": set(platforms),
         })
         return base
