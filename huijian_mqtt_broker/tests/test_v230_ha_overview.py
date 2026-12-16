@@ -370,6 +370,16 @@ def test_ha_overview_view_endpoint_is_registered():
         "/api/window_controller_gateway/ha_overview")
 
 
+def _addon_version() -> str:
+    """读 config.yaml 的 version（版本单一真源），供"带版本号的锚点"复用。"""
+    from pathlib import Path
+
+    import yaml
+
+    cfg = Path(__file__).resolve().parents[1] / "config.yaml"
+    return str(yaml.safe_load(cfg.read_text(encoding="utf-8"))["version"])
+
+
 def test_web_ha_cards_anchors_and_bridge():
     from pathlib import Path
 
@@ -381,7 +391,9 @@ def test_web_ha_cards_anchors_and_bridge():
         'id="sceneBar"', 'id="sceneRow"', 'id="haDeviceGrid"',
         'id="openerGroupLabel"', 'id="haGroupLabel"',
         'id="roomScope"',
-        'href="css/ha-devices.css?v=2.3.2"',
+        # 版本号从 config.yaml 读而不是写死：写死的锚点每次发版都要手改，
+        # 漏改就报"缺少锚点"，把一次机械 bump 变成一条假红（v2.3.3 踩过）。
+        'href="css/ha-devices.css?v=' + _addon_version() + '"',
     ):
         assert token in html, "缺少 Web HA 卡片锚点: " + token
     # 设备网格必须仍在房间栏之后；场景栏在房间工具之后、开窗器网格之前。

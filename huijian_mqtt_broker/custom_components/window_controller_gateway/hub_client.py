@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -91,6 +92,13 @@ HUB_RECONNECT_JITTER = 0.2          # 退避抖动 ±20%：hub pod 重启后多�
 HUB_SLEEP_SLICE_S = 30.0            # 长睡切片（停机时最多 30s 内让出）
 HUB_STATE_DEBOUNCE_S = 0.3          # 状态上行合并窗
 HUB_KEEPALIVE_S = 300.0             # 保活重推：让 hub 侧 updatedAt 反映 agent 存活
+# v2.4.0 全屋设备目录（灯/空调/媒体/传感器/场景）随状态上行携带。
+# 计费纪律：小程序侧按 /state 的**调用次数**计费，所以这份目录必须搭同一帧走，
+# 绝不能另起一条定时上行。内容没变就不带（稳态零额外字节）：
+#   · HUB_HOME_MIN_INTERVAL_S —— 内容变了也要等的合并窗（传感器数值抖动会连击）；
+#   · HUB_HOME_REFRESH_S     —— 定期整发一次，防"某一次发送失败后云端永远停在旧目录"。
+HUB_HOME_MIN_INTERVAL_S = 60.0
+HUB_HOME_REFRESH_S = 600.0
 # v2.0.12（审计 P1-1）：条目 reload / 冷启动分步 setup 的"临时残缺"允许
 # 暂不上行；但若残缺持续超过本阈值（真正的 setup 失败/无限重试），必须
 # 降级为部分快照上行——旧实现会**永久停推**，云端 15 分钟后把所有网关
@@ -433,6 +441,12 @@ class HubClient:
         self._task: Optional[asyncio.Task] = None
         self._stopping = False           # 停机闩锁（照 _lifecycle._closing 纪律）
         self._state_dirty = asyncio.Event()
+        # v2.4.0：全屋目录的推送节流位。_home_rev_sent＝云端那次内容指纹，
+        # _home_sent_at＝上次携带目录的时刻（monotonic），_home_force＝用户刚点了
+        # 一台 HA 设备，这一轮要立刻把新状态顶上去（否则要等下一个合并窗）。
+        self._home_rev_sent: str = ""
+        self._home_sent_at: Optional[float] = None
+        self._home_force: bool = False
         self._snapshot_degraded = False   # 残缺快照只告警一次（恢复前不再刷屏）
         # v2.0.12（审计 P1-1）：残缺从哪一刻开始（monotonic）+ 降级告警位。
         # 超过 HUB_SNAPSHOT_INCOMPLETE_GRACE_S 仍残缺 ⇒ 部分快照也要上行，
@@ -1406,6 +1420,69 @@ class HubClient:
         self._last_views = fresh
         return items, authoritative
 
+    # ── 全屋设备目录（v2.4.0）────────────────────────────────────
+
+    def _home_hass(self):
+        """从已挂上的 manager 拿 hass（本类刻意不持有 hass，进程内只有 manager 有）。"""
+        for m in self._managers:
+            hass = getattr(m, "hass", None)
+            if hass is not None:
+                return hass
+        return None
+
+    def build_home_payload(self) -> Optional[Dict[str, Any]]:
+        """全屋设备目录：与 WS 的 get_home 帧**同源**（都走 ha_bridge.build_snapshot）。
+
+        带 `rev`（内容指纹）供上行节流判定；构建失败回 None（这一帧不带目录，
+        云端保留上一份），绝不让增强面把开窗器状态上行一起拖垮。
+        """
+        hass = self._home_hass()
+        if hass is None:
+            return None
+        try:
+            from .ha_bridge import build_snapshot
+
+            data = build_snapshot(hass)
+        except Exception as e:  # noqa: BLE001 - 增强面不许打穿状态上行
+            self._logger.debug("全屋设备目录构建失败：%s", type(e).__name__)
+            return None
+        if not isinstance(data, dict):
+            return None
+        payload: Dict[str, Any] = {
+            "devices": list(data.get("devices") or []),
+            "scenes": list(data.get("scenes") or []),
+            "areas": list(data.get("areas") or []),
+            "ts": int(time.time()),
+        }
+        if data.get("error"):
+            payload["error"] = data["error"]
+        try:
+            raw = json.dumps({k: payload[k] for k in ("devices", "scenes", "areas")},
+                             sort_keys=True, ensure_ascii=False)
+            payload["rev"] = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+        except Exception:  # noqa: BLE001 - 指纹只用于节流，算不出来就每轮都发
+            payload["rev"] = ""
+        return payload
+
+    def _home_for_push(self) -> Optional[Dict[str, Any]]:
+        """这一帧要不要带全屋目录：内容变了且过了合并窗，或到了定期整发窗口。"""
+        payload = self.build_home_payload()
+        if payload is None:
+            return None
+        rev = payload.get("rev") or ""
+        now = time.monotonic()
+        elapsed = None if self._home_sent_at is None else now - self._home_sent_at
+        changed = rev != self._home_rev_sent
+        first = elapsed is None
+        due = first or elapsed >= HUB_HOME_MIN_INTERVAL_S
+        stale = first or elapsed >= HUB_HOME_REFRESH_S
+        if not ((changed and (due or self._home_force)) or stale):
+            return None
+        self._home_rev_sent = rev
+        self._home_sent_at = now
+        self._home_force = False
+        return payload
+
     async def _flush_loop(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         while not self._stopping:
             await self._state_dirty.wait()
@@ -1422,15 +1499,27 @@ class HubClient:
                         "本轮不上行；恢复前云端设备列表停在上一批")
                 continue
             self._snapshot_degraded = False
+            payload: Dict[str, Any] = {"t": "state", "items": items}
+            # v2.4.0：全屋设备目录搭这一帧走——小程序按 /state 调用次数计费，
+            # 另起一条上行就是把它翻倍。稳态下这里返回 None，帧与升级前逐字节同形。
+            home = self._home_for_push()
+            if home is not None:
+                payload["home"] = home
             try:
-                await self._send_json(ws, {"t": "state", "items": items})
+                await self._send_json(ws, payload)
             except Exception as e:  # noqa: BLE001 - 发送失败交给外层重连
                 self._logger.debug("hub 状态上行失败：%s", type(e).__name__)
                 return
 
     # ── 命令下行 ──────────────────────────────────────────────────
     async def _handle_cmd(self, msg: Dict[str, Any]) -> Dict[str, Any]:
-        if msg.get("action") != "control":
+        # v2.4.0：云通道也覆盖「其他 HA 设备 / 场景」——与 LAN 侧 ha_control /
+        # scene_exec 两帧同义。动作仍走 ha_bridge 的固定白名单，云端传不了
+        # 任意 service（hub 的入参只是 sn + action + params）。
+        action = msg.get("action")
+        if action in ("ha_control", "scene_exec"):
+            return await self._handle_ha_cmd(action, msg)
+        if action != "control":
             return {"ok": False, "err": "unknown_action"}
         dev_sn = msg.get("sn")
         # 审计 2026-09-30 A-2：`or {}` 只挡假值——hub/小程序发来 `"params":[]`
@@ -1455,6 +1544,39 @@ class HubClient:
             return {"ok": False, "err": "control_failed"}
         # 语义与 LAN 一致：ok = 004 已发布到 broker（设备是否执行靠状态上报）
         return {"ok": bool(ok), "data": {"published": bool(ok)}}
+
+    async def _handle_ha_cmd(self, action: str, msg: Dict[str, Any]) -> Dict[str, Any]:
+        """云侧 HA 设备/场景命令。准入判据与 LAN 完全同源（ha_bridge.async_control：
+        只认本轮目录里出现过的 entity + 固定动作白名单）。"""
+        entity_id = msg.get("sn")
+        params = msg.get("params")
+        if not isinstance(params, dict):
+            params = {}
+        if not isinstance(entity_id, str) or not entity_id:
+            return {"ok": False, "err": "invalid_params"}
+        hass = self._home_hass()
+        if hass is None:
+            return {"ok": False, "err": "ha_unavailable"}
+        try:
+            from .ha_bridge import async_control
+
+            if action == "scene_exec":
+                ok, err = await async_control(hass, entity_id, "press", None)
+            else:
+                ha_action = params.get("action")
+                if not isinstance(ha_action, str) or not ha_action:
+                    return {"ok": False, "err": "invalid_params"}
+                ok, err = await async_control(
+                    hass, entity_id, ha_action, params.get("value"))
+        except Exception as e:  # noqa: BLE001 - 异常要回给用户，不是断长连
+            self._logger.warning("云侧 HA 命令执行异常：%s", type(e).__name__)
+            return {"ok": False, "err": "control_failed"}
+        if not ok:
+            return {"ok": False, "err": err or "control_failed"}
+        # 用户刚操作过：下一帧立刻把新目录顶上去（否则要等合并窗 / 5 分钟保活）。
+        self._home_force = True
+        self.mark_state_dirty()
+        return {"ok": True, "data": {"published": True}}
 
     # ── 视图（供插件页展示）──────────────────────────────────────
     def gateway_summary(self) -> List[Dict[str, Any]]:

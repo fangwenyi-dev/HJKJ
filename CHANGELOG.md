@@ -3,6 +3,59 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.3.3] - 2026-12-16 · 小程序全屋设备桥：网关名同步 + HA 设备/场景（LAN + 云）
+
+### 一、网关名跟 HA 同步
+
+- `gateway_list` 每帧多一个 `name`：取值链 **HA 设备注册表 `name_by_user`（用户改的名）
+  > 配置条目 `gateway_name` > 「网关 + SN 尾 4」**。此前小程序恒按 SN 后 8 位拼
+  「网关 2250123f」，用户在 HA 里改成「展厅网关」后小程序永远看不到——子设备名早就是
+  HA 注册表优先（v1.4.37），网关名漏了同一口径。
+- 取不到注册表/名字为空一律退回条目名，绝不让装饰字段打穿列表（名字丢了只是显示难看，
+  列表丢了小程序会以为网关全没了）。
+
+### 二、全屋 HA 设备与场景（新增三帧）
+
+- **`get_home` → `home_snapshot`**：直接复用 Web 面板 `_build_ha_overview()` 的同一份目录
+  （devices / scenes / areas），**同一份数据两处消费**，Web 与小程序各维护一套映射迟早会漂。
+  加载项侧 20s 缓存。
+- **`ha_control`**：`{entityId, action, value}`。动作→服务名只从 `ha_bridge` 的固定白名单取
+  （light / switch / fan / climate / media_player / cover / lock / scene / script / button /
+  input_button），参数由服务端构造。
+- **`scene_exec`**：`{id}`，scene → `scene.turn_on`、input_button → `press`。失败文案复用
+  `missing fields`（新造码会让小程序的 LAN 回执中文映射表漏翻，用户看到裸英文）。
+- **安全边界**：WS 令牌是固件内置的公开默认值，任何同网段主机都能握手。所以控制面
+  **只允许操作本轮快照里出现过的 entity**，且**绝不做** `entity_id + service` 原样透传——
+  否则等于把 HA 全量服务调用面开给一个公开令牌。
+
+### 三、云通道（不增加 hub 消耗）
+
+- 小程序按 `/state` 的**调用次数**计费，所以全屋目录必须搭已有的那条上行帧走：
+  `hub_client` 把目录挂在既有的 `{"t":"state"}` 帧上，带内容指纹 `rev`，**没变就不带**
+  ⇒ 稳态零额外字节；变化也走 60s 合并窗，另每 600s 定期整发一次（防上次发送失败后
+  云端永远停在旧目录）。
+- hub 侧新 `setHome/getHome`（**只在内存、不落盘、不进镜像**，与 states 同纪律），
+  入站 `state` 帧顺带收 `home`，且挂在**同一道"当前在册连接"闸**后面；`/state` 的
+  **同一响应体**多一个 `home` 字段 ⇒ 调用次数完全不变。
+- 云侧命令 `ha_control` / `scene_exec` 与 LAN 同义，准入仍走 `ha_bridge` 白名单；
+  执行成功后强制带一次新目录，用户点完能立刻看到新状态。
+
+### 四、测试
+
+- 新增 `tests/test_v240_home_bridge.py`（33 条：白名单、快照缓存与降级、三帧形状、
+  网关名取值链）与 `tests/test_v240_cloud_home.py`（17 条：计费纪律、节流窗口、
+  云侧命令、`state` 帧搭车形状）。
+- `test_ws_gateway.py` / `test_audit_round8.py` 的 `gateway_list` 形状钉同步补 `name`
+  （**加字段不改字段**，老小程序忽略即可）。
+- `pytest tests -q` → 2144 passed / 17 failed（17 条均为既有 Windows 环境红：
+  bash 脚本、跨仓契约、/proc 探测，与既有基线一致）。
+
+### 五、配套
+
+- 小程序需 ≥ 本版才能显示网关 HA 名与「其他设备 / 场景与快捷」两组；小程序在
+  加载项未升级时自动退回旧界面（不渲染空分组）。
+- 云通道的全屋设备需要 hub ≥ v0.3.5（`/state` 带 `home`）。
+
 ## [2.3.2] - 2026-12-16 · 界面精细度收口：标题单行、手机密度与开窗器卡压缩
 
 ### 一、房间标题与统计并排一行

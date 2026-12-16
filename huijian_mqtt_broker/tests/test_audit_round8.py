@@ -282,7 +282,8 @@ class TestEmptyTokenHandshake:
                     await ws2.send_str('{"cmd":"get_gateways"}')
                     msg = await ws2.receive(timeout=5)
                     assert json.loads(msg.data)["gateways"] == [
-                        {"sn": "GW1", "online": True}]
+                        # v2.4.0：gateway_list 多了 name（HA 设备名 > 条目名 > 兜底）
+                        {"sn": "GW1", "online": True, "name": "网关 GW1"}]
         finally:
             await server.async_stop()
 

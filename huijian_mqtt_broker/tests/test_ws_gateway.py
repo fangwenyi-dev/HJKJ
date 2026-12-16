@@ -255,7 +255,10 @@ class TestDispatch:
         h = FakeHandler("GW1", connected=True)
         s = make_server(entries={"GW1": (h, FakeDM(gateway_sn="GW1"))})
         out = await s.handle_json_message('{"cmd":"get_gateways"}')
-        assert out == {"type": "gateway_list", "gateways": [{"sn": "GW1", "online": True}]}
+        # v2.4.0：多一个 name（HA 设备名 > 条目名 > 「网关 尾4」）。测试替身没有
+        # 设备注册表 => 退到兜底命名。
+        assert out == {"type": "gateway_list",
+                       "gateways": [{"sn": "GW1", "online": True, "name": "网关 GW1"}]}
 
     @pytest.mark.asyncio
     async def test_gateway_list_stale_report_marks_offline(self):
@@ -267,8 +270,8 @@ class TestDispatch:
         s = make_server(entries={"GW1": (h_fresh, FakeDM(gateway_sn="GW1")),
                                  "GW2": (h_stale, FakeDM(gateway_sn="GW2"))})
         out = await s.handle_json_message('{"cmd":"get_gateways"}')
-        assert out["gateways"] == [{"sn": "GW1", "online": True},
-                                   {"sn": "GW2", "online": False}]
+        assert out["gateways"] == [{"sn": "GW1", "online": True, "name": "网关 GW1"},
+                                   {"sn": "GW2", "online": False, "name": "网关 GW2"}]
 
     @pytest.mark.asyncio
     async def test_device_list_shape(self):
@@ -705,7 +708,7 @@ class TestE2E:
                     msg = await ws.receive(timeout=5)
                     assert json.loads(msg.data) == {
                         "type": "gateway_list",
-                        "gateways": [{"sn": "GW1", "online": True}]}
+                        "gateways": [{"sn": "GW1", "online": True, "name": "网关 GW1"}]}
                     # 设备状态变化 → device_update 主动推送（监听器已挂）
                     dm.devices["5005B"] = {"attributes": {"r_travel": 0, "voltage": 12.0}}
                     for listener in dm.listeners:

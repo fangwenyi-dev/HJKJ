@@ -1,0 +1,241 @@
+"""小程序全屋设备桥（v2.4.0）
+
+背景：小程序要显示 HA 里的灯/空调/媒体/传感器/场景，但它走的是**加载项内置的
+局域网 WS 网关**（与固件 app_ws_gateway.c 同构的 JSON-over-WebSocket），那套帧
+只认识开窗器：gateway_list / device_list / device_update / control_ack /
+pair_ack / unbind_ack / set_token_ack / error / pong。
+
+做法：把 Web 面板已经在用的 `api._build_ha_overview()` 结果**原样搬到 WS 上**，
+同一份目录两处消费。Web 与小程序各维护一套设备映射迟早会漂（房间归属、类型
+标签、可用性判定都在 api 里），所以这里不复制逻辑，只做缓存与转发。
+
+安全边界（重要，改动本文件前必读）：
+  WS 令牌是固件内置的**公开默认值**（const.DEFAULT_WS_GATEWAY_TOKEN），任何
+  同网段主机都能握手成功。所以控制面**只允许**操作 overview 里出现过的
+  entity，且动作→服务名只从本文件的固定白名单里取——绝不做
+  「entity_id + service 原样透传」，否则等于把 HA 全量服务调用面开给了
+  一个公开令牌。
+"""
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any, Dict, Optional, Tuple
+
+_LOGGER = logging.getLogger(__name__)
+
+# 快照缓存：_build_ha_overview 要遍历设备/实体注册表并取 states，全量一次在
+# 大安装上是几十毫秒级；小程序 60s 心跳拉一次，缓存 20s 足够挡掉连点刷新，
+# 又不至于让「刚在 HA 里改的房间」等一整分钟。
+SNAPSHOT_TTL_SECONDS = 20.0
+
+# hass 身份 → (构建时刻 monotonic, 快照 dict)。用 id(hass) 而不是 hass 本身做键，
+# 免得多余强引用拖住 HA 实例，并行/重载的测试树也不会互相污染。
+_snapshot_cache: Dict[int, Tuple[float, Dict[str, Any]]] = {}
+
+
+def empty_snapshot(reason: str = "") -> Dict[str, Any]:
+    """降级形状：键齐全但内容为空——小程序据此隐藏分组，而不是报错。"""
+    out: Dict[str, Any] = {"devices": [], "scenes": [], "areas": []}
+    if reason:
+        out["error"] = reason
+    return out
+
+
+def build_snapshot(hass, now: Optional[float] = None) -> Dict[str, Any]:
+    """返回全屋设备目录（带 20s 缓存）；任何异常都降级为上一份缓存或空目录。
+
+    为什么吞异常：全屋卡片是**增强面**。HA 未就绪/注册表缺实现时，不能把
+    开窗器那套已经可用的控制链路一起拖垮——与 api.py 的 ha_overview 视图
+    同一取舍（那边失败回 503 + 空目录）。
+    """
+    key = id(hass)
+    moment = time.monotonic() if now is None else now
+    cached = _snapshot_cache.get(key)
+    if cached is not None and moment - cached[0] < SNAPSHOT_TTL_SECONDS:
+        return cached[1]
+
+    data: Optional[Dict[str, Any]] = None
+    try:
+        # 延迟导入：api 模块体里有一批 HA 组件导入，放到函数内既不拖慢
+        # 集成装载，也避免与本模块形成 import 顺序耦合。
+        from .api import _build_ha_overview
+
+        data = _build_ha_overview(hass)
+    except Exception:  # noqa: BLE001 - 增强面，不许打穿 WS 会话
+        _LOGGER.exception("全屋设备快照构建失败，回退上一份缓存")
+        if cached is not None:
+            return cached[1]
+        return empty_snapshot("unavailable")
+
+    if not isinstance(data, dict):
+        return cached[1] if cached is not None else empty_snapshot("unavailable")
+    _snapshot_cache[key] = (moment, data)
+    return data
+
+
+def clear_cache(hass=None) -> None:
+    """测试/重载用：清空快照缓存（hass 为 None 时全清）。"""
+    if hass is None:
+        _snapshot_cache.clear()
+    else:
+        _snapshot_cache.pop(id(hass), None)
+
+
+def allowed_entities(snapshot: Dict[str, Any]) -> set:
+    """这轮快照里**出现过的** entity_id 集合——控制面的唯一准入券。"""
+    out = set()
+    for item in snapshot.get("devices") or []:
+        if not isinstance(item, dict):
+            continue
+        for key in ("entity_id", "id"):
+            eid = item.get(key)
+            if isinstance(eid, str) and "." in eid:
+                out.add(eid)
+    for item in snapshot.get("scenes") or []:
+        if isinstance(item, dict):
+            eid = item.get("id")
+            if isinstance(eid, str) and "." in eid:
+                out.add(eid)
+    return out
+
+
+# ---------------------------------------------------------------- 动作白名单
+#
+# 结构：domain → action → 服务名（服务域与实体域一致的占绝大多数）。
+# 参数由 _service_payload 单独构造，**不接受客户端传 service/data**。
+_ACTIONS: Dict[str, Dict[str, str]] = {
+    "light": {"on": "turn_on", "off": "turn_off", "toggle": "toggle", "brightness": "turn_on"},
+    "switch": {"on": "turn_on", "off": "turn_off", "toggle": "toggle"},
+    "fan": {"on": "turn_on", "off": "turn_off", "toggle": "toggle"},
+    "input_boolean": {"on": "turn_on", "off": "turn_off", "toggle": "toggle"},
+    "climate": {
+        "on": "turn_on",
+        "off": "turn_off",
+        "temperature": "set_temperature",
+        "mode": "set_hvac_mode",
+        "fan": "set_fan_mode",
+    },
+    "media_player": {
+        "play": "media_play",
+        "pause": "media_pause",
+        "toggle": "media_play_pause",
+        "next": "media_next_track",
+        "prev": "media_previous_track",
+        "volume": "volume_set",
+    },
+    "cover": {
+        "open": "open_cover",
+        "close": "close_cover",
+        "stop": "stop_cover",
+        "position": "set_cover_position",
+        "toggle": "toggle",
+    },
+    "lock": {"lock": "lock", "unlock": "unlock"},
+    "scene": {"press": "turn_on", "on": "turn_on"},
+    "script": {"press": "turn_on", "on": "turn_on", "off": "turn_off"},
+    "button": {"press": "press"},
+    "input_button": {"press": "press"},
+}
+
+
+def _number(value: Any) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _service_payload(entity_id: str, domain: str, action: str,
+                     value: Any) -> Optional[Dict[str, Any]]:
+    """把 (domain, action, value) 折成服务参数；参数非法一律 None（不猜）。"""
+    if domain == "light" and action == "brightness":
+        level = _number(value)
+        if level is None:
+            return None
+        level = max(0.0, min(100.0, level))
+        # 亮度 0 语义与固件/HA 一致 = 关灯，别把 brightness_pct=0 发下去
+        if level <= 0:
+            return {"__service__": "turn_off"}
+        return {"brightness_pct": int(round(level))}
+    if domain == "climate" and action == "temperature":
+        temp = _number(value)
+        if temp is None:
+            return None
+        # 16–31 是小米空调的实际区间；越界由设备自己拒，这里只挡明显脏值
+        if temp < 5 or temp > 35:
+            return None
+        return {"temperature": temp}
+    if domain == "climate" and action == "mode":
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return {"hvac_mode": value.strip()}
+    if domain == "climate" and action == "fan":
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return {"fan_mode": value.strip()}
+    if domain == "media_player" and action == "volume":
+        level = _number(value)
+        if level is None:
+            return None
+        return {"volume_level": max(0.0, min(1.0, level / 100.0))}
+    if domain == "cover" and action == "position":
+        pos = _number(value)
+        if pos is None:
+            return None
+        return {"position": int(max(0, min(100, round(pos))))}
+    return {}
+
+
+def resolve_call(entity_id: str, action: str,
+                 value: Any) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+    """(实体, 动作) → (服务域, 服务名, 参数)；不支持或参数非法 → None。"""
+    if not isinstance(entity_id, str) or "." not in entity_id:
+        return None
+    if not isinstance(action, str) or not action:
+        return None
+    domain = entity_id.split(".", 1)[0]
+    table = _ACTIONS.get(domain)
+    if not table:
+        return None
+    service = table.get(action)
+    if not service:
+        return None
+    payload = _service_payload(entity_id, domain, action, value)
+    if payload is None:
+        return None
+    # 亮度拖到 0 走 light.turn_off（见 _service_payload）
+    override = payload.pop("__service__", None)
+    if override:
+        service = override
+    return domain, service, payload
+
+
+async def async_control(hass, entity_id: str, action: str,
+                        value: Any = None) -> Tuple[bool, str]:
+    """执行一个受控动作。返回 (ok, 错误文案)，文案直接回给小程序展示。"""
+    snapshot = build_snapshot(hass)
+    if entity_id not in allowed_entities(snapshot):
+        # 不区分"没这台设备"和"这轮快照没带它"，统一说不可用——
+        # 免得变成一个探测 HA 有没有某个实体的接口。
+        return False, "device unavailable"
+    resolved = resolve_call(entity_id, action, value)
+    if resolved is None:
+        return False, "unsupported action"
+    service_domain, service, payload = resolved
+    try:
+        await hass.services.async_call(
+            service_domain, service, dict(payload, entity_id=entity_id),
+            blocking=False,
+        )
+    except Exception as e:  # noqa: BLE001 - HA 服务异常要回给用户，不是崩会话
+        _LOGGER.warning("全屋设备控制失败 %s.%s(%s): %s",
+                        service_domain, service, entity_id, e)
+        return False, "control failed"
+    return True, ""

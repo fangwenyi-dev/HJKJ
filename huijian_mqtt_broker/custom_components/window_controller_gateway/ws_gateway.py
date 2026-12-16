@@ -166,6 +166,9 @@ _MSG_OLD_MISMATCH = "old token mismatch"
 # 不改这里，那条钉当场红（既不"静默踢线"，也不"名单空转"）。
 BUSINESS_CMDS = frozenset({
     "get_gateways", "get_devices", "control", "pair", "unbind", "ping", "set_token",
+    # v2.4.0 全屋设备桥：小程序要显示 HA 里的灯/空调/媒体/传感器/场景。
+    # 与上面九种帧同一套鉴权与容量约束，只是数据源换成 api._build_ha_overview。
+    "get_home", "ha_control", "scene_exec",
 })
 
 
@@ -593,7 +596,14 @@ class WsGatewayServer:
                 handler.last_gateway_report_time is not None
                 and now - handler.last_gateway_report_time < WS_GATEWAY_ONLINE_STALE_SECONDS
             )
-            gateways.append({"sn": gw, "online": bool(handler.connected and fresh)})
+            gateways.append({
+                "sn": gw,
+                "online": bool(handler.connected and fresh),
+                # v2.4.0：网关显示名。此前小程序恒按 SN 后 8 位拼「网关 2250123f」，
+                # 用户在 HA 里把它改名成「展厅网关」后小程序永远看不到——子设备名
+                # 早就是 HA 注册表优先（v1.4.37），网关名此前漏了同一口径。
+                "name": self._gateway_display_name(gw, data),
+            })
         if grace == "expired":
             # 宽限期已过：把"配置里存在但始终没挂上"的网关如实列出并标离线，
             # 而不是让整个列表停在上一次完整快照。健康网关从本条命令起恢复
@@ -606,6 +616,37 @@ class WsGatewayServer:
         if grace == "complete":
             self._last_good_gateways = copy.deepcopy(payload)
         return payload
+
+    def _gateway_display_name(self, gw_sn: str, data: Dict[str, Any]) -> str:
+        """网关显示名：HA 设备名（用户改名优先） > 配置条目名 > 「网关 尾4」。
+
+        与子设备同一口径（v1.4.37 定案：HA 注册表 name_by_user 优先）。取不到
+        一律退条目名，绝不让装饰字段打穿 gateway_list —— 名字丢了只是显示难看，
+        列表丢了小程序会以为网关全没了。
+        """
+        try:
+            from homeassistant.helpers import device_registry as dr
+
+            from .utils import get_device_by_sn
+
+            registry = dr.async_get(self.hass)
+            if registry is not None:
+                manager = data.get("device_manager")
+                entry = getattr(manager, "entry", None)
+                entry_id = getattr(entry, "entry_id", None)
+                device = get_device_by_sn(registry, gw_sn, entry_id)
+                if device is not None:
+                    name = (getattr(device, "name_by_user", None)
+                            or getattr(device, "name", None))
+                    if isinstance(name, str) and name.strip():
+                        return name.strip()
+        except Exception:  # noqa: BLE001 - 名字是装饰面，取不到就退回条目名
+            pass
+        entry_name = data.get("gateway_name")
+        if isinstance(entry_name, str) and entry_name.strip():
+            return entry_name.strip()
+        tail = gw_sn[-4:] if isinstance(gw_sn, str) and len(gw_sn) >= 4 else gw_sn
+        return f"网关 {tail}"
 
     def _device_list_payload(self) -> Optional[Dict[str, Any]]:
         grace = self._incomplete_grace_state()
@@ -732,7 +773,64 @@ class WsGatewayServer:
             return {"type": "pong"}
         if cmd == "set_token":
             return await self._cmd_set_token(msg)
+        # v2.4.0：全屋设备桥（灯/空调/媒体/传感器/场景）
+        if cmd == "get_home":
+            return self._home_snapshot_payload()
+        if cmd == "ha_control":
+            return await self._cmd_ha_control(msg)
+        if cmd == "scene_exec":
+            return await self._cmd_scene_exec(msg)
         return {"type": "error", "msg": f"unknown command: {cmd}"}
+
+    # ---------- v2.4.0 全屋设备桥（灯/空调/媒体/传感器/场景） ----------
+
+    def _home_snapshot_payload(self) -> Dict[str, Any]:
+        """全屋设备目录（api._build_ha_overview 的同一份数据，带 20s 缓存）。
+
+        帧形 = Web 端 `/api/window_controller_gateway/ha_overview` 的响应体
+        + `type`/`ts` 两个信封键，两处字段因此天然不会漂。
+        """
+        from . import ha_bridge
+
+        payload: Dict[str, Any] = {"type": "home_snapshot"}
+        data = ha_bridge.build_snapshot(self.hass)
+        for key in ("devices", "scenes", "areas"):
+            payload[key] = list(data.get(key) or [])
+        if data.get("error"):
+            payload["error"] = data["error"]
+        payload["ts"] = int(time.time())
+        return payload
+
+    async def _cmd_ha_control(self, msg: Dict[str, Any]) -> Dict[str, Any]:
+        """控制一台 HA 设备。准入 = 本轮快照里出现过该 entity（公开令牌下的边界）。"""
+        from . import ha_bridge
+
+        entity_id = msg.get("entityId")
+        action = msg.get("action")
+        if not isinstance(entity_id, str) or not entity_id or not isinstance(action, str) or not action:
+            return {"type": "ha_ack", "ok": False, "msg": "missing fields",
+                    "entityId": entity_id if isinstance(entity_id, str) else ""}
+        ok, err = await ha_bridge.async_control(self.hass, entity_id, action, msg.get("value"))
+        out: Dict[str, Any] = {"type": "ha_ack", "ok": ok, "entityId": entity_id}
+        if not ok:
+            out["msg"] = err
+        return out
+
+    async def _cmd_scene_exec(self, msg: Dict[str, Any]) -> Dict[str, Any]:
+        """执行场景/快捷按钮：scene → scene.turn_on，input_button → press。"""
+        from . import ha_bridge
+
+        scene_id = msg.get("id")
+        if not isinstance(scene_id, str) or not scene_id:
+            # 文案复用 "missing fields"：小程序的 LAN 回执中文映射表按 msg 字面量
+            # 对账（tests/v1434-blue-fixes B3 会扫出没有文案的新码），为此新造
+            # 一个码只会让用户看到裸英文。
+            return {"type": "scene_ack", "ok": False, "msg": "missing fields", "id": ""}
+        ok, err = await ha_bridge.async_control(self.hass, scene_id, "press", None)
+        out: Dict[str, Any] = {"type": "scene_ack", "ok": ok, "id": scene_id}
+        if not ok:
+            out["msg"] = err
+        return out
 
     async def _cmd_control(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         """固件 control：四字段（gwSn/devSn/attribute/value）均须非空，
