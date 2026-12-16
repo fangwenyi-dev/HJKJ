@@ -609,6 +609,40 @@ def _ha_media_key(name: str) -> str:
     return key.casefold()
 
 
+def _ha_num(value):
+    """只接受真实的数值属性；bool 在 Python 里是 int 子类，必须排掉。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    return value
+
+
+def _ha_kelvin_range(attrs):
+    """色温区间：新字段优先（K），旧字段 mireds 反算（K = 1e6 / mired）。
+
+    HA 2022.11 起实体报 `color_temp_kelvin` / `min_color_temp_kelvin` /
+    `max_color_temp_kelvin`；更早的集成只有 `color_temp` / `min_mireds` /
+    `max_mireds`。mireds 与 K 互为倒数，所以 min_mireds 对应 max_kelvin。
+    任一侧缺失就不猜：面板宁可不画色温滑杆，也不锁死一个假区间。
+    """
+    def _k(key, mired_key):
+        value = _ha_num(attrs.get(key))
+        if value and value > 0:
+            return int(round(value))
+        mired = _ha_num(attrs.get(mired_key))
+        if mired and mired > 0:
+            return int(round(1_000_000 / mired))
+        return None
+
+    current = _k("color_temp_kelvin", "color_temp")
+    low = _k("min_color_temp_kelvin", "max_mireds")
+    high = _k("max_color_temp_kelvin", "min_mireds")
+    if low is not None and high is not None and low > high:
+        low, high = high, low
+    return current, low, high
+
+
 def _ha_device_payload(hass, device, entities, kind, area_registry):
     """生成一间设备的归一化卡片数据；只返回面板需要的字段。"""
     room = _room_name_from_registry(
@@ -651,6 +685,20 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
         level = 0
         if online and state.state == "on" and isinstance(brightness, (int, float)):
             level = max(0, min(100, round(float(brightness) / 255.0 * 100)))
+        # 详情面板用：色温（K）与效果列表。能力判据仍看 supported_color_modes，
+        # 不因为某个灯「碰巧报了 color_temp_kelvin」就认定它支持调色温。
+        kelvin, min_kelvin, max_kelvin = _ha_kelvin_range(attrs)
+        mode_set = {str(mode) for mode in modes} if isinstance(
+            modes, (list, tuple, set)) else set()
+        supports_color_temp = (
+            "color_temp" in mode_set
+            or (kelvin is not None and min_kelvin is not None and max_kelvin is not None)
+        )
+        effect_list = [
+            str(item) for item in (attrs.get("effect_list") or [])
+            if isinstance(item, str) and item
+        ]
+        effect = attrs.get("effect")
         base.update({
             "id": entity.entity_id,
             "entity_id": entity.entity_id,
@@ -658,6 +706,12 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
             "on": bool(online and state.state == "on"),
             "level": level,
             "supports_brightness": bool(supports_brightness),
+            "supports_color_temp": bool(supports_color_temp),
+            "kelvin": kelvin if supports_color_temp else None,
+            "min_kelvin": min_kelvin if supports_color_temp else None,
+            "max_kelvin": max_kelvin if supports_color_temp else None,
+            "effect": effect if isinstance(effect, str) else "",
+            "effects": effect_list,
         })
         return base
 
@@ -692,6 +746,16 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
                 attrs.get("max_temp"), (int, float)) else 30,
             "humidity": attrs.get("current_humidity") if isinstance(
                 attrs.get("current_humidity"), (int, float)) else None,
+            # 详情面板用：步进、摆风与预设。缺哪个就不画哪个，不编默认值。
+            "target_step": _ha_num(attrs.get("target_temp_step")) or 0.5,
+            "swing_mode": attrs.get("swing_mode") or "",
+            "swing_modes": [
+                str(item) for item in (attrs.get("swing_modes") or [])
+            ],
+            "preset_mode": attrs.get("preset_mode") or "",
+            "preset_modes": [
+                str(item) for item in (attrs.get("preset_modes") or [])
+            ],
         })
         return base
 

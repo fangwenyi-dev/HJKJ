@@ -381,7 +381,7 @@ def test_web_ha_cards_anchors_and_bridge():
         'id="sceneBar"', 'id="sceneRow"', 'id="haDeviceGrid"',
         'id="openerGroupLabel"', 'id="haGroupLabel"',
         'id="roomScope"',
-        'href="css/ha-devices.css?v=2.3.1"',
+        'href="css/ha-devices.css?v=2.3.2"',
     ):
         assert token in html, "缺少 Web HA 卡片锚点: " + token
     # 设备网格必须仍在房间栏之后；场景栏在房间工具之后、开窗器网格之前。
@@ -398,6 +398,7 @@ def test_web_ha_cards_anchors_and_bridge():
     assert "ha-device" in css and "bento-card" in css and "scene-card" in css
     assert ".bento-light" in css and ".bento-climate" in css
     assert ".bento-sensor" in css and ".bento-media" in css
+    assert "#haDeviceGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }" in css
     assert "supports_brightness" in js, "灯卡需按亮度能力决定是否显示滑杆"
     assert "rawBase" in js and "canStep" in js, "空调无目标温度时禁止 ±0.5 误下发"
     assert "activeAfter" in js and "focusout" in js, "在途响应与失焦刷新保护缺失"
@@ -415,6 +416,7 @@ def test_mobile_scene_filtering_and_apple_collections_css():
     assert "sceneRoom === ROOM_STATE.current" in js
     assert "sceneCard.hidden = !sceneInRoom" in js
     assert ".scene-card[hidden]" in css
+    assert "scene-meta-action" in js and "scene-meta-action" in css
     for token in (
         ".gw-add { display: none !important; }",
         "flex-wrap: nowrap; overflow-x: auto",
@@ -423,5 +425,35 @@ def test_mobile_scene_filtering_and_apple_collections_css():
         ".scene-row",
         ".ha-device.bento-wide,",
         "grid-template-columns: 26px minmax(0, 1fr)",
+        "grid-template-columns: repeat(auto-fit, minmax(130px, 1fr))",
+        "grid-template-columns: repeat(auto-fit, minmax(92px, 1fr))",
     ):
         assert token in css, "手机端 Apple 集合样式缺失: " + token
+
+
+def test_room_head_title_and_subtitle_share_one_line():
+    """房间标题与统计小字必须并排一行；手机端开窗器卡收紧留白。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    css = (root / "www" / "css" / "ha-devices.css").read_text(encoding="utf-8")
+    index = (root / "www" / "index.html").read_text(encoding="utf-8")
+    # 结构：标题与小字同属 room-head 首列（同一个 div 内），CSS 再横排。
+    assert '<h2 id="roomTitle">' in index and '<p id="roomSub">' in index
+    head = index[index.index('class="room-head"'):]
+    head = head[:head.index("room-tools")]
+    assert 'id="roomTitle"' in head and 'id="roomSub"' in head
+    assert ".room-head > div:first-child {" in css
+    assert "display: flex; align-items: baseline; flex-wrap: wrap;" in css
+    rule = css[css.index(".room-head > div:first-child {"):]
+    rule = rule[:rule.index("}")]
+    assert "align-items: baseline" in rule
+    # 手机端开窗器卡压缩：留白/读数/滑块收紧，主控仍是 44px 命中区。
+    mobile = css[css.index("/* 开窗器卡：留白、SN、状态行、读数区、滑块与摘要逐项收紧。 */"):]
+    for token in (".room-grid .device-item { padding: 9px 10px",
+                  ".dev-position-num { font-size: 26px; }",
+                  "aspect-ratio: 1; justify-self: center;"):
+        assert token in mobile, "手机开窗器卡收紧规则缺失: " + token
+    assert "26px" in mobile and "44px" in mobile
+    # 圆钮宽度随列宽封顶 44px、高度由比例反推，避免 3 列等分时拉成椭圆。
+    assert "width: min(44px, 100%); height: auto; min-width: 0;" in mobile

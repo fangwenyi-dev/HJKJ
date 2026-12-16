@@ -1874,6 +1874,7 @@
                 ' data-ha-target="' + (d.target === null || d.target === undefined ? '' : escapeHtml(String(d.target))) + '"' +
                 ' data-ha-min="' + escapeHtml(String(d.min_temp == null ? '' : d.min_temp)) + '"' +
                 ' data-ha-max="' + escapeHtml(String(d.max_temp == null ? '' : d.max_temp)) + '"' +
+                ' tabindex="0"' +
                 ' data-devstate="' + (online ? 'open' : 'offline') + '"';
             return '<article class="device-item ha-device bento-card bento-' + typeClass + layout +
                 (on ? ' is-on' : '') + (online ? '' : ' is-unavailable') + '"' + attrs + '>' +
@@ -1893,9 +1894,9 @@
 
         function haSceneCard(s) {
             var primary = s.kind === 'scene';
-            var meta = primary
-                ? ('一键执行 · ' + (s.room || '全屋'))
-                : ('快捷按钮 · ' + (s.room || '全屋'));
+            var action = primary ? '一键执行' : '快捷按钮';
+            var roomText = s.room || '全屋';
+            var meta = action + ' · ' + roomText;
             return '<button class="scene-card' + (primary ? ' scene-card-primary' : ' scene-card-quick') +
                 '" type="button" data-ha-scene-id="' + escapeHtml(s.id) +
                 '" data-ha-scene-kind="' + escapeHtml(s.kind || 'scene') +
@@ -1904,7 +1905,11 @@
                 '<span class="scene-card-icon">' + (primary ? haIconSvg('scene') : HA_POWER_SVG) + '</span>' +
                 '<span class="scene-card-copy">' +
                     '<span class="scene-card-name">' + escapeHtml(s.name || '未命名场景') + '</span>' +
-                    '<span class="scene-card-meta">' + escapeHtml(meta) + '</span>' +
+                    '<span class="scene-card-meta">' +
+                        '<span class="scene-meta-action">' + escapeHtml(action) + '</span>' +
+                        '<span class="scene-meta-sep"> · </span>' +
+                        '<span class="scene-meta-room">' + escapeHtml(roomText) + '</span>' +
+                    '</span>' +
                 '</span>' +
                 '<span class="scene-card-go" aria-hidden="true">▶</span>' +
             '</button>';
@@ -1925,6 +1930,9 @@
             if (!grid) return;
             grid.innerHTML = HA_STATE.devices.map(haDeviceCard).join('');
             grid.hidden = HA_STATE.devices.length === 0;
+            // 面板是 body 级单例，卡片整片重绘不会带走它；这里把新数据灌回去，
+            // 否则开着面板时开/关灯，面板里的状态会一直停在打开那一刻。
+            if (_haDetailId) refreshHaDetail();
         }
 
         async function _loadHaDevicesNow() {
@@ -2013,9 +2021,11 @@
 
         function haHandleAction(event) {
             var target = event.target && event.target.closest ? event.target.closest(
-                '[data-ha-power],[data-ha-mode],[data-ha-temp-step],[data-ha-media]') : null;
+                '[data-ha-power],[data-ha-mode],[data-ha-temp-step],[data-ha-preset-mode],[data-ha-media]') : null;
             if (!target) return;
-            var card = target.closest('.ha-device');
+            // v2.3.2：卡片与详情面板同一套动作解析。面板不在卡片里（body 级单例，
+            // 见 ensureHaDetailSheet），所以上下文元素要按作用域取，不能只认 .ha-device。
+            var card = haActionScope(target);
             if (!card) return;
             var entity = card.getAttribute('data-ha-entity') || '';
             if (!entity) return;
@@ -2064,13 +2074,22 @@
                         entity_id: entity, temperature: next
                     });
                 }, '目标温度: ' + haNumberText(next) + '°C');
+                return;
+            }
+            if (target.hasAttribute('data-ha-preset-mode')) {
+                var preset = target.getAttribute('data-ha-preset-mode');
+                haRunAction(target, function () {
+                    return haCallService('climate', 'set_preset_mode', {
+                        entity_id: entity, preset_mode: preset
+                    });
+                }, '预设已设置：' + haPresetLabel(preset));
             }
         }
 
         function haHandleChange(event) {
             var target = event.target;
             if (!target || !target.matches) return;
-            var card = target.closest ? target.closest('.ha-device') : null;
+            var card = haActionScope(target);
             if (!card) return;
             var entity = card.getAttribute('data-ha-entity') || '';
             if (!entity) return;
@@ -2089,19 +2108,64 @@
                         entity_id: entity, fan_mode: fan
                     });
                 }, '风速已设置：' + haFanLabel(fan));
+            } else if (target.matches('input[data-ha-kelvin]')) {
+                // 色温下发用 K（HA 2022.11 起 set_temperature/色温走 color_temp_kelvin；
+                // 旧 mireds 字段已 deprecated，面板不再回退写它）。
+                var kelvin = Math.round(Number(target.value));
+                if (!isFinite(kelvin)) return;
+                haRunAction(target, function () {
+                    return haCallService('light', 'turn_on', {
+                        entity_id: entity, color_temp_kelvin: kelvin
+                    });
+                }, '色温已设置：' + kelvin + 'K');
+            } else if (target.matches('select[data-ha-effect]')) {
+                var effect = target.value;
+                haRunAction(target, function () {
+                    return haCallService('light', 'turn_on', {
+                        entity_id: entity, effect: effect
+                    });
+                }, '效果已设置：' + effect);
+            } else if (target.matches('select[data-ha-swing]')) {
+                var swing = target.value;
+                haRunAction(target, function () {
+                    return haCallService('climate', 'set_swing_mode', {
+                        entity_id: entity, swing_mode: swing
+                    });
+                }, '摆风已设置：' + haSwingLabel(swing));
+            } else if (target.matches('select[data-ha-preset]')) {
+                var preset = target.value;
+                haRunAction(target, function () {
+                    return haCallService('climate', 'set_preset_mode', {
+                        entity_id: entity, preset_mode: preset
+                    });
+                }, '预设已设置：' + haPresetLabel(preset));
             }
         }
 
         function haHandleInput(event) {
             var target = event.target;
-            if (!target || !target.matches || !target.matches('input[data-ha-light]')) return;
-            var card = target.closest ? target.closest('.ha-device') : null;
+            if (!target || !target.matches) return;
+            var isLight = target.matches('input[data-ha-light]');
+            var isKelvin = target.matches('input[data-ha-kelvin]');
+            if (!isLight && !isKelvin) return;
+            var card = haActionScope(target);
             if (!card) return;
-            var label = card.querySelector('.light-value');
-            if (label) {
-                label.innerHTML = escapeHtml(String(target.value)) + '<span class="unit">%</span>';
+            if (isLight) {
+                var label = card.querySelector('.light-value');
+                if (label) {
+                    label.innerHTML = escapeHtml(String(target.value)) + '<span class="unit">%</span>';
+                }
+                target.style.setProperty('--val', target.value + '%');
+                return;
             }
-            target.style.setProperty('--val', target.value + '%');
+            var kelvinLabel = card.querySelector('.kelvin-value');
+            if (kelvinLabel) {
+                kelvinLabel.innerHTML = escapeHtml(String(Math.round(Number(target.value)))) +
+                    '<span class="unit">K</span>';
+            }
+            var span = Number(target.max) - Number(target.min);
+            var pct = span > 0 ? ((Number(target.value) - Number(target.min)) / span) * 100 : 0;
+            target.style.setProperty('--val', Math.max(0, Math.min(100, pct)) + '%');
         }
 
         function bindHaControls() {
@@ -2110,6 +2174,28 @@
                 grid.addEventListener('click', haHandleAction);
                 grid.addEventListener('change', haHandleChange);
                 grid.addEventListener('input', haHandleInput);
+                // 点卡片本体 → 打开详情；点卡片里的控件（电源/模式/滑杆/下拉）
+                // 一律不拦截，否则轻点滑杆也会弹面板。判据用控件白名单，
+                // 不用坐标：键盘/读屏触发的 click 一样走这条。
+                grid.addEventListener('click', function (event) {
+                    var target = event.target;
+                    if (!target || !target.closest) return;
+                    if (target.closest(
+                        '[data-ha-power],[data-ha-mode],[data-ha-temp-step],[data-ha-media],input,select,button,a,label')) return;
+                    var card = target.closest('.ha-device');
+                    if (!card) return;
+                    openHaDetail(card.getAttribute('data-ha-entity') || '');
+                });
+                // 卡片有 tabindex="0"：Enter / 空格等价于点击（卡片内的按钮自己
+                // 处理按键，只有焦点落在卡片本身时才开面板）。
+                grid.addEventListener('keydown', function (event) {
+                    if (event.key !== 'Enter' && event.key !== ' ') return;
+                    var card = event.target && event.target.closest
+                        ? event.target.closest('.ha-device') : null;
+                    if (!card || event.target !== card) return;
+                    event.preventDefault();
+                    openHaDetail(card.getAttribute('data-ha-entity') || '');
+                });
                 grid.addEventListener('focusout', function () {
                     // 滑杆/下拉失焦后补一轮刷新；在途响应曾因焦点保护跳过渲染。
                     setTimeout(function () { loadHaDevices(); }, 80);
@@ -2135,6 +2221,341 @@
                     setTimeout(function () { card.classList.remove('is-running'); }, 500);
                 });
             }
+        }
+
+        // ========== v2.3.2：HA 设备详情面板 ==========
+        // 卡片上只能放一格主控件（灯=亮度、空调=模式/环温），像色温、效果、
+        // 摆风、预设这些都必须有第二层。点卡片本体开详情，点卡片里的控件
+        // 不拦截——判据见 bindHaControls 的 click 分支。
+        //
+        // 与开窗器抽屉同一条硬约束：面板必须是 body 级单例。卡片在滚动容器
+        // 里，且 hover 带 transform，塞在卡片内会被裁切/锁死定位。
+        let _haDetailId = null;
+
+        /** 动作上下文：卡片内的控件取所在卡片，详情面板内的控件取面板本身。
+         *  两者都带 data-ha-entity，后续服务调用只用这一处解析。 */
+        function haActionScope(node) {
+            if (!node || !node.closest) return null;
+            const card = node.closest('.ha-device');
+            if (card) return card;
+            const panel = node.closest('#haDetailPanel');
+            if (panel && panel.getAttribute('data-ha-entity')) return panel;
+            return null;
+        }
+
+        function haSwingLabel(mode) {
+            const map = {
+                on: '开', off: '关', auto: '自动', vertical: '上下',
+                horizontal: '左右', both: '上下+左右', swing: '摆动', fixed: '固定',
+            };
+            return map[mode] || String(mode || '—');
+        }
+
+        function haPresetLabel(mode) {
+            const map = {
+                none: '无', eco: '节能', away: '离家', boost: '强力',
+                comfort: '舒适', home: '在家', sleep: '睡眠', activity: '活动',
+            };
+            return map[mode] || String(mode || '—');
+        }
+
+        function haDeviceByEntity(entityId) {
+            const list = HA_STATE.devices || [];
+            for (let i = 0; i < list.length; i++) {
+                if (list[i] && list[i].entity_id === entityId) return list[i];
+            }
+            return null;
+        }
+
+        function ensureHaDetailSheet() {
+            const existing = document.getElementById('haDetailRoot');
+            if (existing) return existing;
+            const root = document.createElement('div');
+            root.id = 'haDetailRoot';
+            root.className = 'sheet-root';
+            root.setAttribute('onkeydown', "if(event.key==='Escape'){closeHaDetail()}");
+            root.innerHTML = '<div class="sheet-mask" onclick="closeHaDetail()"></div>' +
+                '<div class="sheet-panel" id="haDetailPanel" role="dialog" aria-modal="true"></div>';
+            document.body.appendChild(root);
+            // 监听绑在面板节点上：内容每次刷新都换 innerHTML，绑在子节点上会丢。
+            const panel = root.querySelector('#haDetailPanel');
+            panel.addEventListener('click', haHandleAction);
+            panel.addEventListener('change', haHandleChange);
+            panel.addEventListener('input', haHandleInput);
+            panel.addEventListener('focusout', function () {
+                setTimeout(function () { loadHaDevices(); }, 80);
+            });
+            return root;
+        }
+
+        function openHaDetail(entityId) {
+            const d = haDeviceByEntity(entityId);
+            if (!d) {
+                showToast('设备信息已刷新，请再点一次', 'warn');
+                return;
+            }
+            _haDetailId = entityId;
+            ensureHaDetailSheet();
+            renderHaDetail();
+            const root = document.getElementById('haDetailRoot');
+            if (root) root.className = 'sheet-root is-open';
+            document.body.classList.add('sheet-locked');
+            const btn = document.querySelector('#haDetailPanel .sheet-close');
+            if (btn) btn.focus();
+        }
+
+        function closeHaDetail() {
+            const root = document.getElementById('haDetailRoot');
+            if (root) root.className = 'sheet-root';
+            document.body.classList.remove('sheet-locked');
+            _haDetailId = null;
+        }
+
+        /** 轮询刷新时若面板开着：把新数据灌回面板。
+         *  手指正按在滑杆/下拉上就跳过这一轮，否则拖到一半控件被重建。 */
+        function refreshHaDetail() {
+            const panel = document.getElementById('haDetailPanel');
+            if (!panel || !_haDetailId) return;
+            const active = document.activeElement;
+            if (active && panel.contains(active)) {
+                const tag = String(active.tagName || '').toUpperCase();
+                if (tag === 'INPUT' || tag === 'SELECT') return;
+            }
+            if (!haDeviceByEntity(_haDetailId)) {
+                closeHaDetail();
+                return;
+            }
+            renderHaDetail();
+        }
+
+        function _haInfoRow(label, value) {
+            if (!value) return '';
+            return '<div class="ha-info-row"><span class="ha-info-label">' + escapeHtml(label) +
+                '</span><span class="ha-info-value">' + escapeHtml(value) + '</span></div>';
+        }
+
+        /** 灯/空调详情共用的标题与电源行。 */
+        function _haDetailHead(d, stateText) {
+            return '<div class="sheet-head">' +
+                    '<div class="sheet-head-main">' +
+                        '<div class="sheet-title">' + escapeHtml(d.name || '未命名设备') + '</div>' +
+                        '<div class="sheet-sub">' + escapeHtml(
+                            [d.room || '未分配', d.model || d.type_label || '']
+                                .filter(Boolean).join(' · ')) + '</div>' +
+                    '</div>' +
+                    '<button class="sheet-close" type="button" onclick="closeHaDetail()" aria-label="关闭">✕</button>' +
+                '</div>' +
+                '<div class="ha-detail-hero">' +
+                    '<div class="ha-detail-identity">' +
+                        '<span class="ha-detail-icon">' + haIconSvg(d.domain) + '</span>' +
+                        '<span class="ha-detail-state">' + escapeHtml(stateText) + '</span>' +
+                    '</div>' +
+                    '<button class="ha-detail-power' + (d.on ? ' is-on' : '') + '" type="button"' +
+                        ' aria-pressed="' + (d.on ? 'true' : 'false') + '"' +
+                        ' aria-label="' + (d.on ? '关闭' : '打开') + escapeHtml(d.name || '') + '"' +
+                        ' data-ha-power="1"' + (d.online ? '' : ' disabled') + '>' +
+                        HA_POWER_SVG + '</button>' +
+                '</div>';
+        }
+
+        function _haDetailLight(d) {
+            const level = Number(d.level) || 0;
+            const online = !!d.online;
+            let html = _haDetailHead(d, !online ? '不可用' : (d.on ? '已开启' : '已关闭'));
+            if (d.supports_brightness !== false) {
+                html += '<div class="sheet-sec">' +
+                    '<div class="sheet-sec-title">亮度</div>' +
+                    '<div class="ha-detail-row">' +
+                        '<div class="ha-detail-value light-value">' + level +
+                            '<span class="unit">%</span></div>' +
+                        '<input class="bento-slider ha-detail-slider" type="range" min="0" max="100" value="' +
+                            level + '" style="--val:' + level + '%" data-ha-light="1" aria-label="' +
+                            escapeHtml((d.name || '') + ' 亮度') + '"' + (online ? '' : ' disabled') + '>' +
+                    '</div>' +
+                    '<div class="sheet-tip">松手即下发；拖动过程中数字实时跟随。</div>' +
+                '</div>';
+            }
+            const minK = Number(d.min_kelvin);
+            const maxK = Number(d.max_kelvin);
+            if (d.supports_color_temp && isFinite(minK) && isFinite(maxK) && maxK > minK) {
+                const kelvin = isFinite(Number(d.kelvin)) && d.kelvin
+                    ? Math.round(Number(d.kelvin)) : Math.round((minK + maxK) / 2);
+                const pct = ((kelvin - minK) / (maxK - minK)) * 100;
+                html += '<div class="sheet-sec">' +
+                    '<div class="sheet-sec-title">色温</div>' +
+                    '<div class="ha-detail-row">' +
+                        '<div class="ha-detail-value kelvin-value">' + kelvin +
+                            '<span class="unit">K</span></div>' +
+                        '<input class="bento-slider ha-detail-slider ha-kelvin-slider" type="range" min="' +
+                            Math.round(minK) + '" max="' + Math.round(maxK) + '" step="50" value="' +
+                            kelvin + '" style="--val:' + pct.toFixed(1) + '%" data-ha-kelvin="1"' +
+                            ' aria-label="' + escapeHtml((d.name || '') + ' 色温') + '"' +
+                            (online ? '' : ' disabled') + '>' +
+                    '</div>' +
+                    '<div class="ha-detail-scale"><span>暖 ' + Math.round(minK) + 'K</span>' +
+                        '<span>冷 ' + Math.round(maxK) + 'K</span></div>' +
+                '</div>';
+            }
+            const effects = d.effects || [];
+            if (effects.length) {
+                const options = effects.map(function (item) {
+                    return '<option value="' + escapeHtml(item) + '"' +
+                        (d.effect === item ? ' selected' : '') + '>' + escapeHtml(item) + '</option>';
+                }).join('');
+                html += '<div class="sheet-sec">' +
+                    '<div class="sheet-sec-title">效果</div>' +
+                    '<select class="bento-select ha-detail-select" data-ha-effect="1" aria-label="' +
+                        escapeHtml((d.name || '') + ' 效果') + '"' + (online ? '' : ' disabled') + '>' +
+                        options + '</select>' +
+                '</div>';
+            }
+            return html;
+        }
+
+        function _haDetailClimate(d) {
+            const online = !!d.online;
+            const min = isFinite(Number(d.min_temp)) ? Number(d.min_temp) : 16;
+            const max = isFinite(Number(d.max_temp)) && Number(d.max_temp) > min
+                ? Number(d.max_temp) : 30;
+            const step = isFinite(Number(d.target_step)) && Number(d.target_step) > 0
+                ? Number(d.target_step) : 0.5;
+            const canStep = online && d.target !== null && d.target !== undefined
+                && isFinite(Number(d.target));
+            const current = (d.current === null || d.current === undefined)
+                ? '—' : haNumberText(d.current);
+            let html = _haDetailHead(d, !online ? '不可用'
+                : (d.on ? haModeLabel(d.mode) + '中' : '已关闭'));
+
+            html += '<div class="sheet-sec">' +
+                '<div class="sheet-sec-title">温度</div>' +
+                '<div class="ha-temp-wrap">' +
+                    '<button class="ha-temp-step" type="button" data-ha-temp-step="-' + step + '"' +
+                        ' aria-label="降低目标温度"' + (canStep ? '' : ' disabled') + '>−</button>' +
+                    '<div class="ha-temp-copy">' +
+                        '<span class="ha-temp-value">' + haNumberText(d.target) +
+                            '<span class="degree">°</span></span>' +
+                        '<span class="ha-temp-current">室温 ' + escapeHtml(current) + '°C' +
+                            (d.humidity === null || d.humidity === undefined
+                                ? '' : ' · 湿度 ' + escapeHtml(String(d.humidity)) + '%') + '</span>' +
+                    '</div>' +
+                    '<button class="ha-temp-step" type="button" data-ha-temp-step="' + step + '"' +
+                        ' aria-label="提高目标温度"' + (canStep ? '' : ' disabled') + '>+</button>' +
+                '</div>' +
+                '<div class="ha-detail-scale"><span>' + Math.round(min) + '°C</span>' +
+                    '<span>' + Math.round(max) + '°C</span></div>' +
+            '</div>';
+
+            let modes = (d.hvac_modes || []).filter(function (mode) { return mode !== 'off'; });
+            if (!modes.length) modes = ['cool', 'heat', 'fan_only', 'auto'];
+            if (d.mode && d.mode !== 'off' && modes.indexOf(d.mode) < 0) modes.push(d.mode);
+            const chips = modes.map(function (mode) {
+                return '<button class="bento-chip' + (d.mode === mode ? ' active' : '') +
+                    '" type="button" aria-pressed="' + (d.mode === mode) + '" data-ha-mode="' +
+                    escapeHtml(mode) + '"' + (online ? '' : ' disabled') + '>' +
+                    escapeHtml(haModeLabel(mode)) + '</button>';
+            }).join('');
+            html += '<div class="sheet-sec">' +
+                '<div class="sheet-sec-title">模式</div>' +
+                '<div class="mode-grid ha-detail-modes">' + chips + '</div>' +
+            '</div>';
+
+            const fanModes = (d.fan_modes || []).slice();
+            if (d.fan && fanModes.indexOf(d.fan) < 0) fanModes.push(d.fan);
+            if (fanModes.length) {
+                html += '<div class="sheet-sec">' +
+                    '<div class="sheet-sec-title">风速</div>' +
+                    '<select class="bento-select ha-detail-select" data-ha-fan="1" aria-label="' +
+                        escapeHtml((d.name || '') + ' 风速') + '"' + (online ? '' : ' disabled') + '>' +
+                        fanModes.map(function (mode) {
+                            return '<option value="' + escapeHtml(mode) + '"' +
+                                (d.fan === mode ? ' selected' : '') + '>' +
+                                escapeHtml(haFanLabel(mode)) + '</option>';
+                        }).join('') +
+                    '</select>' +
+                '</div>';
+            }
+
+            const swings = d.swing_modes || [];
+            if (swings.length) {
+                html += '<div class="sheet-sec">' +
+                    '<div class="sheet-sec-title">摆风</div>' +
+                    '<select class="bento-select ha-detail-select" data-ha-swing="1" aria-label="' +
+                        escapeHtml((d.name || '') + ' 摆风') + '"' + (online ? '' : ' disabled') + '>' +
+                        swings.map(function (mode) {
+                            return '<option value="' + escapeHtml(mode) + '"' +
+                                (d.swing_mode === mode ? ' selected' : '') + '>' +
+                                escapeHtml(haSwingLabel(mode)) + '</option>';
+                        }).join('') +
+                    '</select>' +
+                '</div>';
+            }
+
+            const presets = d.preset_modes || [];
+            if (presets.length) {
+                html += '<div class="sheet-sec">' +
+                    '<div class="sheet-sec-title">预设</div>' +
+                    '<div class="ha-chip-row">' +
+                        presets.map(function (mode) {
+                            return '<button class="bento-chip' + (d.preset_mode === mode ? ' active' : '') +
+                                '" type="button" aria-pressed="' + (d.preset_mode === mode) + '"' +
+                                ' data-ha-preset-mode="' + escapeHtml(mode) + '"' +
+                                (online ? '' : ' disabled') + '>' + escapeHtml(haPresetLabel(mode)) +
+                                '</button>';
+                        }).join('') +
+                    '</div>' +
+                '</div>';
+            }
+            return html;
+        }
+
+        function renderHaDetail() {
+            const panel = document.getElementById('haDetailPanel');
+            const d = _haDetailId ? haDeviceByEntity(_haDetailId) : null;
+            if (!panel || !d) return;
+            const domain = d.domain || 'unknown';
+            // 上下文属性挂在面板上：面板内的控件通过 haActionScope 取到它们。
+            panel.setAttribute('data-ha-entity', String(d.entity_id || ''));
+            panel.setAttribute('data-ha-type', domain);
+            panel.setAttribute('data-ha-on', d.on ? '1' : '0');
+            panel.setAttribute('data-ha-target', d.target === null || d.target === undefined ? '' : String(d.target));
+            panel.setAttribute('data-ha-min', d.min_temp == null ? '' : String(d.min_temp));
+            panel.setAttribute('data-ha-max', d.max_temp == null ? '' : String(d.max_temp));
+
+            let html = '';
+            if (domain === 'light') {
+                html = _haDetailLight(d);
+            } else if (domain === 'climate') {
+                html = _haDetailClimate(d);
+            } else if (domain === 'media_player') {
+                html = _haDetailHead(d, d.online ? (d.playing ? '播放中' : '待机') : '不可用') +
+                    '<div class="sheet-sec">' +
+                        '<div class="sheet-sec-title">正在播放</div>' +
+                        '<div class="ha-detail-track">' + escapeHtml(d.track || '待机') + '</div>' +
+                        '<div class="ha-detail-artist">' + escapeHtml(d.artist || d.name || '') + '</div>' +
+                    '</div>';
+            } else if (domain === 'sensor') {
+                html = _haDetailHead(d, d.online ? '在线' : '不可用') +
+                    '<div class="sheet-sec">' +
+                        '<div class="sheet-sec-title">读数</div>' +
+                        '<div class="ha-detail-value">' + escapeHtml(String(d.value == null ? '—' : d.value)) +
+                            '<span class="unit">' + escapeHtml(String(d.unit || '')) + '</span></div>' +
+                        (d.sub ? '<div class="sheet-tip">' + escapeHtml(d.sub) + '</div>' : '') +
+                    '</div>';
+            } else {
+                // keypad / voice / 未知类型：只读信息，不伪造控制。
+                html = _haDetailHead(d, d.online ? '在线' : '不可用');
+            }
+
+            html += '<div class="sheet-sec">' +
+                '<div class="sheet-sec-title">信息</div>' +
+                _haInfoRow('房间', d.room || '未分配') +
+                _haInfoRow('类型', d.type_label || domain) +
+                _haInfoRow('型号', d.model || '') +
+                _haInfoRow('厂商', d.manufacturer || '') +
+                _haInfoRow('集成', (d.platforms || []).join(' / ')) +
+                _haInfoRow('实体', d.entity_id || '') +
+            '</div>';
+            panel.innerHTML = html;
         }
 
         // ========== Web 房间栏（v2.2.1）==========

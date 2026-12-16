@@ -385,6 +385,7 @@
 .scene-card-copy { min-width: 0; flex: 1; }
 .scene-card-name { display: block; color: #f5f5f7; font-size: 13.5px; font-weight: 650; line-height: 1.35; }
 .scene-card-meta { display: block; margin-top: 2px; color: rgba(235, 235, 245, .54); font-size: 10.5px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scene-meta-room { display: inline; }
 .scene-card-go { color: rgba(var(--scene-rgb, 148, 163, 184), .65); font-size: 11px; line-height: 1; flex: 0 0 auto; }
 
 @media (max-width: 640px) {
@@ -730,3 +731,387 @@
 }
 .scene-card-quick { --scene-rgb: 169, 199, 255; }
 .scene-card-go { color: rgba(var(--scene-rgb), .80); }
+
+/* ==========================================================================
+   收口：Web 与手机同一套「紧凑、少一层空白」的密度；桌面保留完整信息，
+   手机去掉轮播边缘残片（网关改双列、场景改自适应网格），避免卡片互切。
+   ========================================================================== */
+#haDeviceGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1450px) { #haDeviceGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 980px) { #haDeviceGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+@media (min-width: 641px) {
+    .page { padding: 14px 24px 42px; }
+    .header { padding: 12px 2px 8px; margin-bottom: 8px; }
+    .header h1 { font-size: 22px; }
+    .brand-logo { width: 42px; height: 42px; }
+
+    #statusCard { padding: 9px 14px 10px; margin-bottom: 10px; border-radius: 18px; }
+    #statusCard .status-top { margin-bottom: 5px; align-items: center; gap: 10px; }
+    #statusCard .status-top h2 { font-size: 15px; }
+    #statusCard .status-top p { margin-top: 2px; font-size: 11px; line-height: 1.35; }
+    #statusCard .status-top .panel-sync-tip { font-size: 10px; }
+    #statusCard .status-grid { margin-bottom: 6px; gap: 5px; }
+    #statusCard .status-item { padding: 4px 9px; min-height: 28px; gap: 6px; border-radius: 9px; }
+    #statusCard .status-item .dot { width: 7px; height: 7px; }
+    #statusCard .status-item .label { font-size: 10px; }
+    #statusCard .status-item .value { font-size: 10.5px; }
+    #gatewayContainer { gap: 6px; }
+    #gatewayContainer .gateway-item > .gateway-header {
+        min-height: 40px; padding: 5px 9px 5px 12px; border-radius: 12px;
+    }
+    /* Web 网关瓦片：名称、SN、设备数、状态全部压成一行，降低顶部卡片高度。 */
+    #gatewayContainer .gw-id { gap: 8px; }
+    #gatewayContainer .gw-meta {
+        display: flex; flex-direction: row; align-items: baseline;
+        gap: 6px; min-width: 0; overflow: hidden;
+    }
+    #gatewayContainer .gw-meta .gateway-name,
+    #gatewayContainer .gw-meta .gateway-sn,
+    #gatewayContainer .gw-meta .gateway-count {
+        grid-column: auto; margin: 0; white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis;
+    }
+    #gatewayContainer .gw-avatar { width: 28px; height: 28px; font-size: 14px; border-radius: 8px; }
+    #gatewayContainer .gw-meta .gateway-name { font-size: 13px; }
+    #gatewayContainer .gw-meta .gateway-sn { font-size: 9.5px; }
+    #gatewayContainer .gw-meta .gateway-count { font-size: 9px; }
+    .gw-add { min-height: 40px; flex-basis: 140px; font-size: 11.5px; }
+
+    .layout { gap: 18px; }
+    .main { gap: 18px; }
+    .room-bar { padding: 4px 8px; margin-bottom: 8px; border-radius: 14px; }
+    .room-tab { min-height: 34px; padding: 0 10px; font-size: 12px; }
+    .room-tab .cnt { min-width: 17px; height: 17px; font-size: 9.5px; }
+    .room-note { font-size: 10px; }
+    .room-head { margin: 0 0 9px; gap: 10px; }
+    .room-head h2 { font-size: 21px; }
+    .room-head p { margin-top: 3px; font-size: 11.5px; }
+    .search-box { min-height: 36px; border-radius: 11px; }
+    .scene-bar { margin-bottom: 10px; }
+    .scene-head { margin-bottom: 5px; }
+    .scene-card {
+        min-height: 52px; padding: 7px 10px; border-radius: 15px;
+        flex-basis: 220px; max-width: 320px; gap: 9px;
+    }
+    .scene-card-icon { width: 30px; height: 30px; border-radius: 9px; }
+    .scene-card-name { font-size: 12.5px; }
+    .scene-card-meta { font-size: 10px; }
+    .group-label { margin: 7px 0 6px; }
+    #roomDeviceGrid, #haDeviceGrid { gap: 10px; }
+    .device-item { padding: 11px; border-radius: 18px; }
+    .ha-device.bento-card { padding: 11px 13px; border-radius: 18px; }
+    .bento-card.bento-climate { padding: 12px 14px; }
+    .bento-head { gap: 8px; }
+    .thermo-dial { width: 140px; height: 140px; }
+    .thermo-value { font-size: 42px; }
+    .thermo-value .degree { font-size: 22px; }
+    .thermo-step { width: 36px; height: 36px; font-size: 20px; }
+    .bento-chip { min-height: 34px; }
+    .bento-select { min-height: 36px; }
+}
+
+@media (max-width: 640px) {
+    .page { padding: 8px 10px 32px; }
+    .header { padding: 8px 2px 6px; margin-bottom: 6px; }
+    .header h1 { font-size: 20px; letter-spacing: -.035em; }
+    .brand-logo { width: 38px; height: 38px; }
+
+    /* 顶部概览：标题/摘要并排、隐藏更新时间，状态条更薄；网关改双列。 */
+    #statusCard { padding: 8px 10px; margin-bottom: 8px; border-radius: 16px; }
+    #statusCard .status-top { margin-bottom: 4px; align-items: center; gap: 6px; }
+    #statusCard .status-top > div {
+        min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 6px;
+    }
+    #statusCard .status-top h2 { font-size: 14px; }
+    #statusCard .status-top p { margin-top: 0; font-size: 10px; line-height: 1.25; }
+    #statusCard .status-top .panel-sync-tip { display: none; }
+    #statusCard .status-top .pill { height: 20px; padding: 0 7px; font-size: 10px; }
+    #statusCard .status-grid {
+        display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+        margin-bottom: 6px; gap: 4px; padding: 0; overflow: visible;
+    }
+    #statusCard .status-item {
+        min-width: 0; min-height: 0; padding: 3px 7px; border-radius: 9px;
+        display: flex; flex-direction: column; align-items: flex-start;
+        justify-content: center; gap: 1px; position: relative; overflow: hidden;
+    }
+    #statusCard .status-item .dot {
+        position: absolute; top: 5px; right: 5px; width: 5px; height: 5px;
+    }
+    #statusCard .status-item .label {
+        max-width: 100%; font-size: 8.5px; line-height: 1.2;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    #statusCard .status-item .value {
+        max-width: 100%; margin-left: 0; padding-left: 0; font-size: 9px; line-height: 1.25;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+
+    #gatewayContainer {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+        flex-wrap: nowrap; overflow: visible; gap: 6px; padding: 0; scroll-snap-type: none;
+    }
+    #gatewayContainer .gateway-item {
+        flex: none; width: auto; max-width: none; min-width: 0; scroll-snap-align: none;
+    }
+    #gatewayContainer .gateway-item > .gateway-header {
+        min-height: 44px; padding: 5px 8px; border-radius: 12px; gap: 5px; flex-wrap: nowrap;
+    }
+    #gatewayContainer .gw-id { min-width: 0; flex: 1; gap: 6px; }
+    #gatewayContainer .gw-avatar { width: 22px; height: 22px; font-size: 12px; border-radius: 6px; }
+    #gatewayContainer .gw-meta {
+        display: flex; flex-direction: column; align-items: flex-start;
+        gap: 0; min-width: 0; width: auto;
+    }
+    #gatewayContainer .gw-meta .gateway-name {
+        grid-column: auto; font-size: 12px; line-height: 1.25; max-width: 100%;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    #gatewayContainer .gateway-sn, #gatewayContainer .gateway-count { display: none; }
+    #gatewayContainer .gw-tile-side { gap: 4px; }
+    #gatewayContainer .gw-tile-side .badge { font-size: 9px; padding: 2px 5px; }
+    #gatewayContainer .gw-chev { display: none; }
+    .gw-add { display: none !important; }
+
+    .room-bar { padding: 4px 6px; margin-bottom: 7px; border-radius: 14px; }
+    .room-tabs { gap: 3px; padding: 0; scroll-snap-type: x proximity; }
+    .room-tab { min-height: 36px; padding: 0 9px; font-size: 11.5px; gap: 4px; }
+    .room-tab .cnt { min-width: 16px; height: 16px; font-size: 9px; }
+    .room-note { display: none; }
+    .room-head { gap: 6px; }
+    .room-head h2 { font-size: 18px; }
+    .room-head p { margin-top: 3px; font-size: 10.5px; }
+    .room-tools { gap: 5px; }
+    .search-box { min-height: 36px; border-radius: 11px; }
+
+    /* 场景/快捷：自适应网格，全屋 3 个时三列并排；不再留下上一张残片。 */
+    .scene-bar { margin-bottom: 8px; }
+    .scene-head { margin-bottom: 4px; }
+    .scene-row {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+        gap: 6px; overflow: visible; padding: 0; scroll-snap-type: none;
+    }
+    .scene-card {
+        flex: initial; width: auto; max-width: none; min-height: 48px;
+        padding: 6px 8px; border-radius: 14px; gap: 6px; scroll-snap-align: none;
+    }
+    .scene-card-icon { width: 26px; height: 26px; border-radius: 8px; }
+    .scene-card-icon svg { width: 14px; height: 14px; }
+    .scene-card-name { font-size: 11.5px; }
+    .scene-card-meta { font-size: 9px; }
+    .scene-meta-action, .scene-meta-sep { display: none; }
+    .scene-card-go { display: none; }
+    .scene-head .scene-source { font-size: 9.5px; }
+
+    .group-label { margin: 6px 0 6px; }
+}
+
+@media (max-width: 360px) {
+    .ha-device.bento-climate .mode-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #statusCard .status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    /* 320px 双列网关每格只有 136px：状态徽标让位给网关名，收成圆点
+       （文案仍在 DOM 内，读屏可读），避免「办公室网关」被压成「办公…」。 */
+    #gatewayContainer .gw-tile-side .badge {
+        width: 8px; height: 8px; min-width: 8px; padding: 0;
+        border-radius: 50%; font-size: 0; line-height: 0; text-indent: -999em;
+        overflow: hidden;
+    }
+    #gatewayContainer .gw-avatar { width: 20px; height: 20px; font-size: 11px; }
+    #gatewayContainer .gw-id { gap: 5px; }
+}
+
+/* ==========================================================================
+   收口 v2.3.2：房间标题与统计小字并一行；手机开窗器卡再压一档高度。
+   - `.room-head` 首列从「标题 + 副行」改成 baseline 横排，省掉一整行；
+     小字超长时省略，不把标题挤走。
+   - 开窗器卡只压缩留白与装饰，44px 主控命中区保持不变（accessibility › Mobility）。
+   ========================================================================== */
+.room-head > div:first-child {
+    display: flex; align-items: baseline; flex-wrap: wrap;
+    gap: 2px 10px; min-width: 0;
+}
+.room-head p { margin-top: 0; min-width: 0; }
+
+@media (min-width: 641px) {
+    .room-head { margin: 0 0 8px; }
+    .room-head p {
+        font-size: 11.5px; white-space: nowrap;
+        overflow: hidden; text-overflow: ellipsis;
+    }
+}
+
+@media (max-width: 640px) {
+    .room-head { margin: 0 0 7px; }
+    .room-head > div:first-child {
+        width: 100%; flex-wrap: nowrap; gap: 0 7px; align-items: baseline;
+    }
+    .room-head h2 { flex: 0 0 auto; font-size: 18px; }
+    .room-head p {
+        flex: 1 1 auto; margin-top: 0; font-size: 10px; line-height: 1.3;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+
+    /* 开窗器卡：留白、SN、状态行、读数区、滑块与摘要逐项收紧。 */
+    .room-grid .device-item { padding: 9px 10px; border-radius: 16px; }
+    .room-grid .device-item .device-top { gap: 6px; }
+    .room-grid .device-item .device-actions { gap: 3px; }
+    .room-grid .device-item .device-actions .btn-icon {
+        width: 26px; height: 26px; min-height: 26px;
+    }
+    .room-grid .device-item .device-sn { margin-top: 1px; font-size: 9px; }
+    .room-grid .device-item .device-status {
+        margin-top: 4px; font-size: 9.5px; line-height: 1.3;
+    }
+    .room-grid .device-item .dev-hero {
+        margin-top: 3px; min-height: 26px; gap: 2px;
+    }
+    .room-grid .device-item .dev-position-num { font-size: 26px; }
+    .room-grid .device-item .dev-position-unit { font-size: 11px; }
+    .room-grid .device-item .dev-position-cap { font-size: 9px; }
+    .room-grid .device-item .slider-group { margin-top: 0; }
+    .room-grid .device-item .slider-row input[type="range"] {
+        height: 22px; padding: 7px 0;
+    }
+    .room-grid .device-item input[type="range"]::-webkit-slider-thumb {
+        width: 16px; height: 16px;
+    }
+    .room-grid .device-item .device-hint {
+        margin-top: 2px; min-height: 12px; padding: 0; font-size: 9.5px;
+    }
+    .room-grid .device-item .dev-controls { gap: 5px; padding-top: 6px; }
+    /* 圆钮必须真圆：宽度随列宽（≤44px）、高度由 aspect-ratio 反推，
+       否则 3 列等分时宽高不等会拉成椭圆。390px 下仍正好 44×44。 */
+    .room-grid .device-item .ctrl-btn {
+        width: min(44px, 100%); height: auto; min-width: 0;
+        aspect-ratio: 1; justify-self: center;
+    }
+    .room-grid .device-item .ctrl-icon { width: 15px; height: 15px; }
+}
+
+/* ==========================================================================
+   v2.3.2：HA 设备详情面板（射灯/空调等点开后的一层）
+   复用 huijian.css 的 .sheet-root / .sheet-panel 骨架（body 级单例 + 遮罩 +
+   Esc），这里只补内容排版；颜色沿用星辰大海 token，不引入新色板。
+   ========================================================================== */
+.ha-device { cursor: pointer; }
+.ha-device:focus-visible {
+    outline: 2px solid var(--primary-light);
+    outline-offset: 2px;
+}
+
+/* ── 面板头部：图标 + 状态 + 电源 ── */
+/* 面板不在 .bento-* 卡片里，--accent/--accent-rgb 没有继承源；
+   在这里按设备类型补一份，chip/power/icon 才拿得到强调色。 */
+#haDetailPanel { --accent: #38bdf8; --accent-rgb: 56, 189, 248; }
+#haDetailPanel[data-ha-type="light"] { --accent: #d9b36c; --accent-rgb: 217, 179, 108; }
+#haDetailPanel[data-ha-type="climate"] { --accent: #78b7e8; --accent-rgb: 120, 183, 232; }
+#haDetailPanel[data-ha-type="media_player"] { --accent: #a99bc9; --accent-rgb: 169, 155, 201; }
+#haDetailPanel[data-ha-type="sensor"] { --accent: #7fc6b5; --accent-rgb: 127, 198, 181; }
+#haDetailPanel[data-ha-type="keypad"] { --accent: #c9a77d; --accent-rgb: 201, 167, 125; }
+#haDetailPanel[data-ha-type="voice"] { --accent: #8fa7c4; --accent-rgb: 143, 167, 196; }
+
+.ha-detail-hero {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; margin: 14px 0 4px;
+}
+.ha-detail-identity { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.ha-detail-icon {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 34px; height: 34px; border-radius: 11px;
+    color: var(--accent);
+    background: rgba(var(--accent-rgb), .13);
+    border: 1px solid rgba(var(--accent-rgb), .22);
+}
+.ha-detail-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.ha-detail-state { font-size: 13px; font-weight: 650; color: var(--text-secondary); }
+.ha-detail-power {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 46px; height: 46px; flex: 0 0 auto; border-radius: 50%;
+    color: var(--text-secondary); cursor: pointer;
+    background: rgba(255, 255, 255, .06);
+    border: 1px solid rgba(255, 255, 255, .10);
+    transition: background .16s, color .16s, transform .16s;
+}
+.ha-detail-power svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; }
+.ha-detail-power:hover { background: rgba(255, 255, 255, .11); }
+.ha-detail-power:active { transform: scale(.94); }
+.ha-detail-power.is-on {
+    color: #06111f; background: var(--accent);
+    border-color: rgba(255, 255, 255, .16);
+    box-shadow: 0 6px 18px rgba(var(--accent-rgb), .28);
+}
+.ha-detail-power[disabled] { opacity: .45; cursor: not-allowed; }
+
+/* ── 数值行（亮度 / 色温）── */
+.ha-detail-row { display: flex; align-items: center; gap: 14px; margin-top: 6px; }
+.ha-detail-value {
+    flex: 0 0 auto; min-width: 74px; text-align: right; font-size: 30px; font-weight: 700;
+    letter-spacing: -.045em; font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+}
+.ha-detail-value .unit { font-size: 13px; font-weight: 650; color: var(--text-secondary); margin-left: 2px; }
+.ha-detail-slider { flex: 1 1 auto; min-width: 0; }
+/* 色温读数比两位数宽（4 位 K），给一档更宽的列，避免和滑杆挤在一起。 */
+.kelvin-value { min-width: 88px; }
+/* 色温滑杆的拇指加一圈暖色光晕，和亮度滑杆区分开（作用域限定，不污染全局滑块）。 */
+.ha-kelvin-slider::-webkit-slider-thumb { box-shadow: 0 0 0 3px rgba(255, 176, 102, .18); }
+.ha-kelvin-slider::-moz-range-thumb { box-shadow: 0 0 0 3px rgba(255, 176, 102, .18); }
+.ha-detail-scale {
+    display: flex; justify-content: space-between; margin-top: 2px;
+    font-size: 10px; color: var(--text-secondary); opacity: .72;
+}
+
+/* ── 温度步进（空调）── */
+.ha-temp-wrap {
+    display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px;
+    align-items: center; gap: 10px; margin-top: 8px;
+}
+.ha-temp-step {
+    width: 44px; height: 44px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 20px; font-weight: 600; color: var(--text-primary);
+    background: rgba(255, 255, 255, .06);
+    border: 1px solid rgba(255, 255, 255, .10);
+    cursor: pointer; transition: background .16s, transform .16s;
+}
+.ha-temp-step:hover { background: rgba(255, 255, 255, .11); }
+.ha-temp-step:active { transform: scale(.93); }
+.ha-temp-step[disabled] { opacity: .4; cursor: not-allowed; }
+.ha-temp-copy { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
+.ha-temp-value {
+    font-size: 46px; font-weight: 700; line-height: 1;
+    letter-spacing: -.05em; font-variant-numeric: tabular-nums;
+    color: var(--accent);
+}
+.ha-temp-value .degree { font-size: 22px; font-weight: 650; }
+.ha-temp-current { font-size: 11px; color: var(--text-secondary); }
+
+/* ── 模式/预设：复用 .bento-chip，此处只管排布 ── */
+.ha-detail-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin-top: 6px; }
+.ha-chip-row { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 6px; }
+.ha-detail-select { width: 100%; margin-top: 6px; }
+.ha-detail-track { font-size: 15px; font-weight: 650; margin-top: 4px; }
+.ha-detail-artist { font-size: 11.5px; color: var(--text-secondary); margin-top: 2px; }
+
+/* ── 信息表 ── */
+.ha-info-row {
+    display: flex; align-items: baseline; justify-content: space-between;
+    gap: 14px; padding: 5px 0; border-bottom: 1px solid rgba(255, 255, 255, .05);
+    font-size: 11.5px;
+}
+.ha-info-row:last-child { border-bottom: 0; }
+.ha-info-label { color: var(--text-secondary); flex: 0 0 auto; }
+.ha-info-value {
+    color: var(--text-primary); text-align: right; min-width: 0;
+    word-break: break-all;
+    font-family: "SF Mono", Consolas, monospace; font-size: 11px;
+}
+
+@media (max-width: 640px) {
+    .ha-detail-hero { margin-top: 10px; }
+    .ha-detail-value { font-size: 26px; }
+    .ha-temp-value { font-size: 40px; }
+    .ha-detail-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ha-info-row { font-size: 11px; }
+}

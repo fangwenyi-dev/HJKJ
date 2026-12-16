@@ -1,6 +1,6 @@
 # 慧尖 LoRa 网关一体化插件
 
-[![version](https://img.shields.io/badge/version-v2.3.1-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.3.1)
+[![version](https://img.shields.io/badge/version-v2.3.2-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.3.2)
 
 慧尖开窗器 LoRa 网关的 Home Assistant 一体化插件：**内置 Mosquitto Broker（端口 2022）+ mDNS 广播 + 网关集成 + 管理 Web UI + 小程序局域网直连**，装一个插件即可获得全部能力，无需再装官方 MQTT 加载项。
 
@@ -141,6 +141,13 @@ broker，单 broker 即全家桶，**无需共存桥**。
 **v2.3.1**：场景/快捷按房间筛选（全屋全局开/关窗按钮只留在全屋）；手机端
 按 Apple 风格收紧顶部网关、隐藏顶部配对入口（仍从网关面板上配对）、房间标签/
 场景/网关横向滑动，空调卡改为紧凑横排。
+
+**v2.3.2**：Web/手机同一套紧凑密度——房间标题与「2 台网关 · 13 台开窗器 ·
+11 台其他 HA 设备」并排一行；手机顶部状态四项一屏显示、网关改双列、场景改
+自适应网格（不再留轮播残片）；手机开窗器卡高度由 217px 收到 183px（主控
+圆钮改为正圆，390px 下 44×44）。桌面端网关瓦片改为「名称 · SN · 设备数 ·
+状态」单行，顶部概览约 135px。**其它 HA 设备支持点开详情**：灯可调亮度/
+色温/效果，空调可调温度/模式/风速/摆风/预设，媒体与传感器给读数与信息区。
 
 ## 局域网安全边界（交付前请读）
 
