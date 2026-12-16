@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-import pytest
 
 from custom_components.window_controller_gateway import ha_bridge, hub_client
 from custom_components.window_controller_gateway.hub_client import HubClient
