@@ -159,6 +159,18 @@ _MSG_TOO_LONG = "newToken too long"
 _MSG_BAD_CHARS = "newToken invalid chars (A-Za-z0-9_- only)"
 _MSG_OLD_MISMATCH = "old token mismatch"
 
+# 集成条目在用户没改名前会取到这些通用标题：全部网关同名比「网关 尾4」更不可用，
+# 所以命中这里就继续往下退（见 _gateway_display_name 的取值链）。
+_GENERIC_GATEWAY_TITLES = frozenset({
+    "慧尖网关",
+    "慧尖 LoRa 网关",
+    "慧尖 LoRa 网关集成",
+    "慧尖开窗器网关",
+    "HuiJian Gateway",
+    "HuiJian LoRa Gateway",
+})
+
+
 # 空闲续期只认这些**已识别的业务命令**（v1.8.4 审计 B-2）。判据不能是"能解析成对象"：
 # 默认令牌公开在本仓，同网段主机发 `{"cmd":"x"}` 这种 12 字节的未知命令也能永久占槽，
 # 挤掉真小程序（占满 WS_MAX_CLIENTS ⇒ 503）。这张表与 handle_json_message 的分派链
@@ -618,12 +630,26 @@ class WsGatewayServer:
         return payload
 
     def _gateway_display_name(self, gw_sn: str, data: Dict[str, Any]) -> str:
-        """网关显示名：HA 设备名（用户改名优先） > 配置条目名 > 「网关 尾4」。
+        """网关显示名：**集成条目标题（与 Web 面板同一字段）** > HA 设备名 > 「网关 尾4」。
 
-        与子设备同一口径（v1.4.37 定案：HA 注册表 name_by_user 优先）。取不到
-        一律退条目名，绝不让装饰字段打穿 gateway_list —— 名字丢了只是显示难看，
-        列表丢了小程序会以为网关全没了。
+        取值链的第二版（v2.3.5 修）把顺序调过来了——真机实测：用户在 HA 集成卡片上
+        把条目改名成「展厅网关」，Web 面板立刻显示「展厅网关」，而小程序显示
+        「网关 123f」。原因是本函数原先只查 HA 设备注册表与 options 里的
+        gateway_name，**漏了 entry.title**，而 Web 面板（huijian.js:1154）用的正是
+        `entry.title`。同一件事两处口径不一致，用户就会看到两个名字。
+
+        通用名过滤：用户没起名时条目标题对所有网关都一样（「慧尖网关」…），照抄会让
+        两台网关显示成同一个名字，比「网关 尾4」更不可用 ⇒ 命中 _GENERIC_GATEWAY_TITLES
+        就继续往下退。
         """
+        manager = data.get("device_manager")
+        # ① 集成条目标题 —— Web 面板的同一字段
+        entry_title = getattr(getattr(manager, "entry", None), "title", None)
+        if isinstance(entry_title, str) and entry_title.strip():
+            cleaned = entry_title.strip()
+            if cleaned not in _GENERIC_GATEWAY_TITLES:
+                return cleaned
+        # ② HA 设备注册表里用户单独给这台设备改的名（比条目名更细）
         try:
             from homeassistant.helpers import device_registry as dr
 
@@ -631,7 +657,6 @@ class WsGatewayServer:
 
             registry = dr.async_get(self.hass)
             if registry is not None:
-                manager = data.get("device_manager")
                 entry = getattr(manager, "entry", None)
                 entry_id = getattr(entry, "entry_id", None)
                 device = get_device_by_sn(registry, gw_sn, entry_id)
@@ -639,9 +664,12 @@ class WsGatewayServer:
                     name = (getattr(device, "name_by_user", None)
                             or getattr(device, "name", None))
                     if isinstance(name, str) and name.strip():
-                        return name.strip()
+                        cleaned = name.strip()
+                        if cleaned not in _GENERIC_GATEWAY_TITLES:
+                            return cleaned
         except Exception:  # noqa: BLE001 - 名字是装饰面，取不到就退回条目名
             pass
+        # ③ 配置项里显式给的网关名
         entry_name = data.get("gateway_name")
         if isinstance(entry_name, str) and entry_name.strip():
             return entry_name.strip()

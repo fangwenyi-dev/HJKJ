@@ -371,3 +371,62 @@ class TestRealImportPath:
         assert set(["devices", "scenes", "areas"]).issubset(set(out.keys()))
         # 替身没有任何 HA 注册表 ⇒ 必然降级，但**不许抛**
         assert out.get("error") == "unavailable"
+
+class TestGatewayNameChain:
+    """网关名与 Web 面板同一字段。
+
+    真机踩到：Web 显示「展厅网关」、小程序显示「网关 123f」——因为我第一版取值链
+    只查了 HA 设备注册表与 options.gateway_name，漏了用户真正会改的那个名字
+    （集成条目 entry.title），而那正是 Web 面板用的字段。
+    """
+
+    def _server(self):
+        from custom_components.window_controller_gateway.ws_gateway import WsGatewayServer
+
+        srv = object.__new__(WsGatewayServer)
+        srv.hass = SimpleNamespace()
+        return srv
+
+    def _data(self, title=None, gateway_name=None, dev_name=None):
+        entry = SimpleNamespace(entry_id="e1", title=title) if title is not None else None
+        manager = SimpleNamespace(entry=entry)
+        return {"device_manager": manager, "gateway_name": gateway_name}, entry, dev_name
+
+    def test_entry_title_beats_device_registry(self, monkeypatch):
+        """条目名优先于设备注册表名——与 Web 面板同一口径。
+
+        反过来说也行，但两处必须一致：Web（huijian.js:1154）只认 entry.title，
+        所以小程序这边让别的字段盖住它，就必然出现"Web 叫展厅网关、小程序叫别的"。
+        """
+        srv = self._server()
+        data, _entry, _ = self._data(title="展厅网关")
+        fake_dev = SimpleNamespace(name_by_user="慧尖网关 123f", name="慧尖网关 123f")
+        monkeypatch.setattr(
+            "custom_components.window_controller_gateway.ws_gateway.get_device_by_sn",
+            lambda *a, **k: fake_dev, raising=False)
+        assert srv._gateway_display_name("10012250123f", data) == "展厅网关"
+
+    def test_entry_title_wins_over_sn_tail(self, monkeypatch):
+        srv = self._server()
+        data, _entry, _ = self._data(title="展厅网关")
+        monkeypatch.setattr(
+            "custom_components.window_controller_gateway.ws_gateway.dr", None, raising=False)
+        got = srv._gateway_display_name("10012250123f", data)
+        assert got == "展厅网关", "用户改了集成条目名，小程序应显示同一个名字"
+
+    def test_generic_title_falls_back_to_sn_tail(self, monkeypatch):
+        """没起名时所有条目都叫「慧尖网关」——照搬会让两台网关同名。"""
+        srv = self._server()
+        data, _entry, _ = self._data(title="慧尖网关")
+        got = srv._gateway_display_name("10012250123f", data)
+        assert got == "网关 123f", "通用标题不该盖掉 SN 尾4（否则两台网关显示成同一个名字）"
+
+    def test_options_gateway_name_is_last_resort(self):
+        srv = self._server()
+        data, _entry, _ = self._data(title="慧尖网关", gateway_name="后门网关")
+        assert srv._gateway_display_name("10012250123f", data) == "后门网关"
+
+    def test_missing_everything(self):
+        srv = self._server()
+        data, _entry, _ = self._data()
+        assert srv._gateway_display_name("10012250123f", data) == "网关 123f"
