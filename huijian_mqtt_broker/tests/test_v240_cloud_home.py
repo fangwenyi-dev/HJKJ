@@ -78,6 +78,50 @@ class TestHomePayload:
         assert c.build_home_payload() is None, "增强面构建失败不许抛，也不许带空目录覆盖云端"
 
 
+class TestCloudGatewayNames:
+    """云模式的网关名：随 home 目录同一帧上行（不加 hub 调用次数）。"""
+
+    def _client(self, monkeypatch, title="展厅网关", gw_sn="10012250123f"):
+        from types import SimpleNamespace
+
+        mgr = SimpleNamespace(
+            hass=SimpleNamespace(), gateway_sn=gw_sn,
+            gateway_name="慧尖网关 " + gw_sn[-4:],
+            entry=SimpleNamespace(title=title, entry_id="e1"))
+        c = HubClient([mgr], config_dir=".", base="https://hub.invalid")
+        monkeypatch.setattr(ha_bridge, "build_snapshot",
+                            lambda _h: {"devices": [], "scenes": [], "areas": []})
+        return c
+
+    def test_home_payload_carries_gateway_names(self, monkeypatch):
+        c = self._client(monkeypatch)
+        payload = c.build_home_payload()
+        assert payload["gateways"] == [{"sn": "10012250123f", "name": "展厅网关"}]
+
+    def test_generic_entry_title_falls_back(self, monkeypatch):
+        c = self._client(monkeypatch, title="慧尖网关")
+        payload = c.build_home_payload()
+        # 通用标题过滤后落到 manager.gateway_name（默认按尾4唯一）
+        assert payload["gateways"][0]["name"] == "慧尖网关 123f"
+
+    def test_rev_changes_when_gateway_name_changes(self, monkeypatch):
+        c = self._client(monkeypatch)
+        first = c.build_home_payload()
+        m = c._managers[0]
+        m.entry.title = "办公室网关"
+        second = c.build_home_payload()
+        assert first["rev"] != second["rev"], "网关改名必须让 rev 变化（否则云通道不会重推目录）"
+
+    def test_no_gateway_sn_is_skipped(self, monkeypatch):
+        from types import SimpleNamespace
+
+        c = HubClient([SimpleNamespace(hass=SimpleNamespace())],
+                      config_dir=".", base="https://hub.invalid")
+        monkeypatch.setattr(ha_bridge, "build_snapshot",
+                            lambda _h: {"devices": [], "scenes": [], "areas": []})
+        assert c.build_home_payload()["gateways"] == []
+
+
 class TestHomeThrottle:
     def test_first_push_then_silent(self, monkeypatch):
         c = make_client(monkeypatch)

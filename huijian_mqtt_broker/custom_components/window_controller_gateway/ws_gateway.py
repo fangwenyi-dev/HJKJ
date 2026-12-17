@@ -404,6 +404,54 @@ def ha_area_name(manager: Any, device_sn: str) -> str:
 
 # ==================== 服务器 ====================
 
+def gateway_display_name(hass: Any, gw_sn: str, data: Dict[str, Any]) -> str:
+    """网关显示名：**集成条目标题（与 Web 面板同一字段）** > HA 设备名 > 「网关 尾4」。
+
+    取值链的第二版（v2.3.5 修）把顺序调过来了——真机实测：用户在 HA 集成卡片上
+    把条目改名成「展厅网关」，Web 面板立刻显示「展厅网关」，而小程序显示
+    「网关 123f」。原因是本函数原先只查 HA 设备注册表与 options 里的
+    gateway_name，**漏了 entry.title**，而 Web 面板（huijian.js:1154）用的正是
+    `entry.title`。同一件事两处口径不一致，用户就会看到两个名字。
+
+    通用名过滤：用户没起名时条目标题对所有网关都一样（「慧尖网关」…），照抄会让
+    两台网关显示成同一个名字，比「网关 尾4」更不可用 ⇒ 命中 _GENERIC_GATEWAY_TITLES
+    就继续往下退。
+    """
+    manager = data.get("device_manager")
+    # ① 集成条目标题 —— Web 面板的同一字段
+    entry_title = getattr(getattr(manager, "entry", None), "title", None)
+    if isinstance(entry_title, str) and entry_title.strip():
+        cleaned = entry_title.strip()
+        if cleaned not in _GENERIC_GATEWAY_TITLES:
+            return cleaned
+    # ② HA 设备注册表里用户单独给这台设备改的名（比条目名更细）
+    try:
+        from homeassistant.helpers import device_registry as dr
+
+        from .utils import get_device_by_sn
+
+        registry = dr.async_get(hass)
+        if registry is not None:
+            entry = getattr(manager, "entry", None)
+            entry_id = getattr(entry, "entry_id", None)
+            device = get_device_by_sn(registry, gw_sn, entry_id)
+            if device is not None:
+                name = (getattr(device, "name_by_user", None)
+                        or getattr(device, "name", None))
+                if isinstance(name, str) and name.strip():
+                    cleaned = name.strip()
+                    if cleaned not in _GENERIC_GATEWAY_TITLES:
+                        return cleaned
+    except Exception:  # noqa: BLE001 - 名字是装饰面，取不到就退回条目名
+        pass
+    # ③ 配置项里显式给的网关名
+    entry_name = data.get("gateway_name")
+    if isinstance(entry_name, str) and entry_name.strip():
+        return entry_name.strip()
+    tail = gw_sn[-4:] if isinstance(gw_sn, str) and len(gw_sn) >= 4 else gw_sn
+    return f"网关 {tail}"
+
+
 class WsGatewayServer:
     """慧尖小程序 WS-JSON 网关服务器（aiohttp，HA 事件循环内运行）。
 
@@ -630,51 +678,12 @@ class WsGatewayServer:
         return payload
 
     def _gateway_display_name(self, gw_sn: str, data: Dict[str, Any]) -> str:
-        """网关显示名：**集成条目标题（与 Web 面板同一字段）** > HA 设备名 > 「网关 尾4」。
+        """网关显示名：集成条目标题 > HA 设备名 > gateway_name > 「网关 尾4」。
 
-        取值链的第二版（v2.3.5 修）把顺序调过来了——真机实测：用户在 HA 集成卡片上
-        把条目改名成「展厅网关」，Web 面板立刻显示「展厅网关」，而小程序显示
-        「网关 123f」。原因是本函数原先只查 HA 设备注册表与 options 里的
-        gateway_name，**漏了 entry.title**，而 Web 面板（huijian.js:1154）用的正是
-        `entry.title`。同一件事两处口径不一致，用户就会看到两个名字。
-
-        通用名过滤：用户没起名时条目标题对所有网关都一样（「慧尖网关」…），照抄会让
-        两台网关显示成同一个名字，比「网关 尾4」更不可用 ⇒ 命中 _GENERIC_GATEWAY_TITLES
-        就继续往下退。
+        取值链的实现已提到模块级 gateway_display_name()——云通道的 home 目录
+        （hub_client.build_home_payload）也要带同一份网关名，两处必须同源。
         """
-        manager = data.get("device_manager")
-        # ① 集成条目标题 —— Web 面板的同一字段
-        entry_title = getattr(getattr(manager, "entry", None), "title", None)
-        if isinstance(entry_title, str) and entry_title.strip():
-            cleaned = entry_title.strip()
-            if cleaned not in _GENERIC_GATEWAY_TITLES:
-                return cleaned
-        # ② HA 设备注册表里用户单独给这台设备改的名（比条目名更细）
-        try:
-            from homeassistant.helpers import device_registry as dr
-
-            from .utils import get_device_by_sn
-
-            registry = dr.async_get(self.hass)
-            if registry is not None:
-                entry = getattr(manager, "entry", None)
-                entry_id = getattr(entry, "entry_id", None)
-                device = get_device_by_sn(registry, gw_sn, entry_id)
-                if device is not None:
-                    name = (getattr(device, "name_by_user", None)
-                            or getattr(device, "name", None))
-                    if isinstance(name, str) and name.strip():
-                        cleaned = name.strip()
-                        if cleaned not in _GENERIC_GATEWAY_TITLES:
-                            return cleaned
-        except Exception:  # noqa: BLE001 - 名字是装饰面，取不到就退回条目名
-            pass
-        # ③ 配置项里显式给的网关名
-        entry_name = data.get("gateway_name")
-        if isinstance(entry_name, str) and entry_name.strip():
-            return entry_name.strip()
-        tail = gw_sn[-4:] if isinstance(gw_sn, str) and len(gw_sn) >= 4 else gw_sn
-        return f"网关 {tail}"
+        return gateway_display_name(self.hass, gw_sn, data)
 
     def _device_list_payload(self) -> Optional[Dict[str, Any]]:
         grace = self._incomplete_grace_state()

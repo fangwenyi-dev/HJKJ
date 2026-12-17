@@ -1452,17 +1452,53 @@ class HubClient:
             "devices": list(data.get("devices") or []),
             "scenes": list(data.get("scenes") or []),
             "areas": list(data.get("areas") or []),
+            # v2.3.7：网关显示名。云模式的小程序网关列表是从设备状态聚合出来的
+            # （gw-router._refreshCloudGateways），此前没有 name 字段 ⇒ 只能退回
+            # 「网关 + SN 尾8」。名字搭这份 home 目录走同一帧（云通道不再多一次调用）。
+            "gateways": self.build_gateway_names(),
             "ts": int(time.time()),
         }
         if data.get("error"):
             payload["error"] = data["error"]
         try:
-            raw = json.dumps({k: payload[k] for k in ("devices", "scenes", "areas")},
-                             sort_keys=True, ensure_ascii=False)
+            raw = json.dumps(
+                {k: payload[k] for k in ("devices", "scenes", "areas", "gateways")},
+                sort_keys=True, ensure_ascii=False)
             payload["rev"] = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
         except Exception:  # noqa: BLE001 - 指纹只用于节流，算不出来就每轮都发
             payload["rev"] = ""
         return payload
+
+    def build_gateway_names(self) -> List[Dict[str, str]]:
+        """云通道的网关显示名：与 WS gateway_list 同一取值链（条目名 > 设备名 > 尾4）。
+
+        与 ws_gateway.gateway_display_name 共用一份实现，绝不在这里另写一条链
+        （两处口径一漂，用户就会在 Web/小程序看到两个名字）。
+        """
+        hass = self._home_hass()
+        out: List[Dict[str, str]] = []
+        try:
+            from .ws_gateway import gateway_display_name
+        except Exception:  # noqa: BLE001 - 名字是装饰面，取不到就退回尾4
+            gateway_display_name = None  # type: ignore[assignment]
+        for manager in self._managers:
+            try:
+                sn = getattr(manager, "gateway_sn", "") or ""
+                if not isinstance(sn, str) or not sn:
+                    continue
+                name = ""
+                if gateway_display_name is not None and hass is not None:
+                    data = {
+                        "device_manager": manager,
+                        "gateway_name": getattr(manager, "gateway_name", ""),
+                    }
+                    name = gateway_display_name(hass, sn, data)
+                if not isinstance(name, str) or not name.strip():
+                    name = "网关 " + sn[-4:] if len(sn) >= 4 else "网关 " + sn
+                out.append({"sn": sn, "name": name.strip()})
+            except Exception:  # noqa: BLE001 - 单个网关失败不拖垮整份目录
+                continue
+        return out
 
     def _home_for_push(self) -> Optional[Dict[str, Any]]:
         """这一帧要不要带全屋目录：内容变了且过了合并窗，或到了定期整发窗口。"""

@@ -3,6 +3,21 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.3.7] - 2026-12-17 · 云通道网关名同步（与 HA/局域网同一取值链）
+
+- 小程序走**云通道**时网关名恒为「网关 + SN 尾8」：云模式的网关列表由
+  `gw-router._refreshCloudGateways()` 从设备状态聚合出来，历来没有 `name` 字段；
+  局域网 `gateway_list` 的 `name`（2.3.3 起）只覆盖了 LAN 路径。
+- 加载项 `hub_client.build_home_payload()` 的 `home` 目录新增 `gateways: [{sn, name}]`，
+  搭同一帧上行（不增加 hub 调用次数），`rev` 指纹也纳入它 ⇒ 改 HA 网关名会触发重推。
+- 网关名取值链抽成模块级 `ws_gateway.gateway_display_name(hass, gw_sn, data)`：
+  局域网 `gateway_list` 与云 `home.gateways` 共用一份（条目标题 > HA 设备名 >
+  `gateway_name` > 「网关 尾4」），两处口径不会漂。
+- 小程序 `gw-router` 云轮询读取 `home.gateways` 填入 `_cloudGateways[].name`；
+  先刷新网关列表再 emit `home_snapshot`（页面在事件里会 refreshGateways，顺序反了
+  拿到上一轮旧名）。切云/切绑定清空名字表。
+- hub 侧无需改动（`/state` 原样返回 home 对象，v0.3.5 已支持）。
+
 ## [2.3.6] - 2026-12-16 · HA 详情面板补齐：空调可输入温度、灯光色温/效果、媒体传输控制 + 掌上端同源
 
 ### 一、空调温度支持直接输入
