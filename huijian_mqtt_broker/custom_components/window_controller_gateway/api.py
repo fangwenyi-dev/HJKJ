@@ -43,6 +43,9 @@ _HA_ENV_SENSOR_CLASSES = frozenset({
 # 发现一个你补一个"，所以给一个只读兜底卡：看得见、说人话，但不猜控制面。
 _HA_OTHER_DOMAINS = (
     "humidifier", "vacuum", "water_heater", "valve", "siren", "select", "number",
+    # v2.4.0：input_* 是真域（不是 number/select 的别名），此前漏在兜底之外，
+    # 于是"输入数值/下拉/计数器/定时器"这类辅助实体在小程序与 Web 里完全看不见。
+    "input_number", "input_select", "input_text", "counter", "timer",
 )
 # 顺带读数：switch/binary_sensor 在主实体优先里排在 sensor 前面，一台"带计量的
 # 插座"因此只剩开关、看不到功率。读数按 device_class 归一后随载荷下发。
@@ -87,6 +90,7 @@ _HA_TYPE_LABELS = {
     "button": "按钮",
     "binary_sensor": "感应器",
     "other": "其他设备",
+    "alarm": "安防",
     # 兜底域的名字（卡片副行显示"这是台加湿器"，不是笼统的"其他"）
     "humidifier": "加湿器",
     "vacuum": "扫地机",
@@ -95,11 +99,32 @@ _HA_TYPE_LABELS = {
     "siren": "警报器",
     "select": "选择器",
     "number": "数值",
+    "input_number": "数值输入",
+    "input_select": "下拉选择",
+    "input_text": "文本输入",
+    "counter": "计数器",
+    "timer": "定时器",
     "media_player": "媒体",
     "sensor": "传感器",
     "keypad": "场景面板",
     "voice": "语音终端",
 }
+# v2.4.0：安防面板只读展示（不让小程序去 arm/disarm）：HA 的
+# alarm_control_panel 多数要求 code，白名单里没有也不该有小程序侧传码的通道；
+# 硬发 arm_away 只会得到 "code required" 的失败回执。所以"看得见、看得懂"是
+# 这一版的正确边界，控制留给 HA 自己的卡片。
+_HA_ALARM_STATES = {
+    "disarmed": "已撤防",
+    "armed_home": "在家布防",
+    "armed_away": "离家布防",
+    "armed_night": "夜间布防",
+    "armed_vacation": "度假布防",
+    "arming": "布防中",
+    "pending": "待验证",
+    "disarming": "撤防中",
+    "triggered": "报警中",
+}
+
 _HA_TYPE_ORDER = {
     "climate": 0,
     "light": 1,
@@ -114,7 +139,8 @@ _HA_TYPE_ORDER = {
     "input_boolean": 10,
     "keypad": 11,
     "voice": 12,
-    "other": 13,
+    "alarm": 13,
+    "other": 14,
 }
 
 
@@ -635,6 +661,11 @@ def _ha_primary_type(hass, entities):
         return "cover"
     if "lock" in domains:
         return "lock"
+    # v2.4.0：安防面板（alarm_control_panel）此前完全不可见——它既不在十类白名单，
+    # 也进不了 other 兜底（兜底只收已知的只读域）。只读展示：HA 的 arm/disarm
+    # 多数要 code，小程序没有也不该有传码通道（见 _HA_ALARM_STATES 注释）。
+    if "alarm_control_panel" in domains:
+        return "alarm"
     if "media_player" in domains:
         return "media_player"
     if "fan" in domains:
@@ -1170,6 +1201,26 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
         })
         return base
 
+    if kind == "alarm":
+        entity = _ha_first(entities, "alarm_control_panel")
+        if entity is None:
+            return None
+        state = _ha_state_of(hass, entity.entity_id)
+        online = _ha_online(state)
+        raw = str(getattr(state, "state", "") or "")
+        base.update({
+            "id": entity.entity_id,
+            "entity_id": entity.entity_id,
+            "online": online,
+            # 文案在加载项归一（armed_away → 离家布防），前端不维护第二张表
+            "value": (_HA_ALARM_STATES.get(raw, raw) if online else "离线"),
+            "kind_label": "安防",
+            "alarm_state": raw,
+            "triggered": bool(online and raw == "triggered"),
+            "readonly": True,
+        })
+        return base
+
     if kind == "sensor":
         readings = {}
         for entity in entities:
@@ -1449,6 +1500,19 @@ def _build_ha_overview(hass) -> dict:
                 "id": entity_id,
                 "name": attrs.get("friendly_name") or entity_id,
                 "kind": "button",
+                "room": _ha_scene_room(
+                    attrs, entity_by_id, device_by_id, area_registry,
+                    entity_by_id.get(entity_id)),
+            })
+        elif entity_id.startswith("script."):
+            # v2.4.0：脚本此前**完全不可见**（场景栏只收 scene.* 与 input_button.*），
+            # 而 ha_bridge 的白名单早就支持 script.turn_on。归成"可执行卡片"，
+            # 与小程序的场景/快捷同栏，执行仍走 scene_exec → press → turn_on。
+            attrs = _ha_attrs(state)
+            scenes.append({
+                "id": entity_id,
+                "name": attrs.get("friendly_name") or entity_id,
+                "kind": "script",
                 "room": _ha_scene_room(
                     attrs, entity_by_id, device_by_id, area_registry,
                     entity_by_id.get(entity_id)),

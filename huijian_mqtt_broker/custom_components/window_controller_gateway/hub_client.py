@@ -1517,7 +1517,25 @@ class HubClient:
         self._home_rev_sent = rev
         self._home_sent_at = now
         self._home_force = False
+        # v2.4.0：记一笔"刚推过"，让 home_sync 的合并窗不要重复推同一批变化
+        try:
+            from .home_sync import note_home_pushed
+
+            note_home_pushed(self._home_hass())
+        except Exception:  # noqa: BLE001 - 记账失败不影响本帧
+            pass
         return payload
+
+    def request_home_push(self) -> None:
+        """下一帧既有 state 上行带上最新全屋目录（v2.4.0）。
+
+        成本纪律：**不新增任何调用**——只是把 `_home_force` 置位并标脏，复用
+        本来就要发的 state 帧。云侧不会因此多一次 HTTP 或一条长连。
+        """
+        if self._stopping:
+            return
+        self._home_force = True
+        self.mark_state_dirty()
 
     async def _flush_loop(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         while not self._stopping:

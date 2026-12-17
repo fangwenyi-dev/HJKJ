@@ -974,6 +974,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         except Exception as e:  # noqa: BLE001 - 云通道故障不得拖累本地与 WS
             _LOGGER.error("慧尖云 hub 通道启动失败（不影响本地功能）: %s", e, exc_info=True)
 
+        # v2.4.0：HA 侧状态变化（HA App/语音/自动化改的设备）就近推一帧全屋目录。
+        # 只借现成的长连（局域网 WS 广播 / 云的既有 state 帧），不新增任何 hub 调用。
+        try:
+            from .home_sync import async_note_entry_loaded
+
+            await async_note_entry_loaded(hass, entry.entry_id)
+        except Exception as e:  # noqa: BLE001 - 增强面启动失败只降级
+            _LOGGER.warning("全屋目录推送监听启动失败（不影响本地功能）: %s", e)
+
         _LOGGER.info("开窗器网关 [%s] 设置完成", gateway_name)
         return True
 
@@ -1179,6 +1188,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except Exception as e:  # noqa: BLE001 - 云通道故障不得拖累本地与 WS
         _LOGGER.warning("慧尖云 hub 通道状态同步失败: %s", e)
 
+    try:
+        from .home_sync import async_note_entry_unloaded
+
+        await async_note_entry_unloaded(hass, entry_id)
+    except Exception as e:  # noqa: BLE001 - 增强面故障不拦卸载
+        _LOGGER.warning("全屋目录推送监听状态同步失败: %s", e)
+
     # v1.7.34：服务注销**不在此处**（v1.7.33 曾误放这里）——reload 也走
     # unload，而 reload 时条目仍留在 config_entries 里（"剩余条目为空"恒真），
     # 每次 reload 都会把域级服务摘掉；若随后的 setup 失败
@@ -1356,6 +1372,13 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         await async_ensure_hub_client(hass)
     except Exception as e:  # noqa: BLE001 - 云通道故障不得拖累本地与 WS
         _LOGGER.warning("慧尖云 hub 通道状态同步失败（删除条目后）: %s", e)
+
+    try:
+        from .home_sync import async_note_entry_unloaded
+
+        await async_note_entry_unloaded(hass, entry.entry_id)
+    except Exception as e:  # noqa: BLE001 - 增强面故障不拦删除
+        _LOGGER.warning("全屋目录推送监听状态同步失败（删除条目后）: %s", e)
 
 
 async def _background_initialization(hass, entry_id, mqtt_handler):

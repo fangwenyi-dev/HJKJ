@@ -852,6 +852,14 @@ class WsGatewayServer:
         task = self.hass.async_create_task(self._broadcast(payload))
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
+        # v2.4.0：记一笔"刚推过"，让 home_sync 的合并窗不要重复推同一批变化
+        from .home_sync import note_home_pushed
+
+        note_home_pushed(self.hass)
+
+    def push_home_snapshot(self) -> None:
+        """对外入口：HA 侧状态变化（home_sync）也走这条，保证只有一种推法。"""
+        self._push_home_snapshot()
 
     async def _cmd_ha_control(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         """控制一台 HA 设备。准入 = 本轮快照里出现过该 entity（公开令牌下的边界）。"""
@@ -888,6 +896,10 @@ class WsGatewayServer:
         else:
             # 场景会改一批实体状态：同样推一帧新目录，界面不用等下一轮心跳
             self._push_home_snapshot()
+            # v2.4.0：灯渐亮这类过渡态 1-2s 才到位，补一帧才是最终值
+            from .home_sync import schedule_followup_push
+
+            schedule_followup_push(self.hass)
         return out
 
     async def _cmd_control(self, msg: Dict[str, Any]) -> Dict[str, Any]:

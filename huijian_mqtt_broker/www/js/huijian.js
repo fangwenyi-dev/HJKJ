@@ -1683,6 +1683,7 @@
                 voice: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/><path d="M8 21h8"/>',
                 // v2.3.9：新接入的七类 + 只读兜底
                 cover: '<path d="M4 4h16v16H4z"/><path d="M4 9h16M4 14h16"/>',
+                alarm: '<path d="M12 3 4 6v6c0 4.4 3.4 8.2 8 9 4.6-.8 8-4.6 8-9V6Z"/><path d="M12 8v5"/><path d="M12 16h.01"/>',
                 switch: '<rect x="5" y="3" width="14" height="18" rx="3"/><circle cx="12" cy="8" r="1.6"/><path d="M9 15h6"/>',
                 lock: '<rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8.5 10V7a3.5 3.5 0 0 1 7 0v3"/>',
                 fan: '<circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1.5-6 4-6s3 3.5.5 5.2M14 12c4 0 6 1.5 6 4s-3.5 3-5.2.5M12 14c0 4-1.5 6-4 6s-3-3.5-.5-5.2M10 12c-4 0-6-1.5-6-4s3.5-3 5.2-.5"/>',
@@ -1765,6 +1766,9 @@
             }
             if (d.domain === 'button') return '按一下执行';
             if (d.domain === 'binary_sensor') return d.value || (d.on ? '触发' : '正常');
+            if (d.domain === 'alarm') {
+                return (d.value || '未知') + (d.triggered === true ? ' · 报警中' : '');
+            }
             if (d.domain === 'other') {
                 return (d.kind_label || '只读') + (d.value ? (' · ' + d.value) : '');
             }
@@ -1944,6 +1948,8 @@
                 on = !!d.playing;
             } else if (domain === 'lock') {
                 on = !!d.locked;
+            } else if (domain === 'alarm') {
+                on = d.triggered === true;
             }
             var online = !!d.online;
             var room = typeof d.room === 'string' ? d.room.trim() : '';
@@ -2072,6 +2078,14 @@
                     '</div>' +
                     '<div class="sensor-sub">' + escapeHtml(d.kind_label || '只读') + '</div>' +
                 '</div>' + haReadingsHtml(d) + '</div>';
+            } else if (domain === 'alarm') {
+                // v2.4.0：安防面板只读，报警中整卡转警示色（is-on）
+                body = '<div class="bento-body"><div class="sensor-reading">' +
+                    '<div class="bento-value" style="font-size:22px;letter-spacing:-.02em">' +
+                        escapeHtml(String(d.value == null ? '—' : d.value)) + '</div>' +
+                    '<div class="sensor-sub">' +
+                        (d.triggered === true ? '正在报警' : '只读 · 在 HA 里操作') + '</div>' +
+                '</div></div>';
             }
             var attrs = ' data-room="' + escapeHtml(room) + '"' +
                 ' data-ha-type="' + escapeHtml(domain) + '"' +
@@ -2104,7 +2118,8 @@
 
         function haSceneCard(s) {
             var primary = s.kind === 'scene';
-            var action = primary ? '一键执行' : '快捷按钮';
+            // v2.4.0：脚本也是可执行卡片，文案要与"快捷按钮"区分开
+            var action = primary ? '一键执行' : (s.kind === 'script' ? '运行脚本' : '快捷按钮');
             var roomText = s.room || '全屋';
             var meta = action + ' · ' + roomText;
             return '<button class="scene-card' + (primary ? ' scene-card-primary' : ' scene-card-quick') +
@@ -2415,6 +2430,25 @@
                         entity_id: entity, brightness_pct: level
                     });
                 }, '亮度已设置');
+            } else if (target.matches('input[data-ha-cover-pos]')) {
+                // v2.4.0：窗帘开合度滑杆（此前 Web 详情只有开/合/停三颗钮）
+                var coverPos = Number(target.value);
+                if (!isFinite(coverPos)) return;
+                coverPos = Math.max(0, Math.min(100, Math.round(coverPos)));
+                haRunAction(target, function () {
+                    return haCallService('cover', 'set_cover_position', {
+                        entity_id: entity, position: coverPos
+                    });
+                }, '开合度已设为 ' + coverPos + '%');
+            } else if (target.matches('input[data-ha-fan-pct]')) {
+                var fanPct = Number(target.value);
+                if (!isFinite(fanPct)) return;
+                fanPct = Math.max(0, Math.min(100, Math.round(fanPct)));
+                haRunAction(target, function () {
+                    return haCallService('fan', 'set_percentage', {
+                        entity_id: entity, percentage: fanPct
+                    });
+                }, '风速已设为 ' + fanPct + '%');
             } else if (target.matches('input[data-ha-temp]')) {
                 // v2.3.6：空调目标温度可直接输入（此前只有 ± 步进）。
                 var tRaw = Number(target.value);
@@ -2492,9 +2526,21 @@
             var isLight = target.matches('input[data-ha-light]');
             var isKelvin = target.matches('input[data-ha-kelvin]');
             var isVolume = target.matches('input[data-ha-volume]');
-            if (!isLight && !isKelvin && !isVolume) return;
+            var isCoverPos = target.matches('input[data-ha-cover-pos]');
+            var isFanPct = target.matches('input[data-ha-fan-pct]');
+            if (!isLight && !isKelvin && !isVolume && !isCoverPos && !isFanPct) return;
             var card = haActionScope(target);
             if (!card) return;
+            if (isCoverPos || isFanPct) {
+                // v2.4.0：拖动只回显数字，松手（change）才发服务
+                var pctLabel = card.querySelector(
+                    isCoverPos ? '.cover-pos-value' : '.fan-pct-value');
+                if (pctLabel) {
+                    pctLabel.textContent = String(Math.round(Number(target.value)) || 0) + '%';
+                }
+                target.style.setProperty('--val', (Number(target.value) || 0) + '%');
+                return;
+            }
             if (isVolume) {
                 // 拖动中只回显数字与填充；真值等服务端回帧再对齐（与亮度滑杆同口径）
                 var num = card.querySelector('.media-vol-num');
@@ -3009,9 +3055,48 @@
             if (domain === 'cover') {
                 var pos = (d.position === null || d.position === undefined)
                     ? '不支持' : (Math.round(Number(d.position)) + '%');
+                var posVal = (d.position === null || d.position === undefined)
+                    ? 0 : Math.round(Number(d.position));
+                if (d.supports_position !== false) {
+                    // v2.4.0：开合度滑杆（此前只有开/合/停三颗钮，调不到 30% 这种位置）
+                    html += '<div class="sheet-sec">' +
+                        '<div class="sheet-sec-title">开合度</div>' +
+                        '<div class="ha-detail-row">' +
+                            '<div class="ha-detail-value cover-pos-value">' + posVal + '%</div>' +
+                            '<input class="bento-slider ha-detail-slider" type="range" min="0" max="100" step="1" value="' +
+                                posVal + '" style="--val:' + posVal + '%" data-ha-cover-pos="1"' +
+                                (online ? '' : ' disabled') + '>' +
+                        '</div></div>';
+                }
                 html += '<div class="sheet-sec"><div class="sheet-sec-title">行程</div>' +
                     _haInfoRow('开合度', pos) +
                     _haInfoRow('运动状态', d.moving ? '动作中' : '静止') +
+                    '</div>';
+            }
+            if (domain === 'fan') {
+                var fanPct = (d.percentage === null || d.percentage === undefined)
+                    ? -1 : Math.round(Number(d.percentage));
+                if (fanPct >= 0) {
+                    html += '<div class="sheet-sec">' +
+                        '<div class="sheet-sec-title">风速</div>' +
+                        '<div class="ha-detail-row">' +
+                            '<div class="ha-detail-value fan-pct-value">' + fanPct + '%</div>' +
+                            '<input class="bento-slider ha-detail-slider" type="range" min="0" max="100" step="10" value="' +
+                                fanPct + '" style="--val:' + fanPct + '%" data-ha-fan-pct="1"' +
+                                (online ? '' : ' disabled') + '>' +
+                        '</div></div>';
+                }
+                if (d.preset_mode) {
+                    html += '<div class="sheet-sec"><div class="sheet-sec-title">档位</div>' +
+                        _haInfoRow('当前档位', String(d.preset_mode)) + '</div>';
+                }
+            }
+            if (domain === 'alarm') {
+                // v2.4.0：安防面板只读（arm/disarm 多要 code，Web 侧也不提供绕过）
+                html += '<div class="sheet-sec"><div class="sheet-sec-title">布防状态</div>' +
+                    _haInfoRow('当前', String(d.value || '—')) +
+                    _haInfoRow('原始状态', String(d.alarm_state || '')) +
+                    (d.triggered === true ? _haInfoRow('告警', '正在报警') : '') +
                     '</div>';
             }
             return html;
@@ -3052,7 +3137,8 @@
                     '</div>';
             } else if (domain === 'cover' || domain === 'switch' || domain === 'fan' ||
                        domain === 'input_boolean' || domain === 'lock' || domain === 'button' ||
-                       domain === 'binary_sensor' || domain === 'other') {
+                       domain === 'binary_sensor' || domain === 'other' ||
+                       domain === 'alarm') {
                 // v2.3.9：新接入类型走同一套详情（动作按钮按域给，读数随载荷）
                 html = _haDetailGeneric(d);
             } else {

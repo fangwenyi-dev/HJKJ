@@ -309,6 +309,11 @@
    读数行只做小字 chip，不抢主数值的视觉层级。 */
 .bento-other { --accent: #98989d; --accent-rgb: 152, 152, 157; }
 .bento-other .bento-body { align-items: flex-end; justify-content: space-between; padding-top: 8px; }
+/* v2.4.0：安防面板——只读，但报警中要有警示色（与"整卡 is-on"配合） */
+.bento-alarm { --accent: #ff453a; --accent-rgb: 255, 69, 58; }
+.bento-alarm .bento-body { align-items: flex-end; justify-content: space-between; padding-top: 8px; }
+/* v2.4.0：详情页滑杆的实时数值（拖动时由 haHandleInput 回写，等宽数字防抖） */
+.cover-pos-value, .fan-pct-value { font-variant-numeric: tabular-nums; }
 .ha-readings { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; }
 .ha-reading {
     display: inline-flex; align-items: baseline; gap: 3px;
