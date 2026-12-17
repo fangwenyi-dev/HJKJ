@@ -305,6 +305,20 @@
 /* 未知 / 暂不支持控制的实体：保留只读摘要与 HA 入口。 */
 .bento-unknown { --accent: #98989d; --accent-rgb: 152, 152, 157; }
 .bento-unknown .bento-body { align-items: flex-end; justify-content: space-between; padding-top: 8px; }
+/* v2.3.9：加载项兜底的只读卡（加湿器/扫地机/热水器…）与卡片上的"顺带读数"。
+   读数行只做小字 chip，不抢主数值的视觉层级。 */
+.bento-other { --accent: #98989d; --accent-rgb: 152, 152, 157; }
+.bento-other .bento-body { align-items: flex-end; justify-content: space-between; padding-top: 8px; }
+.ha-readings { display: flex; flex-wrap: wrap; gap: 5px; justify-content: flex-end; }
+.ha-reading {
+    display: inline-flex; align-items: baseline; gap: 3px;
+    padding: 2px 7px; border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, .1);
+    background: rgba(255, 255, 255, .06);
+    color: rgba(235, 235, 245, .72);
+    font-size: 10px; line-height: 1.5; white-space: nowrap;
+}
+.ha-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ha-link {
     display: inline-flex; align-items: center; gap: 4px; min-height: 32px;
     padding: 0 10px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, .11);

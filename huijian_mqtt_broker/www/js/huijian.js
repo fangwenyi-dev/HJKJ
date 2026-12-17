@@ -1681,6 +1681,15 @@
                 scene: '<path d="m12 3 1.6 4.8L18 9.5l-4.4 1.7L12 16l-1.6-4.8L6 9.5l4.4-1.7Z"/><path d="m19 15 .7 2.1 2.1.7-2.1.7L19 20.5l-.7-2.1-2.1-.7 2.1-.7Z"/>',
                 keypad: '<path d="m12 3 1.6 4.8L18 9.5l-4.4 1.7L12 16l-1.6-4.8L6 9.5l4.4-1.7Z"/><path d="m19 15 .7 2.1 2.1.7-2.1.7L19 20.5l-.7-2.1-2.1-.7 2.1-.7Z"/>',
                 voice: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/><path d="M8 21h8"/>',
+                // v2.3.9：新接入的七类 + 只读兜底
+                cover: '<path d="M4 4h16v16H4z"/><path d="M4 9h16M4 14h16"/>',
+                switch: '<rect x="5" y="3" width="14" height="18" rx="3"/><circle cx="12" cy="8" r="1.6"/><path d="M9 15h6"/>',
+                lock: '<rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8.5 10V7a3.5 3.5 0 0 1 7 0v3"/>',
+                fan: '<circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1.5-6 4-6s3 3.5.5 5.2M14 12c4 0 6 1.5 6 4s-3.5 3-5.2.5M12 14c0 4-1.5 6-4 6s-3-3.5-.5-5.2M10 12c-4 0-6-1.5-6-4s3.5-3 5.2-.5"/>',
+                button: '<circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.2"/>',
+                input_boolean: '<rect x="3" y="7" width="18" height="10" rx="5"/><circle cx="16" cy="12" r="2.2"/>',
+                binary_sensor: '<path d="M3 12h4l2-5 3 10 2.5-5H21"/>',
+                other: '<circle cx="12" cy="12" r="3"/><path d="M12 4v3M12 17v3M4 12h3M17 12h3M6.3 6.3l2.1 2.1M15.6 15.6l2.1 2.1M17.7 6.3l-2.1 2.1M8.4 15.6l-2.1 2.1"/>',
                 default: '<circle cx="12" cy="12" r="8"/>'
             };
             return '<svg viewBox="0 0 24 24" aria-hidden="true">' +
@@ -1690,6 +1699,9 @@
         var HA_POWER_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9"/><path d="M7.2 6.8a7 7 0 1 0 9.6 0"/></svg>';
         var HA_PLAY_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7Z"/></svg>';
         var HA_PAUSE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg>';
+        // v2.3.9：窗帘开合 / 门锁两枚动作图标（24×24 描边，与上面同一风格）
+        var HA_TOGGLE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13l-3-3M20 16H7l3 3"/></svg>';
+        var HA_LOCK_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8.5 10V7a3.5 3.5 0 0 1 7 0v3"/></svg>';
 
         // v2.3.4 媒体控制图标（与 HA_POWER_SVG 同风格：24×24 描边/填充混排）
         var HA_PREV_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M19 5.6v12.8c0 .8-.9 1.3-1.6.9l-9.1-6.4a1 1 0 0 1 0-1.7l9.1-6.4c.7-.5 1.6 0 1.6.8Z"/></svg>';
@@ -1735,7 +1747,40 @@
             if (d.domain === 'sensor') return '只读';
             if (d.domain === 'keypad') return '场景面板';
             if (d.domain === 'voice') return '语音终端';
+            // v2.3.9：新接入类型的状态文案（此前一律落到 type_label，卡片看不出开没开）
+            if (d.domain === 'cover') {
+                if (d.moving) return '动作中';
+                return d.on ? '已打开' : '已关闭';
+            }
+            if (d.domain === 'switch') return d.on ? '已开' : '已关';
+            if (d.domain === 'fan') {
+                if (!d.on) return '已关';
+                var pct = (d.percentage === null || d.percentage === undefined) ? -1 : Number(d.percentage);
+                return pct >= 0 ? ('运行中 · ' + Math.round(pct) + '%') : '运行中';
+            }
+            if (d.domain === 'input_boolean') return d.on ? '开' : '关';
+            if (d.domain === 'lock') {
+                if (d.lock_state === 'jammed') return '卡住';
+                return d.locked ? '已上锁' : '未上锁';
+            }
+            if (d.domain === 'button') return '按一下执行';
+            if (d.domain === 'binary_sensor') return d.value || (d.on ? '触发' : '正常');
+            if (d.domain === 'other') {
+                return (d.kind_label || '只读') + (d.value ? (' · ' + d.value) : '');
+            }
             return d.type_label || '设备';
+        }
+
+        /** v2.3.9：设备上"顺带"的读数（插座功率、门磁电量…），加载项已归一好。 */
+        function haReadingsHtml(d) {
+            var list = Array.isArray(d.readings) ? d.readings : [];
+            if (!list.length) return '';
+            var chips = list.map(function (r) {
+                return '<span class="ha-reading">' + escapeHtml(String(r.label || '')) +
+                    ' ' + escapeHtml(String(r.value == null ? '—' : r.value)) +
+                    escapeHtml(String(r.unit || '')) + '</span>';
+            }).join('');
+            return '<div class="ha-readings">' + chips + '</div>';
         }
 
         function haClimateDial(d) {
@@ -1889,8 +1934,17 @@
             var typeClass = domain === 'media_player' ? 'media' : domain;
             var layout = domain === 'climate' ? ' bento-climate' :
                 ((domain === 'light' || domain === 'media_player') ? ' bento-wide' : '');
-            var on = domain === 'light' || domain === 'climate' ? !!d.on :
-                (domain === 'media_player' ? !!d.playing : false);
+            // v2.3.9：新类型也要有"亮起态"，否则开关/窗帘/门锁卡片永远灰着。
+            var on = false;
+            if (domain === 'light' || domain === 'climate' || domain === 'switch' ||
+                domain === 'fan' || domain === 'input_boolean' || domain === 'cover' ||
+                domain === 'binary_sensor') {
+                on = !!d.on;
+            } else if (domain === 'media_player') {
+                on = !!d.playing;
+            } else if (domain === 'lock') {
+                on = !!d.locked;
+            }
             var online = !!d.online;
             var room = typeof d.room === 'string' ? d.room.trim() : '';
             var roomChip = '<span class="room-chip' + (room ? '' : ' unassigned') + '">' +
@@ -1904,6 +1958,26 @@
                 action = '<button class="bento-round" type="button" aria-label="' +
                     (d.playing ? '暂停' : '播放') + escapeHtml(d.name) + '" data-ha-media="1"' +
                     (online ? '' : ' disabled') + '>' + (d.playing ? HA_PAUSE_SVG : HA_PLAY_SVG) + '</button>';
+            } else if (domain === 'switch' || domain === 'fan' || domain === 'input_boolean') {
+                // v2.3.9：开关/风扇/虚拟开关走 homeassistant.toggle（跨域通用），
+                // 别再套 light.turn_on——那对 switch 实体必然失败。
+                action = '<button class="bento-power" type="button" aria-pressed="' + on +
+                    '" aria-label="' + (on ? '关闭' : '打开') + escapeHtml(d.name) +
+                    '" data-ha-cmd="toggle"' + (online ? '' : ' disabled') + '>' + HA_POWER_SVG + '</button>';
+            } else if (domain === 'cover') {
+                action = '<button class="bento-round" type="button" aria-label="' +
+                    (d.moving ? '停止' : '开合') + escapeHtml(d.name) + '" data-ha-cmd="' +
+                    (d.moving ? 'stop' : 'toggle') + '"' + (online ? '' : ' disabled') + '>' +
+                    HA_TOGGLE_SVG + '</button>';
+            } else if (domain === 'lock') {
+                action = '<button class="bento-round" type="button" aria-label="' +
+                    (d.locked ? '开锁' : '上锁') + escapeHtml(d.name) + '" data-ha-cmd="' +
+                    (d.locked ? 'unlock' : 'lock') + '"' + (online ? '' : ' disabled') + '>' +
+                    HA_LOCK_SVG + '</button>';
+            } else if (domain === 'button') {
+                action = '<button class="bento-round" type="button" aria-label="触发' +
+                    escapeHtml(d.name) + '" data-ha-cmd="press"' + (online ? '' : ' disabled') + '>' +
+                    HA_PLAY_SVG + '</button>';
             }
             var body = '';
             if (domain === 'light') {
@@ -1942,6 +2016,62 @@
             } else if (domain === 'voice') {
                 body = '<div class="bento-body"><div class="bento-value" style="font-size:22px;letter-spacing:-.03em">' +
                     (online ? '在线' : '离线') + '</div></div>';
+            } else if (domain === 'cover') {
+                // v2.3.9：有位置就报百分比 + 打开/关闭两颗钮；只能开合的电机不画假滑杆。
+                var coverPos = (d.position === null || d.position === undefined) ? null : Number(d.position);
+                body = '<div class="bento-body cover-body">' +
+                    '<div class="cover-copy">' +
+                        '<div class="bento-value">' + (coverPos === null
+                            ? escapeHtml(d.moving ? '动作中' : (d.on ? '已打开' : '已关闭'))
+                            : (Math.round(coverPos) + '<span class="unit">%</span>')) + '</div>' +
+                        '<div class="sensor-sub">' + escapeHtml(haSubText(d)) + '</div>' +
+                    '</div>' +
+                    '<div class="cover-actions">' +
+                        '<button class="lock-button" type="button" data-ha-cmd="open"' +
+                            (online ? '' : ' disabled') + '>打开</button>' +
+                        '<button class="lock-button" type="button" data-ha-cmd="close"' +
+                            (online ? '' : ' disabled') + '>关闭</button>' +
+                    '</div>' +
+                '</div>';
+            } else if (domain === 'switch' || domain === 'input_boolean') {
+                body = '<div class="bento-body">' +
+                    '<div class="bento-value">' + (d.on ? '已开' : '已关') + '</div>' +
+                    haReadingsHtml(d) +
+                '</div>';
+            } else if (domain === 'fan') {
+                var fanPct = (d.percentage === null || d.percentage === undefined)
+                    ? -1 : Number(d.percentage);
+                body = '<div class="bento-body">' +
+                    '<div class="bento-value">' + (!d.on ? '已关' : (fanPct >= 0
+                        ? (Math.round(fanPct) + '<span class="unit">%</span>') : '运行中')) + '</div>' +
+                    haReadingsHtml(d) +
+                '</div>';
+            } else if (domain === 'lock') {
+                body = '<div class="bento-body lock-body">' +
+                    '<div class="lock-state">' + (d.locked ? '已上锁'
+                        : (d.lock_state === 'jammed' ? '卡住' : '未上锁')) +
+                        '<small>' + escapeHtml(String(d.lock_state || '')) + '</small>' +
+                    '</div>' +
+                    haReadingsHtml(d) +
+                '</div>';
+            } else if (domain === 'binary_sensor') {
+                body = '<div class="bento-body"><div class="sensor-reading">' +
+                    '<div class="bento-value" style="font-size:22px;letter-spacing:-.02em">' +
+                        escapeHtml(String(d.value == null ? '—' : d.value)) + '</div>' +
+                    '<div class="sensor-sub">' + escapeHtml(d.kind_label || '感应器') + '</div>' +
+                '</div>' + haReadingsHtml(d) + '</div>';
+            } else if (domain === 'button') {
+                body = '<div class="bento-body"><div class="sensor-reading">' +
+                    '<div class="sensor-sub">按一下执行（无状态）</div>' +
+                '</div></div>';
+            } else if (domain === 'other') {
+                // 兜底只读卡：加湿器/扫地机/热水器这类至少"看得见 + 说人话"
+                body = '<div class="bento-body"><div class="sensor-reading">' +
+                    '<div class="bento-value">' + escapeHtml(String(d.value == null ? '—' : d.value)) +
+                        (d.unit ? '<span class="unit">' + escapeHtml(String(d.unit)) + '</span>' : '') +
+                    '</div>' +
+                    '<div class="sensor-sub">' + escapeHtml(d.kind_label || '只读') + '</div>' +
+                '</div>' + haReadingsHtml(d) + '</div>';
             }
             var attrs = ' data-room="' + escapeHtml(room) + '"' +
                 ' data-ha-type="' + escapeHtml(domain) + '"' +
@@ -2103,7 +2233,7 @@
             var target = event.target && event.target.closest ? event.target.closest(
                 '[data-ha-power],[data-ha-mode],[data-ha-temp-step],[data-ha-preset-mode],[data-ha-media],' +
                 '[data-ha-media-prev],[data-ha-media-next],[data-ha-media-mute],[data-ha-media-source],[data-ha-volume],' +
-                '[data-ha-shuffle],[data-ha-repeat],[data-ha-temp]') : null;
+                '[data-ha-shuffle],[data-ha-repeat],[data-ha-temp],[data-ha-cmd]') : null;
             if (!target) return;
             // v2.3.2：卡片与详情面板同一套动作解析。面板不在卡片里（body 级单例，
             // 见 ensureHaDetailSheet），所以上下文元素要按作用域取，不能只认 .ha-device。
@@ -2125,6 +2255,37 @@
                         entity_id: entity
                     });
                 }, powerDomain === 'media_player' ? '播放/暂停已发送' : (on ? '已关闭' : '已开启'));
+                return;
+            }
+            // v2.3.9：窗帘/门锁/按钮/开关这一类"动作词"统一走这里。
+            // 服务域从卡片的 data-ha-type 取，服务名只从这张固定表里选——
+            // 与 ha_bridge 的白名单同口径，别在这里接受任意 service 字符串。
+            if (target.hasAttribute('data-ha-cmd')) {
+                var cmd = String(target.getAttribute('data-ha-cmd') || '');
+                var cmdDomain = card.getAttribute('data-ha-type') || '';
+                var cmdTable = {
+                    toggle: { service: 'toggle', label: '已切换' },
+                    open: { service: 'open_cover', label: '正在打开' },
+                    close: { service: 'close_cover', label: '正在关闭' },
+                    stop: { service: 'stop_cover', label: '已停止' },
+                    lock: { service: 'lock', label: '已上锁' },
+                    unlock: { service: 'unlock', label: '已开锁' },
+                    press: { service: 'press', label: '已触发' }
+                };
+                var cmdSpec = cmdTable[cmd];
+                if (!cmdSpec) return;
+                var serviceDomain = 'homeassistant';
+                if (cmd === 'open' || cmd === 'close' || cmd === 'stop' ||
+                    (cmd === 'toggle' && cmdDomain === 'cover')) {
+                    serviceDomain = 'cover';
+                } else if (cmd === 'lock' || cmd === 'unlock') {
+                    serviceDomain = 'lock';
+                } else if (cmd === 'press') {
+                    serviceDomain = cmdDomain === 'input_button' ? 'input_button' : 'button';
+                }
+                haRunAction(target, function () {
+                    return haCallService(serviceDomain, cmdSpec.service, { entity_id: entity });
+                }, cmdSpec.label);
                 return;
             }
             if (target.hasAttribute('data-ha-media')) {
@@ -2538,12 +2699,17 @@
                     ' aria-label="' + (d.playing ? '暂停' : '播放') + escapeHtml(d.name || '') + '"' +
                     ' data-ha-media="1"' + (d.online ? '' : ' disabled') + '>' +
                     (d.playing ? HA_PAUSE_SVG : HA_PLAY_SVG) + '</button>';
-            } else {
+            } else if (d.domain === 'light' || d.domain === 'climate') {
                 heroBtn = '<button class="ha-detail-power' + (d.on ? ' is-on' : '') + '" type="button"' +
                     ' aria-pressed="' + (d.on ? 'true' : 'false') + '"' +
                     ' aria-label="' + (d.on ? '关闭' : '打开') + escapeHtml(d.name || '') + '"' +
                     ' data-ha-power="1"' + (d.online ? '' : ' disabled') + '>' +
                     HA_POWER_SVG + '</button>';
+            } else {
+                // v2.3.9：窗帘/门锁/开关/风扇/传感器没有统一的"电源"语义。此前这里
+                // 一律画电源键，而动作处理器对未知域默认发 light.turn_on——点下去
+                // 必然失败。这几类改用各自的动作按钮（见 _haDetailActions）。
+                heroBtn = '';
             }
             return '<div class="sheet-head">' +
                     '<div class="sheet-head-main">' +
@@ -2806,6 +2972,51 @@
             return html;
         }
 
+        /** v2.3.9：新接入类型共用的详情页（状态 + 动作 + 读数），只读类型不画假按钮。 */
+        function _haDetailGeneric(d) {
+            var domain = d.domain || '';
+            var online = !!d.online;
+            var html = _haDetailHead(d, online ? haSubText(d) : '不可用');
+            var actions = [];
+            if (domain === 'cover') {
+                actions = [['open', '打开'], ['close', '关闭'], ['stop', '停止']];
+            } else if (domain === 'lock') {
+                actions = d.locked ? [['unlock', '开锁']] : [['lock', '上锁']];
+            } else if (domain === 'switch' || domain === 'fan' || domain === 'input_boolean') {
+                actions = [['toggle', d.on ? '关闭' : '打开']];
+            } else if (domain === 'button') {
+                actions = [['press', '按下执行']];
+            }
+            if (actions.length) {
+                html += '<div class="sheet-sec">' +
+                    '<div class="sheet-sec-title">操作</div>' +
+                    '<div class="ha-detail-actions">' +
+                    actions.map(function (pair) {
+                        return '<button class="lock-button" type="button" data-ha-cmd="' + pair[0] + '"' +
+                            (online ? '' : ' disabled') + '>' + escapeHtml(pair[1]) + '</button>';
+                    }).join('') +
+                    '</div></div>';
+            }
+            var readings = Array.isArray(d.readings) ? d.readings : [];
+            if (readings.length) {
+                html += '<div class="sheet-sec"><div class="sheet-sec-title">读数</div>' +
+                    readings.map(function (r) {
+                        return _haInfoRow(String(r.label || ''),
+                            String(r.value == null ? '' : r.value) + String(r.unit || ''));
+                    }).join('') +
+                    '</div>';
+            }
+            if (domain === 'cover') {
+                var pos = (d.position === null || d.position === undefined)
+                    ? '不支持' : (Math.round(Number(d.position)) + '%');
+                html += '<div class="sheet-sec"><div class="sheet-sec-title">行程</div>' +
+                    _haInfoRow('开合度', pos) +
+                    _haInfoRow('运动状态', d.moving ? '动作中' : '静止') +
+                    '</div>';
+            }
+            return html;
+        }
+
         function renderHaDetail() {
             const panel = document.getElementById('haDetailPanel');
             const d = _haDetailId ? haDeviceByEntity(_haDetailId) : null;
@@ -2839,6 +3050,11 @@
                             '<span class="unit">' + escapeHtml(String(d.unit || '')) + '</span></div>' +
                         (d.sub ? '<div class="sheet-tip">' + escapeHtml(d.sub) + '</div>' : '') +
                     '</div>';
+            } else if (domain === 'cover' || domain === 'switch' || domain === 'fan' ||
+                       domain === 'input_boolean' || domain === 'lock' || domain === 'button' ||
+                       domain === 'binary_sensor' || domain === 'other') {
+                // v2.3.9：新接入类型走同一套详情（动作按钮按域给，读数随载荷）
+                html = _haDetailGeneric(d);
             } else {
                 // keypad / voice / 未知类型：只读信息，不伪造控制。
                 html = _haDetailHead(d, d.online ? '在线' : '不可用');

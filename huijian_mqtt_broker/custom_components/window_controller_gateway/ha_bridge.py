@@ -18,6 +18,7 @@ pair_ack / unbind_ack / set_token_ack / error / pong。
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any, Dict, Optional, Tuple
@@ -80,6 +81,51 @@ def clear_cache(hass=None) -> None:
         _snapshot_cache.clear()
     else:
         _snapshot_cache.pop(id(hass), None)
+
+
+# v2.3.9：控制后的"状态收敛"上限。
+#
+# 根因（2026-12-17 审计）：async_control 在**下发服务之前**先 build_snapshot 做
+# 准入校验，这次构建会把「控制前」的状态写进 20s 缓存；服务调用又是非阻塞的。
+# 于是紧接着 get_home（小程序收到回执就回拉）读到的是控制前的快照，界面先翻对
+# 又被顶回旧值，得等 60s 心跳才纠正——正是用户报的"开关状态不同步"。
+#
+# 修法：命令下发后等这个实体真的发出 state_changed（上限 1.5s），再作废缓存。
+# 回执因此代表"状态已生效"，客户端随后拉到的一定是新值。
+STATE_SETTLE_TIMEOUT = 1.5
+
+# 这几类没有"状态"语义可等（scene/script/button 触发后实体状态不按开关语义走），
+# 等 state_changed 只会白等到超时，直接作废缓存即可。
+_NO_SETTLE_DOMAINS = frozenset({
+    "scene", "script", "button", "input_button",
+})
+
+
+async def _await_state_settled(hass, entity_id: str, timeout: float) -> bool:
+    """等这个实体发出一次 state_changed；超时返回 False（不抛、不阻塞更久）。"""
+    settled = asyncio.Event()
+
+    def _on_change(event) -> None:
+        data = getattr(event, "data", None) or {}
+        if data.get("entity_id") == entity_id:
+            settled.set()
+
+    unsubscribe = None
+    try:
+        unsubscribe = hass.bus.async_listen("state_changed", _on_change)
+    except Exception:  # noqa: BLE001 - 测试/裁剪过的 hass 没有 bus：按未收敛处理
+        return False
+    try:
+        await asyncio.wait_for(settled.wait(), timeout)
+        return True
+    except asyncio.TimeoutError:
+        return False
+    finally:
+        if unsubscribe is not None:
+            try:
+                unsubscribe()
+            except Exception:  # noqa: BLE001 - 退订失败不该影响回执
+                pass
 
 
 def allowed_entities(snapshot: Dict[str, Any]) -> set:
@@ -352,4 +398,9 @@ async def async_control(hass, entity_id: str, action: str,
         _LOGGER.warning("全屋设备控制失败 %s.%s(%s): %s",
                         service_domain, service, entity_id, e)
         return False, "control failed"
+    # 等状态真的变了再作废缓存：这样 ack 之后的 get_home 拿到的是新状态，
+    # 而不是控制前那份（否则界面会被顶回旧值，见 STATE_SETTLE_TIMEOUT 注释）。
+    if entity_id.split(".", 1)[0] not in _NO_SETTLE_DOMAINS:
+        await _await_state_settled(hass, entity_id, STATE_SETTLE_TIMEOUT)
+    clear_cache(hass)
     return True, ""

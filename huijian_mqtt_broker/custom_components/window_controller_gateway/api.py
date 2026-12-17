@@ -38,6 +38,24 @@ _HA_ENV_SENSOR_CLASSES = frozenset({
     "temperature", "humidity", "illuminance", "co2", "pm25", "pm10",
     "pressure", "volatile_organic_compounds",
 })
+# v2.3.9：发现层的兜底域。加湿器/扫地机/热水器/阀门/警报器这类设备此前**完全
+# 不可见**（不在任何白名单里，_ha_primary_type 直接 None）。用户明确要求"别让我
+# 发现一个你补一个"，所以给一个只读兜底卡：看得见、说人话，但不猜控制面。
+_HA_OTHER_DOMAINS = (
+    "humidifier", "vacuum", "water_heater", "valve", "siren", "select", "number",
+)
+# 顺带读数：switch/binary_sensor 在主实体优先里排在 sensor 前面，一台"带计量的
+# 插座"因此只剩开关、看不到功率。读数按 device_class 归一后随载荷下发。
+_HA_AUX_READINGS = {
+    "power": ("功率", "W"),
+    "energy": ("电量", "kWh"),
+    "voltage": ("电压", "V"),
+    "current": ("电流", "A"),
+    "battery": ("电量", "%"),
+    "temperature": ("温度", "°C"),
+    "humidity": ("湿度", "%"),
+    "illuminance": ("照度", "lx"),
+}
 # v2.3.8：二元传感器（门磁/水浸/烟感/人体/门窗）只读，但用户要「看得见」。
 # 值固定 on/off，文案按 device_class 归一；不在表里就直出 HA 状态，不猜。
 _HA_BINARY_LABELS = {
@@ -68,6 +86,15 @@ _HA_TYPE_LABELS = {
     "input_boolean": "快捷开关",
     "button": "按钮",
     "binary_sensor": "感应器",
+    "other": "其他设备",
+    # 兜底域的名字（卡片副行显示"这是台加湿器"，不是笼统的"其他"）
+    "humidifier": "加湿器",
+    "vacuum": "扫地机",
+    "water_heater": "热水器",
+    "valve": "阀门",
+    "siren": "警报器",
+    "select": "选择器",
+    "number": "数值",
     "media_player": "媒体",
     "sensor": "传感器",
     "keypad": "场景面板",
@@ -87,6 +114,7 @@ _HA_TYPE_ORDER = {
     "input_boolean": 10,
     "keypad": 11,
     "voice": 12,
+    "other": 13,
 }
 
 
@@ -625,6 +653,11 @@ def _ha_primary_type(hass, entities):
         state = _ha_state_of(hass, getattr(entity, "entity_id", ""))
         if _ha_attrs(state).get("device_class") in _HA_ENV_SENSOR_CLASSES:
             return "sensor"
+    # v2.3.9 兜底：加湿器/扫地机/热水器/阀门/警报器/选择器/数值这些域没有任何
+    # 专属卡片，但"看不见"比"只能看"更糟——统一归成只读的 other 卡。
+    for domain in _HA_OTHER_DOMAINS:
+        if domain in domains:
+            return "other"
     return None
 
 
@@ -653,6 +686,39 @@ def _ha_first(entities, domain: str, *, usable_only: bool = True):
         if _ha_entity_domain(entity) == domain:
             return entity
     return None
+
+
+def _ha_aux_readings(hass, entities, limit: int = 4) -> list:
+    """设备"顺带"的传感器读数（插座功率、门磁电量、插座温度…）。
+
+    v2.3.9 根因：switch/binary_sensor 在发现层优先级高于 sensor，一台带计量
+    的插座从"能看功率"退化成"只能开关"。读数按 device_class 归一（文案在
+    加载项，前端不存第二张表），离线的读数直接跳过，不显示陈旧值。
+    """
+    out = []
+    for entity in entities:
+        if len(out) >= limit:
+            break
+        if not _ha_entity_usable(entity):
+            continue
+        if _ha_entity_domain(entity) != "sensor":
+            continue
+        state = _ha_state_of(hass, entity.entity_id)
+        if not _ha_online(state):
+            continue
+        attrs = _ha_attrs(state)
+        device_class = str(attrs.get("device_class") or "")
+        known = _HA_AUX_READINGS.get(device_class)
+        if known is None:
+            continue
+        label, unit = known
+        out.append({
+            "key": device_class,
+            "label": label,
+            "value": str(getattr(state, "state", "") or ""),
+            "unit": str(attrs.get("unit_of_measurement") or unit),
+        })
+    return out
 
 
 def _ha_media_entity(hass, entities):
@@ -971,6 +1037,8 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
             "online": online,
             "on": bool(online and str(getattr(state, "state", "")) == "on"),
             "device_class": str(attrs.get("device_class") or ""),
+            # v2.3.9：插座/开关上挂的功率、电量、温度等读数（没挂就是空表）
+            "readings": _ha_aux_readings(hass, entities),
         })
         return base
 
@@ -1053,6 +1121,14 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
         label, on_text, off_text = _HA_BINARY_LABELS.get(
             device_class, ("感应器", "触发", "正常"))
         raw = str(getattr(state, "state", "") or "")
+        # v2.3.9：离线/不可用绝不能落到 off_text——水浸/烟感离线显示"正常"
+        # 是安全方向上的误报，只读卡片也要说实话。
+        if not online:
+            value_text = "离线"
+        elif raw == "on":
+            value_text = on_text
+        else:
+            value_text = off_text
         base.update({
             "id": entity.entity_id,
             "entity_id": entity.entity_id,
@@ -1061,7 +1137,36 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
             "device_class": device_class,
             # 文案在加载项归一（设备 class → 人类可读），小程序不再维护第二张表
             "kind_label": label,
-            "value": on_text if raw == "on" else off_text,
+            "value": value_text,
+            "readings": _ha_aux_readings(hass, entities),
+        })
+        return base
+
+    if kind == "other":
+        entity = None
+        for candidate in entities:
+            if not _ha_entity_usable(candidate):
+                continue
+            if _ha_entity_domain(candidate) in _HA_OTHER_DOMAINS:
+                entity = candidate
+                break
+        if entity is None:
+            return None
+        state = _ha_state_of(hass, entity.entity_id)
+        attrs = _ha_attrs(state)
+        online = _ha_online(state)
+        raw = str(getattr(state, "state", "") or "")
+        base.update({
+            "id": entity.entity_id,
+            "entity_id": entity.entity_id,
+            "online": online,
+            # 兜底卡只读：值就是 HA 的状态原样（不做猜测性翻译）
+            "value": raw if online else "离线",
+            "unit": str(attrs.get("unit_of_measurement") or ""),
+            "kind_label": _HA_TYPE_LABELS.get(
+                _ha_entity_domain(entity), "其他设备"),
+            "readonly": True,
+            "readings": _ha_aux_readings(hass, entities),
         })
         return base
 
@@ -1196,6 +1301,50 @@ def _ha_scene_room(
     return ""
 
 
+# v2.3.9：一台设备多个独立回路（三键墙面板 / 双路插座 / 双开窗帘）——
+# 每路都是用户要单独控制的实体，必须各出一张卡。灯/空调/媒体/传感器仍按
+# "一台设备一张卡"，避免灯组被炸成好几张。
+_HA_MULTI_ENTITY_KINDS = frozenset({"switch", "cover", "fan", "lock"})
+
+
+def _ha_entity_label(hass, entity, fallback: str, index: int) -> str:
+    """同一台设备拆卡时的命名：优先实体 friendly_name，重名才退化成「名 2」。"""
+    state = _ha_state_of(hass, getattr(entity, "entity_id", ""))
+    label = str(_ha_attrs(state).get("friendly_name") or "").strip()
+    if not label or label == fallback:
+        return "{} {}".format(fallback, index)
+    return label
+
+
+def _ha_multi_entity_payloads(hass, device, entities, kind, area_registry,
+                              primary) -> list:
+    """把同域的第 2..N 个实体拆成独立卡片。
+
+    根因（v2.3.9）：_ha_device_payload 一律 `_ha_first(entities, domain)`，只取
+    第一个实体——多回路设备的其余回路在载荷里**根本不存在**，小程序与 Web 既
+    看不见也控不了。主卡不可用（None）时不再拆，保持"不可用就不显示"的口径。
+    """
+    if not isinstance(primary, dict):
+        return []
+    out = []
+    index = 0
+    for entity in entities:
+        if not _ha_entity_usable(entity):
+            continue
+        if _ha_entity_domain(entity) != kind:
+            continue
+        index += 1
+        if index == 1:
+            continue        # 第一路就是主卡，别重复
+        extra = _ha_device_payload(hass, device, [entity], kind, area_registry)
+        if extra is None:
+            continue
+        extra["name"] = _ha_entity_label(
+            hass, entity, extra.get("name") or "", index)
+        out.append(extra)
+    return out
+
+
 def _ha_merge_media(media):
     """按归一化名称合并重复播放入口，但每间房各保留一张。
 
@@ -1260,6 +1409,9 @@ def _build_ha_overview(hass) -> dict:
         payload = _ha_device_payload(hass, device, entities, kind, area_registry)
         if payload is not None:
             payloads.append(payload)
+        if kind in _HA_MULTI_ENTITY_KINDS:
+            payloads.extend(_ha_multi_entity_payloads(
+                hass, device, entities, kind, area_registry, payload))
 
     # 同一只音箱可能同时有 Apple TV / Music Assistant / Xiaomi 入口；按归一化
     # 名称 + 房间合并，同房只留最优入口。没有房间的 Music Assistant 虚拟播放器

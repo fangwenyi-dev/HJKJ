@@ -838,6 +838,21 @@ class WsGatewayServer:
         payload["ts"] = int(time.time())
         return payload
 
+    def _push_home_snapshot(self) -> None:
+        """控制成功后主动推一帧全屋目录（v2.3.9）。
+
+        根因：此前"控制完刷一下"全靠客户端回拉，而回拉和状态生效是两条独立
+        时序——拉早了拿到控制前的 20s 缓存，界面先翻对又被顶回旧值。现在
+        ha_bridge 等状态收敛并作废缓存，这里直接把新目录推给所有已连客户端，
+        界面对齐不再依赖客户端踩时间点（同网第二台手机也一起收敛）。
+        """
+        if self._stopping or not self._clients:
+            return
+        payload = self._home_snapshot_payload()
+        task = self.hass.async_create_task(self._broadcast(payload))
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
     async def _cmd_ha_control(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         """控制一台 HA 设备。准入 = 本轮快照里出现过该 entity（公开令牌下的边界）。"""
         from . import ha_bridge
@@ -851,6 +866,9 @@ class WsGatewayServer:
         out: Dict[str, Any] = {"type": "ha_ack", "ok": ok, "entityId": entity_id}
         if not ok:
             out["msg"] = err
+        else:
+            # 成功即推新目录（ack 时状态已收敛，见 ha_bridge.STATE_SETTLE_TIMEOUT）
+            self._push_home_snapshot()
         return out
 
     async def _cmd_scene_exec(self, msg: Dict[str, Any]) -> Dict[str, Any]:
@@ -867,6 +885,9 @@ class WsGatewayServer:
         out: Dict[str, Any] = {"type": "scene_ack", "ok": ok, "id": scene_id}
         if not ok:
             out["msg"] = err
+        else:
+            # 场景会改一批实体状态：同样推一帧新目录，界面不用等下一轮心跳
+            self._push_home_snapshot()
         return out
 
     async def _cmd_control(self, msg: Dict[str, Any]) -> Dict[str, Any]:

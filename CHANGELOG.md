@@ -3,6 +3,41 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.3.9] - 2026-12-17 · 控制后状态收敛 + Web 补齐渲染 + 多回路拆卡
+
+- **控制后状态回弹（真根因）**：`async_control` 在下发服务**之前**先
+  `build_snapshot` 做准入校验，这份「控制前」快照被写进 20s 缓存；服务调用又是
+  `blocking=False`。于是紧接着的 `get_home`（小程序收到回执就回拉）读到控制前
+  状态，界面先翻对又被顶回旧值，要等 60s 心跳才纠正——正是「开关状态不同步」。
+  `clear_cache()` 早就写好但**全仓没有调用方**。现改为：命令下发后等该实体真的
+  发出 `state_changed`（上限 `STATE_SETTLE_TIMEOUT=1.5s`，scene/script/button 不
+  等），再作废缓存——回执因此代表"状态已生效"。
+- **控制成功后主动推目录**：`ws_gateway._cmd_ha_control` / `_cmd_scene_exec` 成功
+  即向所有已连客户端推一帧 `home_snapshot`。界面对齐不再依赖客户端踩时间点，同网
+  第二台手机也一起收敛。
+- **Web 面板补齐八类渲染**：`haDeviceCard` 此前只认 light/climate/media_player/
+  sensor/keypad/voice，新类型 `body` 恒为空、却又被全量渲染 ⇒ 网页上是"只有名字"
+  的空白卡（v2.3.8 的发版说明写了"两端都有"，实际只补了小程序）。现按域渲染
+  状态/数值/动作，并新增统一的 `data-ha-cmd` 动作钩子（服务名只从固定表取：
+  `cover.open_cover|close_cover|stop_cover`、`lock.lock|unlock`、`button.press`、
+  `homeassistant.toggle`）。详情页的电源 hero 也收窄到灯/空调——此前对所有域都画
+  电源键，点门锁会发 `light.turn_on`（必然失败）。
+- **多回路设备拆卡**：`_ha_device_payload` 一律 `_ha_first(entities, domain)`，
+  三键墙面板/双路插座/双开窗帘的其余回路在载荷里根本不存在。现 switch/cover/
+  fan/lock 每路一张卡，命名优先实体 `friendly_name`，与设备同名时退化为「设备名 2」；
+  灯/空调/媒体/传感器仍一台一张（不炸灯组）。
+- **读数不再被类型吃掉**：switch/binary_sensor 在优先级里高于 sensor，带计量的
+  插座因此只剩开关。现按 device_class 归一成 `readings`（功率/电量/电压/电流/
+  温度/湿度/照度）随载荷下发，离线的读数直接跳过（不拿陈旧值当 0）。
+- **感应器离线不再谎报"正常"**：水浸/烟感离线时 `value` 落到 off_text 是安全方向
+  的误报，改为「离线」。
+- **只读兜底类型 `other`**：加湿器/扫地机/热水器/阀门/警报器/选择器/数值此前没有任何
+  白名单、**完全不可见**。现统一成只读卡（值=HA 状态原样、副行=类型），先把"看得见"
+  补上，不为未知域猜控制面。
+
+门禁：`python -m pytest tests -q` 全量；新增 `tests/test_v239_fixes.py`(25)、
+`tests/test_v239_web_render.py`(7)。既有 17 条 Windows 环境红与基线一致。
+
 ## [2.3.8] - 2026-12-17 · 智能家居类型补齐 + 双轴摆风 + 媒体实体择优
 
 - **发现层补齐七类设备**：`_ha_primary_type` 此前只认 voice/keypad/climate/light/
