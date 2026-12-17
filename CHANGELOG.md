@@ -3,6 +3,36 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.3.8] - 2026-12-17 · 智能家居类型补齐 + 双轴摆风 + 媒体实体择优
+
+- **发现层补齐七类设备**：`_ha_primary_type` 此前只认 voice/keypad/climate/light/
+  media_player/sensor，窗帘（cover）、开关插座（switch）、门锁（lock）、风扇（fan）、
+  HA 虚拟开关（input_boolean）、按钮（button）、门磁水浸等感应器（binary_sensor）
+  虽然动作白名单早就支持，却在发现阶段被丢弃——Web 面板与小程序因此都没有这些卡。
+  现按「主实体优先」补入（灯带开关仍认灯、锁带门磁仍认锁、风扇带灯仍认灯）。
+- **载荷按类补齐**：cover 下发 `on/moving/position/supports_position/device_class`；
+  switch 下发 `on/device_class`；lock 下发 `locked/lock_state/battery`；fan 下发
+  `on/percentage/preset_mode`；binary_sensor 下发 `on/device_class/kind_label/value`
+  （门磁/水浸/烟感等文案在加载项按 device_class 归一，前端不存第二份表）。
+  **缺键一律不编**：没有 `current_position` 的窗帘就是 `position=None` +
+  `supports_position=false`，界面不画假滑杆。
+- **左右摆风单独成轴**：HA 2023.12 起摆风拆成 `swing_mode`（上下）与
+  `swing_horizontal_mode`（左右）两路独立属性 + 两个独立服务。此前只透传
+  `swing_mode`，支持左右摆风的空调下到界面只剩一个控件。新增
+  `swing_horizontal_mode(s)` 透传与 `swing_h → set_swing_horizontal_mode` 动作。
+- **风扇调速**：新增 `fan.percentage → set_percentage`（0–100，越界拒）。
+- **媒体入口择优（用户截图根因）**：原 `_ha_first(entities, "media_player")` 取
+  注册表第一个实体，小米这类集成会生成主实体 + `_play_control` 等能力子集入口，
+  挑中后者时界面画出随机/循环/音源按钮，点下去被 HA 拒
+  （`Entity ... does not support action media_player.shuffle_set`）。改为
+  `_ha_media_entity()` 按 `supported_features` 位数排序选能力最全者，平手时优先
+  不带控制后缀的主实体。
+- **媒体动作能力闸**：`ha_bridge.media_action_allowed()` 按快照 `can_*` 位先挡一层
+  （prev/next/shuffle/repeat/source/volume/mute），把注定被 HA 拒的调用在本地
+  回成 `unsupported action`，不再变成一条 HA 红色报错；字段缺失一律放行。
+- 门锁状态只认 `locked`：`locking/unlocking/jammed/open` 都不算「已上锁」，
+  界面据此显示未上锁，避免含糊。
+
 ## [2.3.7] - 2026-12-17 · 云通道网关名同步（与 HA/局域网同一取值链）
 
 - 小程序走**云通道**时网关名恒为「网关 + SN 尾8」：云模式的网关列表由

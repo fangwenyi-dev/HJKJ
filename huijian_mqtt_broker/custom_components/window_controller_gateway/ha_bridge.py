@@ -100,6 +100,43 @@ def allowed_entities(snapshot: Dict[str, Any]) -> set:
     return out
 
 
+# 媒体动作 → 快照里的能力位字段。
+# 为什么还要挡这一层（2026-12-17 用户截图）：集成偶尔把 supported_features
+# 报得比实际实现的服务更大（小米 `_play_control` 是典型——位数里有 SHUFFLE_SET，
+# 服务却没实现），HA 会直接抛红色报错 "Entity ... does not support action
+# media_player.shuffle_set"。这里用我们自己归一过的 can_* 位先挡一层，让用户看到
+# 「该动作不支持」而不是一条 HA 异常。字段缺失（老快照/非媒体）一律放行。
+_MEDIA_FEATURE_GATES = {
+    "prev": "can_prev",
+    "next": "can_next",
+    "shuffle": "can_shuffle",
+    "repeat": "can_repeat",
+    "source": "can_source",
+    "volume": "can_volume",
+    "mute": "can_mute",
+}
+
+
+def media_action_allowed(snapshot: Dict[str, Any], entity_id: str,
+                         action: str) -> bool:
+    """这个媒体动作值不值得发给 HA（只为挡掉注定被拒的调用，不做别的判断）。"""
+    gate = _MEDIA_FEATURE_GATES.get(action)
+    if gate is None:
+        return True
+    for item in snapshot.get("devices") or []:
+        if not isinstance(item, dict):
+            continue
+        if (item.get("entity_id") or item.get("id")) != entity_id:
+            continue
+        if item.get("domain") != "media_player":
+            return True
+        flag = item.get(gate)
+        if flag is None:
+            return True
+        return bool(flag)
+    return True
+
+
 # ---------------------------------------------------------------- 动作白名单
 #
 # 结构：domain → action → 服务名（服务域与实体域一致的占绝大多数）。
@@ -116,7 +153,9 @@ _ACTIONS: Dict[str, Dict[str, str]] = {
         "effect": "turn_on",
     },
     "switch": {"on": "turn_on", "off": "turn_off", "toggle": "toggle"},
-    "fan": {"on": "turn_on", "off": "turn_off", "toggle": "toggle"},
+    # v2.3.8：风扇调速是它最常用的能力（一键开/关之外的那个滑杆）
+    "fan": {"on": "turn_on", "off": "turn_off", "toggle": "toggle",
+            "percentage": "set_percentage"},
     "input_boolean": {"on": "turn_on", "off": "turn_off", "toggle": "toggle"},
     "climate": {
         "on": "turn_on",
@@ -125,6 +164,10 @@ _ACTIONS: Dict[str, Dict[str, str]] = {
         "mode": "set_hvac_mode",
         "fan": "set_fan_mode",
         "swing": "set_swing_mode",
+        # v2.3.8：左右摆风是**独立属性 + 独立服务**（HA 2023.12+ 的
+        # ClimateEntityFeature.SWING_HORIZONTAL_MODE）。把它并进 swing 会覆盖掉
+        # 上下摆风的状态，所以单独一个动作名，前端按"有这个能力表才显示"。
+        "swing_h": "set_swing_horizontal_mode",
         "preset": "set_preset_mode",
     },
     "media_player": {
@@ -200,6 +243,11 @@ def _service_payload(entity_id: str, domain: str, action: str,
         if level is None:
             return None
         return {"volume_level": max(0.0, min(1.0, level / 100.0))}
+    if domain == "fan" and action == "percentage":
+        pct = _number(value)
+        if pct is None or pct < 0 or pct > 100:
+            return None
+        return {"percentage": int(round(pct))}
     if domain == "light" and action == "color_temp":
         kelvin = _number(value)
         if kelvin is None:
@@ -216,6 +264,10 @@ def _service_payload(entity_id: str, domain: str, action: str,
         if not isinstance(value, str) or not value.strip():
             return None
         return {"swing_mode": value.strip()}
+    if domain == "climate" and action == "swing_h":
+        if not isinstance(value, str) or not value.strip():
+            return None
+        return {"swing_horizontal_mode": value.strip()}
     if domain == "climate" and action == "preset":
         if not isinstance(value, str) or not value.strip():
             return None
@@ -286,6 +338,9 @@ async def async_control(hass, entity_id: str, action: str,
         return False, "device unavailable"
     resolved = resolve_call(entity_id, action, value)
     if resolved is None:
+        return False, "unsupported action"
+    # 能力位不支持的媒体动作在本地就挡掉：别让它变成一条 HA 红色报错
+    if not media_action_allowed(snapshot, entity_id, action):
         return False, "unsupported action"
     service_domain, service, payload = resolved
     try:

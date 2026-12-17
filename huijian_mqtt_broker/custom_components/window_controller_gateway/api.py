@@ -38,9 +38,36 @@ _HA_ENV_SENSOR_CLASSES = frozenset({
     "temperature", "humidity", "illuminance", "co2", "pm25", "pm10",
     "pressure", "volatile_organic_compounds",
 })
+# v2.3.8：二元传感器（门磁/水浸/烟感/人体/门窗）只读，但用户要「看得见」。
+# 值固定 on/off，文案按 device_class 归一；不在表里就直出 HA 状态，不猜。
+_HA_BINARY_LABELS = {
+    "door": ("门磁", "开", "关"),
+    "window": ("窗磁", "开", "关"),
+    "opening": ("门磁", "开", "关"),
+    "garage_door": ("车库门", "开", "关"),
+    "motion": ("人体移动", "有人", "无人"),
+    "occupancy": ("存在感应", "有人", "无人"),
+    "presence": ("存在感应", "有人", "无人"),
+    "moisture": ("水浸", "漏水", "正常"),
+    "smoke": ("烟雾", "报警", "正常"),
+    "gas": ("燃气", "报警", "正常"),
+    "carbon_monoxide": ("一氧化碳", "报警", "正常"),
+    "vibration": ("震动", "有震动", "静止"),
+    "tamper": ("防拆", "被拆动", "正常"),
+    "battery": ("电池", "低电量", "正常"),
+    "problem": ("异常", "异常", "正常"),
+    "connectivity": ("连接", "在线", "离线"),
+}
 _HA_TYPE_LABELS = {
     "light": "灯光",
     "climate": "空调",
+    "cover": "窗帘",
+    "switch": "开关",
+    "lock": "门锁",
+    "fan": "风扇",
+    "input_boolean": "快捷开关",
+    "button": "按钮",
+    "binary_sensor": "感应器",
     "media_player": "媒体",
     "sensor": "传感器",
     "keypad": "场景面板",
@@ -49,10 +76,17 @@ _HA_TYPE_LABELS = {
 _HA_TYPE_ORDER = {
     "climate": 0,
     "light": 1,
-    "media_player": 2,
-    "sensor": 3,
-    "keypad": 4,
-    "voice": 5,
+    "cover": 2,
+    "switch": 3,
+    "lock": 4,
+    "media_player": 5,
+    "fan": 6,
+    "sensor": 7,
+    "binary_sensor": 8,
+    "button": 9,
+    "input_boolean": 10,
+    "keypad": 11,
+    "voice": 12,
 }
 
 
@@ -565,8 +599,26 @@ def _ha_primary_type(hass, entities):
         return "climate"
     if "light" in domains:
         return "light"
+    # v2.3.8：以下类型此前**只在动作白名单里存在**（ha_bridge 早就能控），但发现层
+    # 从不产出 ⇒ 窗帘/开关/门锁/风扇/按钮/门磁在面板上根本不存在。这里按
+    # 「主实体优先」补进来：一台设备同时带多类实体时，认最能代表它的那一个
+    # （灯带开关 → 认灯；锁带门磁 → 认锁；风扇带灯 → 认灯，与既有行为一致）。
+    if "cover" in domains:
+        return "cover"
+    if "lock" in domains:
+        return "lock"
     if "media_player" in domains:
         return "media_player"
+    if "fan" in domains:
+        return "fan"
+    if "switch" in domains:
+        return "switch"
+    if "input_boolean" in domains:
+        return "input_boolean"
+    if "button" in domains:
+        return "button"
+    if "binary_sensor" in domains:
+        return "binary_sensor"
     for entity in usable:
         if _ha_entity_domain(entity) != "sensor":
             continue
@@ -601,6 +653,37 @@ def _ha_first(entities, domain: str, *, usable_only: bool = True):
         if _ha_entity_domain(entity) == domain:
             return entity
     return None
+
+
+def _ha_media_entity(hass, entities):
+    """从一台设备的所有 media_player 实体里挑**能力最全**的那个。
+
+    为什么不能只取第一个（2026-12-17 用户截图根因）：小米/米家这类集成会为一台
+    音箱生成多个 media_player（主实体 + `_play_control` + `_play_music`…），而
+    实体注册表的遍历顺序不保证主实体在前。一旦挑中 `_play_control` 这种能力子集，
+    界面会画出随机/循环/音源按钮，点下去被 HA 直接拒：
+      `Entity media_player.xiaomi_..._play_control does not support action
+       media_player.shuffle_set`
+    这里按 supported_features 的位数排序，平手时优先不带控制后缀的主实体。
+    """
+    candidates = [
+        entity for entity in entities
+        if _ha_entity_usable(entity) and _ha_entity_domain(entity) == "media_player"
+    ]
+    if not candidates:
+        return None
+
+    def _score(entity):
+        state = _ha_state_of(hass, getattr(entity, "entity_id", ""))
+        features = _ha_num(_ha_attrs(state).get("supported_features")) or 0
+        bits = bin(int(features)).count("1")
+        eid = str(getattr(entity, "entity_id", ""))
+        # 带 _play_control/_play_music 这类后缀的是"能力子集入口"，同分时让位给主实体
+        suffixed = 1 if re.search(
+            r"_(play_control|play_music|play_media|control|media)$", eid) else 0
+        return (-bits, suffixed, eid)
+
+    return sorted(candidates, key=_score)[0]
 
 
 def _ha_media_key(name: str) -> str:
@@ -753,6 +836,15 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
             "swing_modes": [
                 str(item) for item in (attrs.get("swing_modes") or [])
             ],
+            # v2.3.8：HA 2023.12 起气候实体把摆风拆成了**两路独立属性**——
+            # swing_mode（上下）与 swing_horizontal_mode（左右），各带自己的
+            # *_modes 能力表。此前只透传 swing_mode，支持左右摆风的空调在小程序里
+            # 永远只会出现一个摆风控件（用户报「只有上下摆风」）。
+            # 缺属性就留空/空表：不编能力，前端按"有表才画"处理。
+            "swing_horizontal_mode": attrs.get("swing_horizontal_mode") or "",
+            "swing_horizontal_modes": [
+                str(item) for item in (attrs.get("swing_horizontal_modes") or [])
+            ],
             "preset_mode": attrs.get("preset_mode") or "",
             "preset_modes": [
                 str(item) for item in (attrs.get("preset_modes") or [])
@@ -761,7 +853,9 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
         return base
 
     if kind == "media_player":
-        entity = _ha_first(entities, "media_player")
+        # 不能取"第一个"：多入口集成里可能是能力子集实体（_play_control），
+        # 会让随机/循环/音源按钮点了被 HA 拒（见 _ha_media_entity 注释）
+        entity = _ha_media_entity(hass, entities)
         if entity is None:
             return None
         state = _ha_state_of(hass, entity.entity_id)
@@ -836,6 +930,138 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
             "can_repeat": bool(features & 262144),
             "_has_title": bool(title),
             "_platforms": set(platforms),
+        })
+        return base
+
+    if kind == "cover":
+        entity = _ha_first(entities, "cover")
+        if entity is None:
+            return None
+        state = _ha_state_of(hass, entity.entity_id)
+        attrs = _ha_attrs(state)
+        online = _ha_online(state)
+        raw = str(getattr(state, "state", "") or "")
+        position = _ha_num(attrs.get("current_position"))
+        has_position = position is not None and 0 <= position <= 100
+        base.update({
+            "id": entity.entity_id,
+            "entity_id": entity.entity_id,
+            "online": online,
+            # 开合语义：open/opening 算「开着」；closing/closed 算「关着」
+            "on": bool(online and raw in ("open", "opening")),
+            # 运动中：给界面一个「正在动」的瞬时态，避免用户以为没响应
+            "moving": bool(online and raw in ("opening", "closing")),
+            # 没有 current_position 的窗帘（只能开/关的）→ None，界面不画滑杆
+            "position": int(round(position)) if has_position else None,
+            "supports_position": bool(has_position),
+            "device_class": str(attrs.get("device_class") or ""),
+        })
+        return base
+
+    if kind == "switch":
+        entity = _ha_first(entities, "switch")
+        if entity is None:
+            return None
+        state = _ha_state_of(hass, entity.entity_id)
+        attrs = _ha_attrs(state)
+        online = _ha_online(state)
+        base.update({
+            "id": entity.entity_id,
+            "entity_id": entity.entity_id,
+            "online": online,
+            "on": bool(online and str(getattr(state, "state", "")) == "on"),
+            "device_class": str(attrs.get("device_class") or ""),
+        })
+        return base
+
+    if kind == "lock":
+        entity = _ha_first(entities, "lock")
+        if entity is None:
+            return None
+        state = _ha_state_of(hass, entity.entity_id)
+        attrs = _ha_attrs(state)
+        online = _ha_online(state)
+        raw = str(getattr(state, "state", "") or "")
+        battery = _ha_num(attrs.get("battery_level"))
+        base.update({
+            "id": entity.entity_id,
+            "entity_id": entity.entity_id,
+            "online": online,
+            # 只有 locked 才是「锁上」；locking/unlocking/jammed/open 都不算，
+            # 界面据此显示「未上锁 / 动作中 / 卡住」而不是含糊的一个开关
+            "locked": bool(online and raw == "locked"),
+            "lock_state": raw,
+            "battery": int(round(battery)) if battery is not None else -1,
+        })
+        return base
+
+    if kind == "fan":
+        entity = _ha_first(entities, "fan")
+        if entity is None:
+            return None
+        state = _ha_state_of(hass, entity.entity_id)
+        attrs = _ha_attrs(state)
+        online = _ha_online(state)
+        pct = _ha_num(attrs.get("percentage"))
+        base.update({
+            "id": entity.entity_id,
+            "entity_id": entity.entity_id,
+            "online": online,
+            "on": bool(online and str(getattr(state, "state", "")) == "on"),
+            # 支持调速才给百分比（HA fan 的 percentage 可缺省）
+            "percentage": int(round(pct)) if pct is not None and 0 <= pct <= 100 else -1,
+            "preset_mode": str(attrs.get("preset_mode") or ""),
+        })
+        return base
+
+    if kind == "input_boolean":
+        entity = _ha_first(entities, "input_boolean")
+        if entity is None:
+            return None
+        state = _ha_state_of(hass, entity.entity_id)
+        base.update({
+            "id": entity.entity_id,
+            "entity_id": entity.entity_id,
+            "online": _ha_online(state),
+            "on": bool(_ha_online(state)
+                       and str(getattr(state, "state", "")) == "on"),
+        })
+        return base
+
+    if kind == "button":
+        entity = _ha_first(entities, "button")
+        if entity is None:
+            return None
+        state = _ha_state_of(hass, entity.entity_id)
+        base.update({
+            "id": entity.entity_id,
+            "entity_id": entity.entity_id,
+            "online": _ha_online(state),
+            # 按钮没有开合语义，只能按一下；界面渲染成「按下」动作卡
+            "on": False,
+        })
+        return base
+
+    if kind == "binary_sensor":
+        entity = _ha_first(entities, "binary_sensor")
+        if entity is None:
+            return None
+        state = _ha_state_of(hass, entity.entity_id)
+        attrs = _ha_attrs(state)
+        online = _ha_online(state)
+        device_class = str(attrs.get("device_class") or "")
+        label, on_text, off_text = _HA_BINARY_LABELS.get(
+            device_class, ("感应器", "触发", "正常"))
+        raw = str(getattr(state, "state", "") or "")
+        base.update({
+            "id": entity.entity_id,
+            "entity_id": entity.entity_id,
+            "online": online,
+            "on": bool(online and raw == "on"),
+            "device_class": device_class,
+            # 文案在加载项归一（设备 class → 人类可读），小程序不再维护第二张表
+            "kind_label": label,
+            "value": on_text if raw == "on" else off_text,
         })
         return base
 
