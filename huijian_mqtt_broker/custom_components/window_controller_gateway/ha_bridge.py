@@ -43,17 +43,23 @@ def empty_snapshot(reason: str = "") -> Dict[str, Any]:
     return out
 
 
-def build_snapshot(hass, now: Optional[float] = None) -> Dict[str, Any]:
+def build_snapshot(hass, now: Optional[float] = None,
+                   force: bool = False) -> Dict[str, Any]:
     """返回全屋设备目录（带 20s 缓存）；任何异常都降级为上一份缓存或空目录。
 
     为什么吞异常：全屋卡片是**增强面**。HA 未就绪/注册表缺实现时，不能把
     开窗器那套已经可用的控制链路一起拖垮——与 api.py 的 ha_overview 视图
     同一取舍（那边失败回 503 + 空目录）。
+
+    `force=True`（v2.4.1）：跳过 TTL 直接重建，但**仍然保留上一份缓存兜底**。
+    调用方必须是"要推一帧新鲜目录"的场景（home_sync）。历史坑：v2.4.0 的
+    home_sync 用 `clear_cache()` + 普通 build 达到同样目的，一旦这次重建抛异常
+    就没有 last-good 可退 ⇒ 把 `devices: []` 推给所有客户端，小程序面板瞬间清空。
     """
     key = id(hass)
     moment = time.monotonic() if now is None else now
     cached = _snapshot_cache.get(key)
-    if cached is not None and moment - cached[0] < SNAPSHOT_TTL_SECONDS:
+    if not force and cached is not None and moment - cached[0] < SNAPSHOT_TTL_SECONDS:
         return cached[1]
 
     data: Optional[Dict[str, Any]] = None

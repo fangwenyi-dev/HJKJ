@@ -79,8 +79,16 @@ class _FakeHass:
         return task
 
 
-def _patch(monkeypatch, entities=("light.a",)):
+def _fake_build(hass, now=None, force=False):
+    _fake_build.last_force = force
+    return {"devices": [{"id": "light.a", "name": "灯"}], "scenes": [], "rev": "r1", "ts": 1}
+
+
+def _patch(monkeypatch, entities=("light.a",), build=None):
     monkeypatch.setattr(home_sync, "_snapshot_entities", lambda hass: set(entities))
+    from custom_components.window_controller_gateway import ha_bridge
+
+    monkeypatch.setattr(ha_bridge, "build_snapshot", build or _fake_build)
 
 
 def _tracker():
@@ -240,21 +248,64 @@ def test_motion_sensor_pushes_lan_only(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_push_clears_snapshot_cache(monkeypatch):
-    """推之前必须作废 20s 快照缓存，否则推出去的还是旧目录。"""
+def test_push_forces_fresh_snapshot_without_dropping_the_cache(monkeypatch):
+    """v2.4.1：用 force 重建（不是"先清缓存再普通重建"）。
+
+    清缓存的写法在重建失败时没有 last-good 可退，会把空目录推给全部客户端；
+    所以这里同时钉住三件事：走 force、**不碰 clear_cache**、结果非空才推。
+    """
     _patch(monkeypatch)
-    calls = []
     from custom_components.window_controller_gateway import ha_bridge
 
-    monkeypatch.setattr(ha_bridge, "clear_cache", lambda hass=None: calls.append(hass))
+    def _boom(*_a, **_k):
+        raise AssertionError("home_sync 不该再调用 clear_cache（会丢掉 last-good 兜底）")
+
+    monkeypatch.setattr(ha_bridge, "clear_cache", _boom)
     monkeypatch.setattr(home_sync, "HOME_SYNC_MIN_INTERVAL_S", 0)
     hass = _FakeHass()
-    _attach(hass, _tracker())
+    tracker = _attach(hass, _tracker())
 
     async def scenario():
         coordinator = home_sync.HomeSyncCoordinator(hass)
-        await coordinator.async_push()
-        assert calls == [hass], "推送前没作废快照缓存"
+        # force=True 与 schedule_followup 同路径：两条通道都推，且都基于新鲜目录
+        assert await coordinator.async_push(force=True) is True
+        assert getattr(_fake_build, "last_force", False) is True, "没有强制重建"
+        assert tracker == {"lan": 1, "hub": 1}
+
+    asyncio.run(scenario())
+
+
+def test_build_failure_pushes_nothing_instead_of_an_empty_catalog(monkeypatch):
+    """重建失败时宁可这帧不推：空目录会把小程序/Web 面板瞬间清空。"""
+    def _fail(hass, now=None, force=False):
+        return {"devices": [], "scenes": [], "error": "unavailable"}
+
+    _patch(monkeypatch, build=_fail)
+    monkeypatch.setattr(home_sync, "HOME_SYNC_MIN_INTERVAL_S", 0)
+    hass = _FakeHass()
+    tracker = _attach(hass, _tracker())
+
+    async def scenario():
+        coordinator = home_sync.HomeSyncCoordinator(hass)
+        assert await coordinator.async_push() is False, "构建失败却推了"
+        assert tracker == {"lan": 0, "hub": 0}, "构建失败仍发了帧: %s" % tracker
+
+    asyncio.run(scenario())
+
+
+def test_build_exception_is_also_silent(monkeypatch):
+    def _raise(hass, now=None, force=False):
+        raise RuntimeError("registry not ready")
+
+    _patch(monkeypatch, build=_raise)
+    monkeypatch.setattr(home_sync, "HOME_SYNC_MIN_INTERVAL_S", 0)
+    hass = _FakeHass()
+    tracker = _attach(hass, _tracker())
+
+    async def scenario():
+        coordinator = home_sync.HomeSyncCoordinator(hass)
+        assert await coordinator.async_push() is False
+        assert tracker == {"lan": 0, "hub": 0}
 
     asyncio.run(scenario())
 
@@ -316,5 +367,69 @@ def test_stop_cancels_pending_push(monkeypatch):
         await coordinator.async_stop()
         await asyncio.sleep(0.02)
         assert tracker == {"lan": 0, "hub": 0}, "停机后不该再推"
+
+    asyncio.run(scenario())
+
+
+# ── 6. 广播层兜底：不可用的目录一帧都不许发（v2.4.1） ───────────────
+
+def test_broadcast_skips_unavailable_catalog(monkeypatch):
+    """构建失败时 build_snapshot 回 `error=unavailable` + 空 devices。
+
+    这一帧要是发出去，客户端会把面板整份替换成空（比"没推"糟得多）。
+    控制路径（v2.3.9 的 clear_cache + 普通 build）也可能撞上，所以在广播层再兜一道。
+    """
+    from custom_components.window_controller_gateway import ha_bridge, ws_gateway
+
+    def _fail(hass, now=None, force=False):
+        return {"devices": [], "scenes": [], "areas": [], "error": "unavailable"}
+
+    monkeypatch.setattr(ha_bridge, "build_snapshot", _fail)
+
+    class _Srv:
+        _stopping = False
+        _clients = {"c1": object()}
+        _bg_tasks = set()
+        hass = _FakeHass()
+
+        def __init__(self):
+            self.broadcast = []
+
+        async def _broadcast(self, payload):
+            self.broadcast.append(payload)
+
+    srv = _Srv()
+    srv._home_snapshot_payload = lambda: ws_gateway.WsGatewayServer._home_snapshot_payload(srv)
+    ws_gateway.WsGatewayServer._push_home_snapshot(srv)
+    assert srv.broadcast == [], "目录不可用仍广播了空帧"
+
+
+def test_broadcast_still_sends_a_genuinely_empty_home(monkeypatch):
+    """真·空房子（还没加 HA 设备）不带 error，必须照常推——否则新装用户永远看不到刷新。"""
+    from custom_components.window_controller_gateway import ha_bridge, ws_gateway
+
+    def _empty(hass, now=None, force=False):
+        return {"devices": [], "scenes": [], "areas": []}
+
+    monkeypatch.setattr(ha_bridge, "build_snapshot", _empty)
+    served = []
+
+    class _Srv:
+        _stopping = False
+        _clients = {"c1": object()}
+        _bg_tasks = set()
+        hass = _FakeHass()
+
+        async def _broadcast(self, payload):
+            served.append(payload)
+
+    async def scenario():
+        srv = _Srv()
+        srv._home_snapshot_payload = lambda: ws_gateway.WsGatewayServer._home_snapshot_payload(srv)
+        ws_gateway.WsGatewayServer._push_home_snapshot(srv)
+        await asyncio.sleep(0)      # _broadcast 被包进 create_task，让它落地
+        assert served and served[0]["type"] == "home_snapshot"
+        for task in list(srv._bg_tasks):
+            task.cancel()
 
     asyncio.run(scenario())

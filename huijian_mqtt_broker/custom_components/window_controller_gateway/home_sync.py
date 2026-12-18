@@ -177,18 +177,25 @@ class HomeSyncCoordinator:
             _LOGGER.debug("补推全屋目录失败：%s", type(e).__name__)
 
     async def async_push(self, *, force: bool = False) -> bool:
-        """作废快照缓存并推一帧。返回是否真的推了。"""
+        """重建一份新鲜目录并推一帧。返回是否真的推了。"""
         if self._stopping:
             return False
         now = time.monotonic()
         if not force and now - _last_pushed_at(self._hass) < HOME_SYNC_MIN_INTERVAL_S:
             return False
+        # v2.4.1：用 force 重建，**不清缓存**。v2.4.0 是"先清缓存再普通重建"，
+        # 一旦这次重建抛异常（HA 重启/reload 窗口里注册表短暂不可用），
+        # build_snapshot 就没有 last-good 可退 ⇒ 把 devices: [] 推给所有客户端，
+        # 小程序面板瞬间清空到下一轮心跳。宁可这一帧不推，也不推空目录。
         try:
-            from .ha_bridge import clear_cache
+            from .ha_bridge import build_snapshot
 
-            clear_cache(self._hass)
-        except Exception:  # noqa: BLE001
-            pass
+            fresh = build_snapshot(self._hass, force=True)
+        except Exception:  # noqa: BLE001 - build_snapshot 自己会兜，这层防它本体重写
+            fresh = None
+        if not isinstance(fresh, dict) or fresh.get("error") == "unavailable":
+            _LOGGER.warning("全屋目录重建失败，跳过这一帧推送（保留客户端现有目录）")
+            return False
         pushed = False
         domain_data = self._hass.data.get(DOMAIN) or {}
         server = domain_data.get(_ws_key())

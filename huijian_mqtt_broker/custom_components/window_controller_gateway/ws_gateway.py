@@ -849,6 +849,12 @@ class WsGatewayServer:
         if self._stopping or not self._clients:
             return
         payload = self._home_snapshot_payload()
+        # v2.4.1：构建失败（error=unavailable）时**不广播**。
+        # 客户端收到 devices: [] 会把面板整份替换成空，比"这一帧没推"糟得多；
+        # 真·空房子（还没有 HA 设备）不带 error，照常推空目录。
+        if payload.get("error") == "unavailable":
+            _LOGGER.warning("全屋目录不可用，跳过这一帧广播（保留客户端现有目录）")
+            return
         task = self.hass.async_create_task(self._broadcast(payload))
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)

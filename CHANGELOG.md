@@ -3,6 +3,21 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.4.1] - 2026-12-18 · 修 v2.4.0 联锁缺陷：构建失败会推空目录（客户端面板清空）
+
+- **根因**：v2.4.0 的 `home_sync.async_push()` 为了"推出去的必须是新目录"，先
+  `ha_bridge.clear_cache()` 再普通 `build_snapshot()`。而 `build_snapshot` 的容错是
+  「异常回上一份缓存」——缓存刚被清掉，于是回了 `empty_snapshot("unavailable")`，
+  帧里 `devices: []`。客户端按全量快照语义处理，**面板瞬间清空**，要等下一轮心跳
+  （局域网 60s / 云 5 分钟）才回来。触发窗口：HA 重启、集成 reload、注册表短暂不可用。
+- **修法**：`build_snapshot(hass, force=True)` 跳过 TTL 但**保留 last-good 兜底**；
+  `home_sync` 改用它，并在结果 `error == "unavailable"` 时**直接不推**（宁可少一帧，
+  不推空目录）。同时给广播层再兜一道：`_push_home_snapshot()` 遇到 unavailable 只记日志、
+  不广播——这条也覆盖 v2.3.9 控制路径"清缓存 + 普通 build"的同型风险。
+- 真·空房子（还没添加 HA 设备）不带 `error`，照常推空目录，行为不变。
+- 门禁：`tests/test_v240_home_sync.py` 16 条（新增"构建失败不许推""异常也不许推"
+  "广播层跳过 unavailable""真·空房子照推"四条）。
+
 ## [2.4.0] - 2026-12-17 · HA 侧变化即时推送（home_sync）+ 覆盖补齐（input_*/script/安防）
 
 - **HA 侧状态变化没有推送通道（结构性缺口）**：两条通道对"不是小程序发起"的变化都
