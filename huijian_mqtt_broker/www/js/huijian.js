@@ -3572,18 +3572,10 @@
                 });
             }
 
-            // v2.4.6：HA 里**新建但还没有设备**的区域也要出现在房间栏（用户点报
-            // "新添加的区域没有同步进来"）。区域名单由 /ha_overview 的 areas 下发，
-            // 这里把"有区域、没设备"的补成计数 0 的 tab，排在已用区域之后。
-            // typeof 保护：单测把 syncRoomUI 抽出来在裸 node 里跑，没有 HA_STATE。
-            if (typeof HA_STATE !== 'undefined' && Array.isArray(HA_STATE.areaOrder)) {
-                for (const areaName of HA_STATE.areaOrder) {
-                    if (areaName && roomOrder.indexOf(areaName) < 0) {
-                        roomOrder.push(areaName);
-                        roomCounts[areaName] = 0;
-                    }
-                }
-            }
+            // v2.4.9：**不再**把"有区域、没设备"的区域补进房间栏（用户 2026-12-18
+            // 定案：没有设备的房间不显示）。区域名单仍参与上面那步排序（areaIndex），
+            // 只是不再占一个 tab——房间栏恒等于"真的有卡片的房间"。
+            // 别再加回来：2.4.6 加过一版，用户看到一堆空房间，要求撤掉。
 
             const showBar = roomOrder.length > 0;
             if (bar) bar.hidden = !showBar;
