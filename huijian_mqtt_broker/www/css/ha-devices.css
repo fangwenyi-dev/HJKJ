@@ -272,10 +272,19 @@
     background: rgba(255, 255, 255, .07); color: rgba(235, 235, 245, .85);
     display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0;
     transition: background .15s, border-color .15s, color .15s; }
-.media-btn svg { width: 14px; height: 14px; fill: currentColor; }
+/* v2.4.6：暂停图标是**描边路径**（M9 5v14 M15 5v14，两个线段），只设 fill 时
+   既无填充也无描边 ⇒ 暂停键永远看不见（用户点报"暂停按钮看不到"）。
+   这里 fill + stroke 同时给：闭合三角（播放）用填充，线段（暂停）用描边。 */
+.media-btn svg {
+    width: 14px; height: 14px;
+    fill: currentColor; stroke: currentColor;
+    stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
 .media-btn:hover { background: rgba(255, 255, 255, .14); }
-.media-btn.primary { width: 32px; height: 32px; border-radius: 50%; border-color: transparent;
-    background: var(--accent); color: #071426; }
+.media-btn.primary { width: 34px; height: 34px; border-radius: 50%; border-color: transparent;
+    /* 不再跟随设备强调色（媒体域是紫 #bf5af2，深图标压在紫底上对比很低） */
+    background: linear-gradient(160deg, #7dd3fc, #38bdf8); color: #04202f;
+    box-shadow: 0 2px 10px rgba(56, 189, 248, .30); }
 .media-btn.primary svg { width: 16px; height: 16px; }
 .media-btn:disabled { opacity: .38; cursor: not-allowed; }
 .media-vol { display: flex; align-items: center; gap: 6px; min-width: 108px; flex: 1; }
@@ -519,6 +528,26 @@
 .ha-group:has(.ha-group-body):not(:has(.ha-group-body > :not([hidden]))) { display: none; }
 
 /* ===== v2.4.5：方格卡（灯 / 窗帘 / 风扇）与单行媒体条 ===== */
+/* v2.4.6：环境读数条——房间顶部横排 chip，替代原来的页尾折叠组 */
+.ha-group-sensors { margin-bottom: 14px; }
+.ha-sensor-strip { display: flex; flex-wrap: wrap; gap: 8px; }
+.device-item.ha-sensor-chip {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 9px 13px; border-radius: 13px;
+    background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .09);
+    cursor: pointer; min-height: 0;
+}
+.device-item.ha-sensor-chip .dev-dot { position: relative; flex: 0 0 auto; }
+.ha-sensor-chip .sc-name {
+    font-size: 12.5px; color: var(--text-secondary);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px;
+}
+.ha-sensor-chip .sc-val {
+    font-size: 15px; font-weight: 600; color: var(--text-primary);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.ha-sensor-chip .sc-val i { font-size: 10.5px; color: var(--text-muted); font-style: normal; margin-left: 1px; }
+
 .device-item.ha-tile {
     position: relative; aspect-ratio: 1 / 1; padding: 12px;
     display: flex; flex-direction: column; border-radius: 16px; overflow: hidden;
@@ -532,12 +561,17 @@
 .ha-tile-icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; }
 .ha-tile.is-on .ha-tile-icon { background: rgba(var(--accent-rgb), .20); color: #cfeeff; }
 .ha-tile-power {
-    position: absolute; top: 10px; right: 10px; width: 22px; height: 22px;
+    position: absolute; top: 10px; right: 10px; width: 34px; height: 34px;
     border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
     background: rgba(255, 255, 255, .08); border: 1px solid rgba(255, 255, 255, .10);
     color: var(--text-secondary); cursor: pointer; padding: 0;
+    transition: transform .12s ease, background .12s ease;
 }
-.ha-tile-power svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; }
+.ha-tile-power svg {
+    width: 17px; height: 17px;
+    fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round;
+}
+.ha-tile-power:active { transform: scale(.92); }
 .ha-tile.is-on .ha-tile-power { background: rgba(var(--accent-rgb), .90); color: #04202f; border-color: transparent; }
 .ha-tile-name {
     margin-top: auto; font-size: 14px; font-weight: 600; color: var(--text-primary);
@@ -562,7 +596,11 @@
     padding: 11px 14px; border-radius: 16px; min-width: 0;
     grid-column: 1 / -1;
 }
-.ha-media-row .dev-dot { position: static; flex: 0 0 auto; }
+/* 注意：这里**不能**写 position:static。`.dot-online::after` 是
+   `position:absolute; inset:0` 的涟漪动画，锚定最近的定位祖先——一旦绿点本身
+   不是定位元素，涟漪就以整张卡为容器铺满，把所有按钮的点击全部吃掉
+   （2.4.5 上线后用户点报"这个界面都不能点击了"，命中测试返回 span.dev-dot 即此）。 */
+.ha-media-row .dev-dot { position: relative; flex: 0 0 auto; }
 .hmr-ico {
     width: 24px; height: 24px; border-radius: 7px; flex: 0 0 auto;
     display: inline-flex; align-items: center; justify-content: center;

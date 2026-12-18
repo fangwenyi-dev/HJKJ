@@ -1933,6 +1933,27 @@
             '</div>';
         }
 
+        /** v2.4.6：传感器读数是"房间环境"，应当出现在该房间的**顶部**，
+         *  而不是堆在页尾折叠组里（用户点报）。做成横排 chip，仍是 .device-item
+         *  以便房间筛选（按 data-room 设 hidden）继续生效，点开照旧进详情。 */
+        function haSensorChip(d) {
+            var online = !!d.online;
+            var val = (d.value == null || d.value === '') ? '—' : String(d.value);
+            var unit = d.unit == null ? '' : String(d.unit);
+            var name = d.name || d.type_label || '传感器';
+            return '<article class="device-item ha-device ha-sensor-chip' +
+                (online ? '' : ' is-unavailable') + '"' +
+                ' data-room="' + escapeHtml((d.room || '').trim()) + '"' +
+                ' data-ha-type="sensor"' +
+                ' data-ha-entity="' + escapeHtml(String(d.entity_id || '')) + '"' +
+                ' data-ha-on="0">' +
+                '<span class="dev-dot ' + (online ? 'dot-online' : 'dot-offline') + '"></span>' +
+                '<span class="sc-name">' + escapeHtml(name) + '</span>' +
+                '<span class="sc-val">' + escapeHtml(val) +
+                    (unit ? '<i>' + escapeHtml(unit) + '</i>' : '') + '</span>' +
+            '</article>';
+        }
+
         /** v2.4.5：灯 / 窗帘 / 风扇的方格卡——点整张卡开详情，右上角是开关。
          *  只换外观，动作仍走既有的 data-ha-power / data-ha-cmd 属性。 */
         function haTileCard(d) {
@@ -2026,8 +2047,12 @@
 
         function haDeviceCard(d) {
             var domain = d.domain || 'unknown';
-            // v2.4.5：灯 / 窗帘 / 风扇走方格卡（方案定稿），媒体走单行条。
-            // 其余域保持原卡片一行不动（用户明确要求开窗器、空调不改）。
+            // v2.4.6：方格卡与单行媒体条恢复启用。
+            // 2.4.5 的「整页点不动」根因不在事件链路，而在 CSS：媒体条把在线绿点
+            // 写成 position:static，`.dot-online::after`（absolute; inset:0 的涟漪）
+            // 于是锚到整张卡、铺满并把所有点击吃掉。已改回 position:relative，
+            // 并用 elementFromPoint 命中测试自证点击落到按钮上。
+            if (domain === 'sensor') return haSensorChip(d);
             if (domain === 'light' || domain === 'cover' || domain === 'fan') return haTileCard(d);
             if (domain === 'media_player') return haMediaRow(d);
             var typeClass = domain === 'media_player' ? 'media' : domain;
@@ -2273,22 +2298,28 @@
                 (buckets[g[0]] = buckets[g[0]] || []).push(d);
             });
             var html = '';
+            // v2.4.6：传感器（环境读数）置顶成横排 chip——它描述的是"这个房间的
+            // 环境"，应出现在房间内容上方；此前被塞成页尾折叠组（用户点报）。
+            var sensors = buckets.sensor || [];
+            if (sensors.length) {
+                html += '<section class="ha-group ha-group-sensors" data-group="sensor">' +
+                    '<div class="ha-group-head">' +
+                        '<span class="ha-group-name">环境</span>' +
+                        '<span class="ha-group-count">' + sensors.length + '</span>' +
+                    '</div>' +
+                    '<div class="ha-sensor-strip">' + sensors.map(haSensorChip).join('') + '</div>' +
+                '</section>';
+            }
             HA_GROUP_ORDER.forEach(function (pair) {
+                if (pair[0] === 'sensor') return;   // 已置顶，循环里跳过
                 var items = buckets[pair[0]];
                 if (!items || !items.length) return;
-                var collapsed = pair[0] === 'sensor' && !_haSensorOpen;
                 html += '<section class="ha-group" data-group="' + pair[0] + '">' +
                     '<div class="ha-group-head">' +
                         '<span class="ha-group-name">' + escapeHtml(pair[1]) + '</span>' +
                         '<span class="ha-group-count">' + items.length + '</span>' +
-                        (pair[0] === 'sensor'
-                            ? '<button class="ha-group-toggle" type="button" data-ha-sensor-toggle="1"' +
-                              ' aria-expanded="' + (!collapsed) + '">' + (collapsed ? '展开' : '收起') + '</button>'
-                            : '') +
                     '</div>' +
-                    (collapsed
-                        ? '<div class="ha-group-folded">只读 · 共 ' + items.length + ' 个</div>'
-                        : '<div class="ha-group-body">' + items.map(haDeviceCard).join('') + '</div>') +
+                    '<div class="ha-group-body">' + items.map(haDeviceCard).join('') + '</div>' +
                 '</section>';
             });
             if (others.length) {
@@ -3539,6 +3570,19 @@
                         ? areaIndex[b] : 9999;
                     return ai - bi;
                 });
+            }
+
+            // v2.4.6：HA 里**新建但还没有设备**的区域也要出现在房间栏（用户点报
+            // "新添加的区域没有同步进来"）。区域名单由 /ha_overview 的 areas 下发，
+            // 这里把"有区域、没设备"的补成计数 0 的 tab，排在已用区域之后。
+            // typeof 保护：单测把 syncRoomUI 抽出来在裸 node 里跑，没有 HA_STATE。
+            if (typeof HA_STATE !== 'undefined' && Array.isArray(HA_STATE.areaOrder)) {
+                for (const areaName of HA_STATE.areaOrder) {
+                    if (areaName && roomOrder.indexOf(areaName) < 0) {
+                        roomOrder.push(areaName);
+                        roomCounts[areaName] = 0;
+                    }
+                }
             }
 
             const showBar = roomOrder.length > 0;
@@ -4930,9 +4974,18 @@
         // 定时无感刷新：只更新状态值，不重建 DOM，避免页面闪烁。
         // v1.6.3：页面不可见（后台标签/手机锁屏内嵌页）时跳过——
         // 每轮每个网关各拉一次全量 /states，隐藏页轮询纯耗 Home Assistant 资源
+        // v2.4.6：每 N 轮补一次**全量目录**刷新。silentRefresh 只更新状态值、
+        // 不重建集合，所以"HA 里新建设备 / 新加区域"永远不会自己出现（用户点报）。
+        // loadHaDevices 内部有 sig 去重：集合没变时只更新内存、不重绘 DOM，
+        // 因此这次补刷在不增删设备时几乎零开销。
+        let _haOverviewTick = 0;
         setInterval(() => {
             if (document.hidden) return;
             silentRefresh();
+            _haOverviewTick = (_haOverviewTick + 1) % 2;   // 每 2 轮 ≈ 60s
+            if (_haOverviewTick === 0 && typeof loadHaDevices === 'function') {
+                loadHaDevices();
+            }
         }, 30000);
         // v2.0.2 ③（用户 2026-11-20 令：修「从后台标签切回来没有立即刷新」）：
         // 后台标签被跳过的那几轮不会自己补上——切回来的第一眼是"上次数分钟前

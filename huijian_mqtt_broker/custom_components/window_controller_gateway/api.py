@@ -41,6 +41,15 @@ _HA_ENV_SENSOR_CLASSES = frozenset({
 # v2.3.9：发现层的兜底域。加湿器/扫地机/热水器/阀门/警报器这类设备此前**完全
 # 不可见**（不在任何白名单里，_ha_primary_type 直接 None）。用户明确要求"别让我
 # 发现一个你补一个"，所以给一个只读兜底卡：看得见、说人话，但不猜控制面。
+# v2.4.6：这些域只承载系统/自动化/账号概念，不是"一台家庭设备"——设备若只
+# 有它们，不该在设备面板里占一张卡（更新提示、自动化、场景、分组、定位等）。
+# 注意 scene/script 有独立的场景横栏，不能再被 other 兜底吞一次。
+_HA_IGNORE_ONLY_DOMAINS = frozenset({
+    "update", "automation", "scene", "script", "group", "zone", "person",
+    "tag", "todo", "tts", "stt", "conversation", "assist_pipeline",
+    "persistent_notification", "device_tracker",
+})
+
 _HA_OTHER_DOMAINS = (
     "humidifier", "vacuum", "water_heater", "valve", "siren", "select", "number",
     # v2.4.0：input_* 是真域（不是 number/select 的别名），此前漏在兜底之外，
@@ -689,6 +698,15 @@ def _ha_primary_type(hass, entities):
     for domain in _HA_OTHER_DOMAINS:
         if domain in domains:
             return "other"
+    # v2.4.6：**未知域不再整台丢弃**（用户点报「新添加的设备和区域在 web 界面
+    # 没有自动同步进来」）。此前只有 _HA_OTHER_DOMAINS 白名单内的域才归 other，
+    # 其余一律 return None ⇒ 整台设备从发现层消失；新加的设备只要域不在白名单
+    # （新集成的自定义域、text/date/time/image/camera/remote…）就永远不出现，
+    # 该设备所在的新区域自然也没有 tab（房间 tab 只列有设备的房间）。
+    # 现在：只要还有**业务域**（排除纯系统/自身的忽略集）就归 other 兜底，
+    # 以只读卡出现——"看不见"比"只能看"更糟是同一条既有取向（见上条注释）。
+    if domains - _HA_IGNORE_ONLY_DOMAINS:
+        return "other"
     return None
 
 

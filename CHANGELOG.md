@@ -3,6 +3,40 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.4.6] - 2026-12-18 · 修复整页点不动 + 传感器读数置顶
+
+- **「这个界面都不能点击了」（用户点报，2.4.5 引入）**：根因不在事件链路，在 CSS。
+  2.4.5 把媒体条里的在线绿点写成 `position: static`，而 `.dot-online::after` 是
+  `position: absolute; inset: 0` 的涟漪动画——绿点不再是定位元素后，涟漪改以**整张卡**
+  为容器铺满，把所有按钮和卡片的点击全部吃掉。用 `document.elementFromPoint()` 命中
+  测试自证：修复前返回 `span.dev-dot`，修复后返回 `button.hmr-play`。改回
+  `position: relative` 即可，卡型（方格 + 单行媒体条）全部恢复。
+- **传感器应在房间上方（用户点报）**：原来塞成页尾折叠组，现在改成房间**顶部**的
+  「环境」横排 chip（名称 + 读数 + 单位，点开进详情）。chip 仍是 `.device-item`
+  并带 `data-room`，房间 tab 筛选继续生效。
+- **新建设备/新加区域不自动同步（用户点报）**：30s 轮询跑的是 `silentRefresh()`
+  ——它只更新状态值、**不重建集合**；新增设备/区域属于集合变化，只有
+  `loadHaDevices()` 才会重绘，而它原先只在进页面/手动刷新/切回标签时调用，
+  所以新建设备永远不出现。现在轮询里**每 2 轮（≈60s）补一次全量目录刷新**；
+  `loadHaDevices` 自带 sig 去重（devices/scenes/areas），集合没变时只更新内存、
+  不重绘 DOM，几乎零开销。
+- 门禁：`pytest tests -q` → 2282 passed / 17 failed（逐条同名基线）；`ruff` 全绿；
+  另补 `.ha-group-sensors` 样式以满足 starsky 的 class 覆盖率检查；新增
+  `tests/test_v246_web_sync.py` 6 条回归钉（绿点定位、传感器置顶、轮询补刷、sig 含 areas）。
+- **根因（第二层，用户重申"刷新也没有"）**：`_ha_primary_type()` 末尾只有
+  `_HA_OTHER_DOMAINS` 白名单内的域才归 `other`，**其它域一律 `return None`** ⇒
+  发现层直接把整台设备丢掉。新建设备只要域不在白名单就永远不出现，它所在的新区域
+  也没有房间 tab。现在：未知**业务**域一律归 `other`（只读卡）；只有纯系统概念
+  （update/automation/scene/script/group/zone/person/tag/todo/tts/stt/对话/
+  设备定位）仍不占卡（`_HA_IGNORE_ONLY_DOMAINS`）。另外房间栏会把"HA 里存在、
+  但还没有设备"的区域补成计数 0 的 tab。
+- **灯卡开关太小（用户点报）**：34px 圆形热区（原 22px），图标 17px（原 11px），按下缩放反馈。
+- **媒体详情「暂停」看不见（用户点报，多次误判后定位）**：`HA_PAUSE_SVG` 是两条
+  **描边线段**（`M9 5v14 M15 5v14`），而 `.media-btn svg` 只设了 `fill`、没设
+  `stroke` ⇒ 线段既无填充也无描边，永远不可见（播放三角是闭合路径，所以只有暂停消失）。
+  现在 fill + stroke 同时给；主按钮也从"跟随设备强调色（紫）"改成品牌青蓝渐变。
+- **顶栏文案**：「慧尖 LoRa 网关」→「慧尖科技」，版本号与标题同一行。
+
 ## [2.4.5] - 2026-12-18 · 按类型分组 + 灯/窗帘方格 + 媒体单行条
 
 - **按类型分组**：HA 设备区从"一锅卡片栅格"改成**房间 tab × 类型小节**——组序
