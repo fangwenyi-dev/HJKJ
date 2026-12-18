@@ -583,14 +583,35 @@ def _ha_all_states(hass):
 
 
 def _ha_area_names(area_registry) -> list:
-    """区域名列表（保持 HA 区域注册表的顺序，供 Web 房间栏排序）。"""
+    """区域名列表（保持 HA 区域注册表的顺序，供 Web 房间栏排序）。
+
+    v2.4.8（HA 2026.12 实测）：`AreaRegistry.areas` 的类型是 `AreaRegistryItems`
+    —— `BaseRegistryItems(UserDict)`，**不是 `dict` 子类**。原来的
+    `isinstance(areas, dict)` 因此恒为 False 并直接 `return []`，于是
+    `/ha_overview` 的 `areas` **永远是空数组**：
+      · 面板拿不到区域名单 → 「有区域、没设备」的区域永不出现（Web 2.4.6 的空区域
+        tab 也永远加不上）；
+      · 而房间名本身还能解析，是因为 `_room_name_from_registry` 走的是
+        `async_get_area()`，与 `.areas` 无关。两条访问路径一死一活，正好对应
+        用户看到的"设备有房间、区域列表却是空"。
+    现在按 Mapping（UserDict/dict/MappingProxy）与序列两种形态都读。
+    """
     if area_registry is None:
         return []
     areas = getattr(area_registry, "areas", None)
-    if not isinstance(areas, dict):
+    entries = None
+    values = getattr(areas, "values", None)
+    if callable(values):
+        try:
+            entries = list(values())
+        except Exception:  # noqa: BLE001 - 区域名是可选展示字段
+            entries = None
+    if entries is None and isinstance(areas, (list, tuple)):
+        entries = list(areas)
+    if entries is None:
         return []
     names = []
-    for area in areas.values():
+    for area in entries:
         name = getattr(area, "name", None)
         if isinstance(name, str):
             name = name.strip()
@@ -1475,6 +1496,50 @@ def _ha_merge_media(media):
     return chosen_media
 
 
+def _iter_child_devices(device_registry) -> list:
+    """HA 2026.12 的子设备容器；旧 HA 没有这个属性 → 空列表（行为不变）。
+
+    背景：2026.12 起设备注册表把"父设备的一个逻辑部分"抽成 `ChildDeviceEntry`，
+    单独放在 `device_registry.child_devices` 里，**不再出现在 `.devices` 中**。
+    """
+    children = getattr(device_registry, "child_devices", None)
+    if children is None:
+        return []
+    try:
+        return list(children)
+    except TypeError:  # noqa: BLE001 - 形态不认识就当没有子设备
+        return []
+
+
+class _ChildDeviceView:
+    """子设备的展示面：自身身份字段 + 从父设备借来的厂商/型号。
+
+    子设备没有 `manufacturer` / `model` / `entry_type`（这些只在 `DeviceEntry` 上），
+    直接访问会走 HA 的兼容垫片并打弃用告警；面板要的是"这台设备长什么样"，
+    所以展示性字段从父设备借，身份字段（id/name/area/disabled）用自己的。
+    """
+
+    __slots__ = (
+        "id", "name", "name_by_user", "area_id", "disabled_by", "entry_type",
+        "manufacturer", "model", "via_device_id", "identifiers",
+        "parent_device_id",
+    )
+
+    def __init__(self, device, parent) -> None:
+        self.id = getattr(device, "id", None)
+        self.name = getattr(device, "name", None)
+        self.name_by_user = getattr(device, "name_by_user", None)
+        self.area_id = getattr(device, "area_id", None)
+        self.disabled_by = getattr(device, "disabled_by", None)
+        self.parent_device_id = getattr(device, "parent_device_id", None)
+        self.entry_type = None
+        self.identifiers = tuple(getattr(device, "identifiers", ()) or ())
+        self.manufacturer = getattr(parent, "manufacturer", None) if parent else None
+        self.model = getattr(parent, "model", None) if parent else None
+        self.via_device_id = (
+            getattr(parent, "via_device_id", None) if parent else None)
+
+
 def _build_ha_overview(hass) -> dict:
     """聚合全屋其他 HA 设备与场景/快捷按钮（不包含本集成开窗器）。"""
     area_registry = _room_registry(hass)
@@ -1487,6 +1552,20 @@ def _build_ha_overview(hass) -> dict:
         entity_by_id[entity.entity_id] = entity
         if getattr(entity, "device_id", None):
             by_device.setdefault(entity.device_id, []).append(entity)
+    device_by_id = {getattr(device, "id", None): device for device in devices}
+    # v2.4.8（HA 2026.12 设备层级）：子设备**不在** `device_registry.devices` 里，
+    # 而在独立的 `child_devices` 容器（`ChildDeviceEntry`）。只读 `.devices` 会让
+    # "一个物理设备拆成多个逻辑设备"的子设备整台消失——现场就是 ZHA 两路开关的
+    # 两个 Channel（3d 打印区域里唯一能出卡的两台），于是那间区域连一张卡都没有、
+    # 房间 tab 也不出现。这里把子设备一起纳入，并把展示用的厂商/型号从父设备借来。
+    seen_ids = {getattr(device, "id", None) for device in devices}
+    for child in _iter_child_devices(device_registry):
+        child_id = getattr(child, "id", None)
+        if child_id and child_id not in seen_ids:
+            seen_ids.add(child_id)
+            parent = device_by_id.get(
+                getattr(child, "parent_device_id", None))
+            devices.append(_ChildDeviceView(child, parent))
     device_by_id = {getattr(device, "id", None): device for device in devices}
     area_names = _ha_area_names(area_registry)
 

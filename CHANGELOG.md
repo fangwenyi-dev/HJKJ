@@ -3,6 +3,39 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.4.8] - 2026-12-18 · HA 2026.12 注册表形态变更：区域名单恒空 + 子设备整台消失
+
+- **「之前新添加的 3d 打印区域还是没有出现」（用户三次点报）**。这次不猜，直接取了
+  现场运行数据：HA 2026.12.2 上 `GET /api/window_controller_gateway/ha_overview`
+  返回 **`devices=11`、`areas=[]`**，而同一时刻 WS 注册表里是 **10 个区域 / 103 台
+  设备 / 885 个实体**。两处都是 HA 2026.12 的 API 形态变更，**与提示词、缓存、推送
+  都无关**，也解释了为什么 2.4.6 那次"改分类层"没用。
+- **根因一：区域名单永远是空的。** `AreaRegistry.areas` 自 2026.12 起是
+  `AreaRegistryItems`（`BaseRegistryItems(UserDict)`），**不是 `dict` 子类**；原实现
+  `isinstance(areas, dict)` 恒为 False 并直接 `return []`。于是 `/ha_overview` 的
+  `areas` 恒为空 → 面板拿不到区域名单 →「有区域、没设备」的区域永不出现（2.4.6 加的
+  空区域 tab 也因此永远加不上）。房间名本身还能解析，是因为它走的是
+  `async_get_area()`，与 `.areas` 是两条路径——一死一活，正好对应"设备有房间、
+  区域列表却是空"。
+- **根因二：子设备整台消失。** 2026.12 引入设备层级，子设备是独立的
+  `ChildDeviceEntry`，放在 `device_registry.child_devices` 里，**不在 `.devices`**。
+  只读 `.devices` ⇒ 子设备永不进面板。现场 103 台里只有 2 台是子设备（ZHA 两路开关
+  拆出的两个 Channel），而它们正是「3d 打印」区域里唯一能出卡的两台——整间区域因此
+  一张卡都没有，房间 tab 也就不存在。子设备没有 `manufacturer`/`model`（直接访问会走
+  HA 兼容垫片并发弃用告警），展示面改为从父设备借。
+- **反证（因果闭合）**：用现场真实注册表把两个形态开关拨一遍，同一份代码：
+  主设备 only + `areas` 为 dict → **11 / 10**；主设备 only + 非 dict → **11 / 0
+  ＝现场实测**；主+子设备 + dict → 13 / 10；主+子设备 + 非 dict → 13 / 0。
+  修复后用真实数据验收：**devices=13、areas=10**（含「3d 打印」与打印机灯/覆膜）。
+- 回归钉：`tests/test_v248_ha2026_registry.py` 7 条（UserDict/MappingProxy/dict 三种
+  区域容器、子设备进目录、元数据向父设备借、区域名单非空、旧 HA 无子设备容器时行为不变）。
+
+> 另一条现场发现但**未修**：系统日志有 `home_sync.py:204` 的
+> "calls hass.async_create_task from a thread other than the event loop /
+> coroutine 'HomeSyncCoordinator._debounced_push' was never awaited"。它影响的是
+> "结构性变化主动推送"那条路径（面板走 REST 轮询，不受影响）。根因未证，按用户裁定
+> 「没找到根因不准改」不动，先记录。
+
 ## [2.4.7] - 2026-12-18 · 新建设备/新加区域真正出现在两端（发现层第二道闸 + 结构性推送）
 
 - **「小程序和 Web 都还看不到新加的区域和设备」（用户二次点报，2.4.6 没修干净）**。
