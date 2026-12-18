@@ -2479,6 +2479,15 @@
                         entity_id: entity, volume_level: vol / 100
                     });
                 }, '音量 ' + vol + '%');
+            } else if (target.matches('input[data-ha-seek]')) {
+                // v2.4.3：松手才 seek。参数是 seek_position（秒），不是百分比。
+                var seekTo = Math.max(0, Math.round(Number(target.value)));
+                if (!isFinite(seekTo)) return;
+                haRunAction(target, function () {
+                    return haCallService('media_player', 'media_seek', {
+                        entity_id: entity, seek_position: seekTo
+                    });
+                }, '跳到 ' + haClock(seekTo));
             } else if (target.matches('select[data-ha-fan]')) {
                 var fan = target.value;
                 haRunAction(target, function () {
@@ -2544,9 +2553,20 @@
             var isVolume = target.matches('input[data-ha-volume]');
             var isCoverPos = target.matches('input[data-ha-cover-pos]');
             var isFanPct = target.matches('input[data-ha-fan-pct]');
-            if (!isLight && !isKelvin && !isVolume && !isCoverPos && !isFanPct) return;
+            var isSeek = target.matches('input[data-ha-seek]');
+            if (!isLight && !isKelvin && !isVolume && !isCoverPos && !isFanPct && !isSeek) return;
             var card = haActionScope(target);
             if (!card) return;
+            if (isSeek) {
+                // v2.4.3：拖动进度条只回显时间与填充条，松手（change）才发 media_seek。
+                var seekPos = Math.max(0, Number(target.value) || 0);
+                var max = Number(target.max) || 0;
+                var fill = max > 0 ? (seekPos / max) * 100 : 0;
+                target.style.setProperty('--fill', fill.toFixed(1) + '%');
+                var posNode = card.querySelector('[data-ha-media-pos]');
+                if (posNode) posNode.textContent = haClock(seekPos);
+                return;
+            }
             if (isCoverPos || isFanPct) {
                 // v2.4.0：拖动只回显数字，松手（change）才发服务
                 var pctLabel = card.querySelector(
@@ -2752,7 +2772,59 @@
                 closeHaDetail();
                 return;
             }
+            // v2.4.3：媒体详情就地打补丁，不重建 innerHTML——用户点报"播放/点音量
+            // 有点卡卡的"，根因是每轮刷新都把整块面板重建（封面 <img> 重新拉取、
+            // 按钮节点被换掉、整块重排）。patch 成功就不再走 renderHaDetail()。
+            const d = haDeviceByEntity(_haDetailId);
+            if (d && d.domain === 'media_player' && _haDetailPatchMedia(d)) return;
             renderHaDetail();
+        }
+
+        /** v2.4.3：媒体详情就地更新（进度/时间/曲名/播放态），不重建 DOM。
+         *  返回 false 表示结构变了、必须整块重绘（例如原来没有进度条、现在有了）。 */
+        function _haDetailPatchMedia(d) {
+            const panel = document.getElementById('haDetailPanel');
+            if (!panel || panel.getAttribute('data-ha-type') !== 'media_player') return false;
+            const dur = Number(d.duration) || 0;
+            const pos = Number(d.position) || 0;
+            const seek = panel.querySelector('input[data-ha-seek]');
+            if (dur > 0 && !seek) return false;   // 结构变化 → 让上层整块重绘
+            if (seek) {
+                const focused = document.activeElement === seek;
+                seek.max = String(Math.round(dur));
+                if (!focused) {
+                    seek.value = String(Math.round(Math.min(pos, dur)));
+                    seek.style.setProperty('--fill',
+                        ((Math.min(pos, dur) / Math.max(dur, 1)) * 100).toFixed(1) + '%');
+                    const posNode = panel.querySelector('[data-ha-media-pos]');
+                    if (posNode) posNode.textContent = haClock(pos);
+                }
+                const durNode = panel.querySelector('[data-ha-media-dur]');
+                if (durNode) durNode.textContent = haClock(dur);
+            }
+            const stateText = !d.online ? '不可用' : (d.playing ? '播放中' : '待机');
+            const state = panel.querySelector('.ha-detail-state');
+            if (state && state.textContent !== stateText) state.textContent = stateText;
+            const playing = !!d.playing;
+            const hero = panel.querySelector('.ha-detail-power');
+            if (hero && hero.getAttribute('aria-pressed') !== String(playing)) {
+                hero.setAttribute('aria-pressed', String(playing));
+                hero.classList.toggle('is-on', playing);
+                hero.setAttribute('aria-label', (playing ? '暂停' : '播放') + (d.name || ''));
+                hero.innerHTML = playing ? HA_PAUSE_SVG : HA_PLAY_SVG;
+            }
+            const ctl = panel.querySelector('.media-btn[data-ha-media]');
+            if (ctl && ctl.getAttribute('aria-label') !== (playing ? '暂停' : '播放')) {
+                ctl.setAttribute('aria-label', playing ? '暂停' : '播放');
+                ctl.innerHTML = playing ? HA_PAUSE_SVG : HA_PLAY_SVG;
+            }
+            const track = panel.querySelector('.ha-detail-track');
+            if (track && track.textContent !== (d.track || '待机')) track.textContent = d.track || '待机';
+            const artist = panel.querySelector('.ha-detail-artist');
+            if (artist && artist.textContent !== (d.artist || d.name || '')) {
+                artist.textContent = d.artist || d.name || '';
+            }
+            return true;
         }
 
         function _haInfoRow(label, value) {
@@ -3020,11 +3092,21 @@
                         (d.album ? '<div class="ha-detail-album">' + escapeHtml(d.album) + '</div>' : '') +
                     '</div>' +
                 '</div>' +
-                (dur > 0
-                    ? '<div class="media-progress"><span style="width:' + pct.toFixed(1) + '%"></span></div>' +
-                      '<div class="media-time"><span>' + escapeHtml(haClock(pos)) +
-                        '</span><span>' + escapeHtml(haClock(dur)) + '</span></div>'
-                    : '') +
+                (dur > 0 && d.can_seek !== false
+                    // v2.4.3：进度条改为**可拖动**（此前是纯 div，用户点报"不能滑动播放"）。
+                    // input 事件只回显时间与填充，松开（change）才发 media_seek——
+                    // 一次拖动几十个 input，每个都发服务会把 HA 服务队列打满。
+                    ? '<input class="media-seek" type="range" min="0" max="' + Math.round(dur) +
+                      '" step="1" value="' + Math.round(pos) + '" data-ha-seek="1"' +
+                      ' style="--fill:' + pct.toFixed(1) + '%" aria-label="播放进度"' + dis + '>' +
+                      '<div class="media-time"><span data-ha-media-pos>' + escapeHtml(haClock(pos)) +
+                        '</span><span data-ha-media-dur>' + escapeHtml(haClock(dur)) + '</span></div>'
+                    : (dur > 0
+                        // 播放器不支持 seek：只显示进度与时间，不画可拖控件（拖了只会报错）
+                        ? '<div class="media-progress"><span style="width:' + pct.toFixed(1) + '%"></span></div>' +
+                          '<div class="media-time"><span>' + escapeHtml(haClock(pos)) +
+                            '</span><span>' + escapeHtml(haClock(dur)) + '</span></div>'
+                        : '')) +
                 '<div class="ha-detail-ctrl">' +
                     (d.can_prev !== false
                         ? '<button class="media-btn" type="button" data-ha-media-prev="1" aria-label="上一曲"' +

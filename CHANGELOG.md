@@ -3,6 +3,22 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.4.4] - 2026-12-18 · 媒体详情：进度条可拖动 + 操作不再卡顿
+
+- **不能滑动播放（用户点报）**：详情页的播放进度是个纯 `<div class="media-progress">`，
+  没有 input、没有事件，点了也不动。改为 `input[type=range]`：拖动只回显时间与填充条，
+  **松手（change）才发** `media_player.media_seek`（参数 `seek_position`，单位秒）——
+  一次拖动几十个 `input` 事件，逐帧发服务会把 HA 服务队列打满。
+- **播放/改音量"卡卡的"（用户点报）**：根因是刷新走 `renderHaDetail()` **整块重建
+  innerHTML**——封面 `<img>` 每轮重新拉取会闪、按钮节点被换掉会丢焦点、整块重排掉帧。
+  新增 `_haDetailPatchMedia()`：媒体详情**就地更新**（进度/时间/曲名/播放态），
+  结构没变就不重建；只有"原来没进度条、现在有了"才交回整块重绘。
+- **不支持 seek 的播放器**：`api.py` 补下发 `can_seek`（`supported_features` 第 2 位），
+  不支持时只显示进度与时间、不画可拖控件（拖了只会报错）。
+- 门禁：新增 `tests/test_v244_media_detail.py` 8 条（含"拖动阶段不许发服务"
+  与"patch 不许重建 innerHTML"）；全量 `pytest tests -q` → 2282 passed / 17 failed
+  （17 条与基线逐条同名）。
+
 ## [2.4.3] - 2026-12-18 · Web 详情：原生下拉改深色 + 摆风补左右 + 预设可见
 
 - **原生下拉白底（用户点报「如图片中白色部分」）**：`.ha-select option` 的深色底早就写了，

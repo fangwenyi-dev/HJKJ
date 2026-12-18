@@ -222,6 +222,31 @@
 .media-artist { margin-top: 2px; color: rgba(235, 235, 245, .55); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .media-progress { height: 3px; margin-top: 8px; border-radius: 999px; background: rgba(255, 255, 255, .16); overflow: hidden; }
 .media-progress span { display: block; height: 100%; border-radius: inherit; background: rgba(255, 255, 255, .78); }
+/* v2.4.3：详情页播放进度可拖动（此前是纯 div，点不动也拖不动）。
+   视觉沿用 3px 细条，用 --fill 画已播放段；拇指给 12px 热区 22px。 */
+.media-seek {
+    -webkit-appearance: none; appearance: none;
+    width: 100%; height: 22px; margin: 2px 0 0; background: transparent; cursor: pointer;
+    --fill: 0%;
+}
+.media-seek::-webkit-slider-runnable-track {
+    height: 3px; border-radius: 999px;
+    background: linear-gradient(to right,
+        rgba(125, 211, 252, .92) 0, rgba(125, 211, 252, .92) var(--fill),
+        rgba(255, 255, 255, .16) var(--fill), rgba(255, 255, 255, .16) 100%);
+}
+.media-seek::-moz-range-track { height: 3px; border-radius: 999px; background: rgba(255, 255, 255, .16); }
+.media-seek::-moz-range-progress { height: 3px; border-radius: 999px; background: rgba(125, 211, 252, .92); }
+.media-seek::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none; width: 12px; height: 12px; margin-top: -4.5px;
+    border-radius: 50%; background: #eaf4ff; box-shadow: 0 0 0 3px rgba(56, 189, 248, .28);
+}
+.media-seek::-moz-range-thumb {
+    width: 12px; height: 12px; border: 0; border-radius: 50%;
+    background: #eaf4ff; box-shadow: 0 0 0 3px rgba(56, 189, 248, .28);
+}
+.media-seek:disabled { opacity: .5; cursor: default; }
+.media-seek:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 3px; }
 
 /* v2.3.4 富媒体卡：封面 / 真实进度 / 上一曲-播放-下一曲 / 音量 / 音源。
    之前这里只有标题 + 一条写死 42% 的进度条，等于把播放器退化成一行字。 */

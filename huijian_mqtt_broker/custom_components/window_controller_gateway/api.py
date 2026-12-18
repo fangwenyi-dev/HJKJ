@@ -1020,6 +1020,9 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
             "repeat": _text("repeat"),
             "can_prev": bool(features & 16) or not features,
             "can_next": bool(features & 32) or not features,
+            # v2.4.3：SEEK 是 supported_features 的第 2 位。详情页的进度条改成可拖
+            # 之后必须能隐藏——不支持 seek 的播放器（部分电视/音箱）拖了只会报错。
+            "can_seek": bool(features & 2) or not features,
             "can_volume": bool(features & 4) or volume_pct is not None,
             "can_mute": bool(features & 8),
             "can_source": bool(features & 2048) and bool(sources),
