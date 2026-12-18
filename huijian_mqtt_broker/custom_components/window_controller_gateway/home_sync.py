@@ -11,6 +11,12 @@
   · 局域网：给已连客户端广播一帧 `home_snapshot`（本地动作，零成本）；
   · 云：把 `HubClient._home_force` 置位 + 标脏，搭**下一帧既有 state 上行**走掉。
 
+v2.4.7 补上**结构性变化**这一半：新建设备 / 新建区域 / 设备换房间 / 重命名**都不会
+发 `state_changed`**，只发注册表事件。此前 home_sync 只订 `state_changed`，且要求
+实体已经在这份目录里 ⇒ "刚加的设备"第一条状态被这条筛掉，等于**没有推送路径**，
+只能等定时轮询（局域网 60s、云 60s~5 分钟）。现在同时监听设备/区域/实体注册表事件，
+命中结构字段就推一帧。
+
 成本纪律（用户 2026-12-17 明确要求，改本文件前必读）：
   **本模块不产生任何新的 hub 调用**。它只做两件事——让已有的 state 帧早一帧发出、
   让局域网多广播一帧。不新增长连、不新增 HTTP、不新增小程序计费次数；
@@ -54,6 +60,19 @@ PUSH_DOMAINS: frozenset = frozenset({
 # 局域网广播是本地动作，不受这条限制（人体/门磁在手机上照样即时刷新）。
 CLOUD_PUSH_SKIP_DOMAINS: frozenset = frozenset({"binary_sensor"})
 
+# v2.4.7：结构性变化走注册表事件（这些变化**不发 state_changed**）。
+REGISTRY_EVENTS: tuple = (
+    "device_registry_updated",
+    "area_registry_updated",
+    "entity_registry_updated",
+)
+# 注册表 update 里会改变"目录内容"的字段；其余（sw_version / 图标 / 配置项）
+# 不值得刷一帧，否则集成升级一次就把上行打满。
+STRUCTURAL_CHANGES: frozenset = frozenset({
+    "area_id", "areas", "name", "name_by_user", "disabled_by",
+    "entity_category", "device_id", "entities",
+})
+
 
 def note_home_pushed(hass) -> None:
     """记下"刚刚推过一帧目录"，供合并窗判定（别的模块推完也调这里）。"""
@@ -86,11 +105,13 @@ class HomeSyncCoordinator:
     def __init__(self, hass):
         self._hass = hass
         self._unsub = None
+        self._registry_unsubs: list = []
         self._task: Optional[asyncio.Task] = None
         self._stopping = False
         self._followup: Optional[asyncio.Task] = None
         self._events = 0
         self._batch_domains: Set[str] = set()
+        self._structural_pending = False
 
     # ── 生命周期 ─────────────────────────────────────────────
     async def async_start(self) -> None:
@@ -99,6 +120,14 @@ class HomeSyncCoordinator:
         self._stopping = False
         self._unsub = self._hass.bus.async_listen(
             "state_changed", self._on_state_changed)
+        # v2.4.7：结构性变化只能从注册表事件得知（新建区域甚至连实体都没有）。
+        for event_type in REGISTRY_EVENTS:
+            try:
+                self._registry_unsubs.append(
+                    self._hass.bus.async_listen(
+                        event_type, self._on_registry_changed))
+            except Exception as e:  # noqa: BLE001 - 增强面，缺事件总线也只降级
+                _LOGGER.debug("注册表事件订阅失败(%s): %s", event_type, e)
 
     async def async_stop(self) -> None:
         self._stopping = True
@@ -108,6 +137,12 @@ class HomeSyncCoordinator:
             except Exception:  # noqa: BLE001 - 退订失败不该拦停机
                 pass
             self._unsub = None
+        for unsub in self._registry_unsubs:
+            try:
+                unsub()
+            except Exception:  # noqa: BLE001
+                pass
+        self._registry_unsubs = []
         for task in (self._task, self._followup):
             if task is not None and not task.done():
                 task.cancel()
@@ -115,6 +150,27 @@ class HomeSyncCoordinator:
         self._followup = None
 
     # ── 事件入口 ─────────────────────────────────────────────
+    def _on_registry_changed(self, event) -> None:
+        """设备/区域/实体注册表变化 → 推一帧（新建与删除没有 state_changed）。"""
+        if self._stopping:
+            return
+        # HA 启动期会连发几百条 create，而首帧本来就是全量构建的；
+        # 这里不推，免得开机就把上行打成流水。
+        if not getattr(self._hass, "is_running", True):
+            return
+        data: Any = getattr(event, "data", None) or {}
+        action = str(data.get("action") or "")
+        if action not in ("create", "remove", "update"):
+            return
+        if action == "update":
+            changes = data.get("changes") or {}
+            keys = {str(key) for key in changes} if hasattr(changes, "keys") else set()
+            # 只有"会改变目录内容"的字段值得刷帧（改 sw_version/图标不推）
+            if not keys & STRUCTURAL_CHANGES:
+                return
+        self._structural_pending = True
+        self._schedule()
+
     def _on_state_changed(self, event) -> None:
         if self._stopping:
             return
@@ -207,8 +263,13 @@ class HomeSyncCoordinator:
                 _LOGGER.debug("局域网目录推送失败：%s", type(e).__name__)
         hub = domain_data.get(_hub_key())
         # 云侧只在"这批里真有可控制的变化"时才搭车：感应器抖动不烧云带宽
-        cloud_worth = force or bool(self._batch_domains - CLOUD_PUSH_SKIP_DOMAINS)
+        cloud_worth = (
+            force
+            or self._structural_pending
+            or bool(self._batch_domains - CLOUD_PUSH_SKIP_DOMAINS)
+        )
         self._batch_domains.clear()
+        self._structural_pending = False
         if hub is not None and cloud_worth:
             try:
                 # 只置位 + 标脏：搭下一帧既有 state 上行，不新增任何调用

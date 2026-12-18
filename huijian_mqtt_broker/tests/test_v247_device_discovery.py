@@ -11,6 +11,7 @@
 """
 from types import SimpleNamespace
 
+from custom_components.window_controller_gateway import api as api_mod
 from custom_components.window_controller_gateway.api import (
     _HA_IGNORE_ONLY_DOMAINS,
     _ha_primary_type,
@@ -62,3 +63,123 @@ def test_known_domains_unchanged():
     assert _ha_primary_type(_hass(), [_entity("light.kitchen")]) == "light"
     assert _ha_primary_type(_hass(), [_entity("switch.plug")]) == "switch"
     assert _ha_primary_type(_hass(), [_entity("humidifier.h")]) == "other"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# v2.4.7：端到端（分类 → 载荷 → overview）。上面那条只钉了**分类层**，于是
+# 2.4.6 的"未知域归 other"在载荷层被第二次丢弃也照样全绿——用户实测仍然看不到
+# 新设备。这一节把链路走完，钉住"分类说 other ⇒ 面板上真有一张 other 卡"。
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class _AreaReg:
+    def __init__(self, areas):
+        self.areas = dict(areas)
+
+    def async_get_area(self, area_id):
+        return self.areas.get(area_id)
+
+
+class _DeviceReg:
+    def __init__(self, devices):
+        self.devices = list(devices)
+
+
+class _EntityReg:
+    def __init__(self, entities):
+        self.entities = {entity.entity_id: entity for entity in entities}
+
+
+class _State:
+    def __init__(self, entity_id, state, attributes=None):
+        self.entity_id = entity_id
+        self.state = state
+        self.attributes = attributes or {}
+
+
+class _States:
+    def __init__(self, states):
+        self._states = {state.entity_id: state for state in states}
+
+    def get(self, entity_id):
+        return self._states.get(entity_id)
+
+    def async_all(self):
+        return list(self._states.values())
+
+
+def _overview(monkeypatch, entity_ids, *, area=None, device_name="新设备"):
+    """一台设备 + 若干实体，走完整的 _build_ha_overview。"""
+    areas = {"area_new": SimpleNamespace(name=area)} if area else {}
+    device = SimpleNamespace(
+        id="dev-new", name=device_name, name_by_user=None,
+        area_id="area_new" if area else None,
+        manufacturer="新厂商", model="new-model",
+        entry_type=None, disabled_by=None, via_device_id=None, identifiers=[],
+    )
+    entities = [
+        SimpleNamespace(
+            entity_id=eid, domain=eid.split(".", 1)[0], device_id="dev-new",
+            platform="demo_integration", disabled_by=None,
+            entity_category=None, unique_id=eid,
+        )
+        for eid in entity_ids
+    ]
+    states = [
+        _State(eid, "on" if "update" not in eid else "2026-12-18T00:00:00+00:00",
+               {"friendly_name": eid})
+        for eid in entity_ids
+    ]
+    hass = SimpleNamespace(states=_States(states), data={})
+    monkeypatch.setattr(api_mod, "_room_registry", lambda _h: _AreaReg(areas))
+    monkeypatch.setattr(api_mod.dr, "async_get", lambda _h: _DeviceReg([device]))
+    monkeypatch.setattr(api_mod.er, "async_get", lambda _h: _EntityReg(entities))
+    return api_mod._build_ha_overview(hass)
+
+
+def test_unknown_domain_device_survives_the_whole_pipeline(monkeypatch):
+    """分类给 other 之后，载荷层不许再把它丢掉（2.4.6 的真实缺口）。"""
+    result = _overview(monkeypatch, ["text.wifi_name"])
+    names = [d["name"] for d in result["devices"]]
+    assert names == ["新设备"], "新设备在载荷层被丢弃 ⇒ 面板永远看不到（分类层白改）"
+    card = result["devices"][0]
+    assert card["domain"] == "other"
+    assert card["readonly"] is True, "兜底卡必须只读"
+    assert card["value"] == "on", "兜底卡的值应是 HA 状态原样，不做猜测性翻译"
+
+
+def test_unknown_domain_device_carries_its_new_area(monkeypatch):
+    """新设备落在新区域：区域名要随载荷下发，房间 tab 才有据可依。"""
+    result = _overview(monkeypatch, ["camera.front"], area="书房")
+    assert result["areas"] == ["书房"], "新区域没有出现在 areas 里"
+    assert result["devices"][0]["room"] == "书房"
+
+
+def test_system_only_device_still_absent_from_overview(monkeypatch):
+    """只有 update 的设备仍不占卡（兜底不能把系统件放进来）。"""
+    result = _overview(monkeypatch, ["update.firmware"])
+    assert result["devices"] == []
+
+
+def test_ignored_domain_skipped_even_when_mixed(monkeypatch):
+    """text + update 混在一台设备：取 text 那张，不取 update。"""
+    result = _overview(monkeypatch, ["update.firmware", "date.stamp"])
+    assert len(result["devices"]) == 1
+    assert result["devices"][0]["entity_id"] == "date.stamp"
+
+
+def test_sensor_only_device_stays_out_of_the_device_list(monkeypatch):
+    """只有读数的设备（桥/协调器的 LQI、RSSI、电量）不占设备卡。
+
+    这类值是**诊断读数**，不是一台能开的设备；环境类 sensor 另有 chip 通道。
+    用户点报的对象是"新加的设备没出现"，不能靠把所有诊断读数都塞进设备栏来凑。
+    """
+    result = _overview(monkeypatch, ["sensor.bridge_lqi"])
+    assert result["devices"] == [], "纯读数设备不该占卡（会把 bridge 全部放出来）"
+
+
+def test_sensor_mixed_with_device_domain_picks_the_device_face(monkeypatch):
+    """读数 + 设备面混在一台设备：卡片用设备面实体，不顶着一条 LQI。"""
+    result = _overview(monkeypatch, ["sensor.bridge_lqi", "text.ssid"])
+    assert len(result["devices"]) == 1
+    assert result["devices"][0]["entity_id"] == "text.ssid"

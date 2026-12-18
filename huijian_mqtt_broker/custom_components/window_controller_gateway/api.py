@@ -705,7 +705,12 @@ def _ha_primary_type(hass, entities):
     # 该设备所在的新区域自然也没有 tab（房间 tab 只列有设备的房间）。
     # 现在：只要还有**业务域**（排除纯系统/自身的忽略集）就归 other 兜底，
     # 以只读卡出现——"看不见"比"只能看"更糟是同一条既有取向（见上条注释）。
-    if domains - _HA_IGNORE_ONLY_DOMAINS:
+    #
+    # v2.4.7：但"只有 sensor"的例外要留住——那是**读数**不是设备面（bridge/协调器
+    # 的 LQI、RSSI、电量这类诊断值就长这样）。环境类 sensor 上面已按 device_class
+    # 认走，剩下的 sensor-only 设备不该在设备栏占一张卡；否则 Zigbee2MQTT Bridge、
+    # 各种网关棒会立刻冒出来。判据放在**分类层**，让载荷层不必再有一份独立规则。
+    if (domains - _HA_IGNORE_ONLY_DOMAINS) - {"sensor"}:
         return "other"
     return None
 
@@ -1200,6 +1205,25 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
             if not _ha_entity_usable(candidate):
                 continue
             if _ha_entity_domain(candidate) in _HA_OTHER_DOMAINS:
+                entity = candidate
+                break
+        if entity is None:
+            # v2.4.7：**第二道闸**。v2.4.6 只把「未知业务域归 other」改在
+            # `_ha_primary_type`，而这里仍按 `_HA_OTHER_DOMAINS` 白名单挑实体，
+            # 挑不到就 `return None` ⇒ 整台设备在载荷层被再丢一次，分类层的修改
+            # 等于白改——用户实测「新加的设备在 Web 和小程序里都不出现」正是这条。
+            # 与分类层同口径：只要还有一个非系统域的可用实体，就用它做只读卡。
+            # sensor 排到最后：一台设备同时有读数与设备面实体时，卡片不该顶着
+            # "Bridge LQI" 这种诊断读数。
+            ranked = sorted(
+                entities,
+                key=lambda candidate: _ha_entity_domain(candidate) == "sensor",
+            )
+            for candidate in ranked:
+                if not _ha_entity_usable(candidate):
+                    continue
+                if _ha_entity_domain(candidate) in _HA_IGNORE_ONLY_DOMAINS:
+                    continue
                 entity = candidate
                 break
         if entity is None:

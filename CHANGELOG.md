@@ -3,6 +3,32 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.4.7] - 2026-12-18 · 新建设备/新加区域真正出现在两端（发现层第二道闸 + 结构性推送）
+
+- **「小程序和 Web 都还看不到新加的区域和设备」（用户二次点报，2.4.6 没修干净）**。
+  根因是**两道闸只改了一道**：2.4.6 把「未知业务域归 `other`」改在分类函数
+  `_ha_primary_type()`，但载荷函数 `_ha_device_payload()` 的 `other` 分支仍按
+  `_HA_OTHER_DOMAINS` 白名单挑实体，挑不到就 `return None` ⇒ 整台设备在**发现层
+  被第二次丢掉**，分类层的修改等于白改。于是新设备（`text`/`camera`/`date` 这类
+  不在白名单的域）依旧不出现，它所在的新区域自然也没有房间 tab。
+  2.4.6 的回归测试只钉了 `_ha_primary_type`，没走完 `_build_ha_overview`，所以全绿。
+  现在载荷层与分类层同口径：仍有非系统域的可用实体就用它做只读卡；只有
+  `_HA_IGNORE_ONLY_DOMAINS`（update/自动化/场景/分组/定位…）才不占卡。
+  边界：**"只有 sensor"仍不进设备栏**——那是读数不是设备面（bridge/协调器的
+  LQI/RSSI/电量正是这样），环境类 sensor 已按 device_class 走 chip 通道；
+  不然 Zigbee2MQTT Bridge 这类协调器会立刻冒出来。判据只放在分类层一处。
+- **结构性变化没有推送路径**：新建区域**不发 `state_changed`**；新设备的第一条状态
+  又会被 home_sync 的「实体得先在这份目录里」筛掉 ⇒ 这类变化只能等定时轮询
+  （局域网 60s、云 60s~5 分钟）。现在 home_sync 同时监听
+  `device_registry_updated` / `area_registry_updated` / `entity_registry_updated`，
+  命中 `area_id`/`name`/`disabled_by`/`entity_category` 等结构字段就推一帧
+  （仍不新增任何 hub 调用，云侧照旧只置位搭既有 state 帧）。启动期连发的 create
+  不推，避免开机把上行打满。
+- **`test_v247_device_discovery.py` 补端到端钉子**：新增 4 条走完整
+  `_build_ha_overview`（未知域设备必须出现、且带新区域、系统件仍隐藏、
+  混杂时取业务域）。`test_v240_home_sync.py` 新增 6 条（新建/删除/换房间/无关字段/
+  启动期/停机退订）。
+
 ## [2.4.6] - 2026-12-18 · 修复整页点不动 + 传感器读数置顶
 
 - **「这个界面都不能点击了」（用户点报，2.4.5 引入）**：根因不在事件链路，在 CSS。

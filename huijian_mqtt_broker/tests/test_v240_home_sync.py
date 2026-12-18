@@ -332,6 +332,7 @@ def test_scene_followup_pushes_again(monkeypatch):
 
 def test_entry_lifecycle_single_listener(monkeypatch):
     hass = _FakeHass()
+    wanted = 1 + len(home_sync.REGISTRY_EVENTS)   # v2.4.7：state_changed + 三张注册表
 
     async def scenario():
         await home_sync.async_note_entry_loaded(hass, "entry-1")
@@ -339,11 +340,13 @@ def test_entry_lifecycle_single_listener(monkeypatch):
         assert first is not None
         await home_sync.async_note_entry_loaded(hass, "entry-2")
         assert hass.data[DOMAIN].get(home_sync.HOME_SYNC_KEY) is first, "第二条目重挂了监听"
-        assert len(hass.bus.listeners) == 1, "一个集成只该有一个 state_changed 监听"
+        assert len(hass.bus.listeners) == wanted, "一个集成只该有一组监听（不随条目数增长）"
+        changed = [x for x in hass.bus.listeners if x[0] == "state_changed"]
+        assert len(changed) == 1, "state_changed 只该挂一个"
 
         await home_sync.async_note_entry_unloaded(hass, "entry-1")
         assert hass.data[DOMAIN].get(home_sync.HOME_SYNC_KEY) is first, "还有条目就摘监听"
-        assert len(hass.bus.listeners) == 1
+        assert len(hass.bus.listeners) == wanted
 
         await home_sync.async_note_entry_unloaded(hass, "entry-2")
         assert hass.data[DOMAIN].get(home_sync.HOME_SYNC_KEY) is None
@@ -431,5 +434,129 @@ def test_broadcast_still_sends_a_genuinely_empty_home(monkeypatch):
         assert served and served[0]["type"] == "home_snapshot"
         for task in list(srv._bg_tasks):
             task.cancel()
+
+    asyncio.run(scenario())
+
+
+# ── 5. v2.4.7：结构性变化（新建设备/区域）必须自己推一帧 ──────────
+#
+# 这些变化**不发 state_changed**：新建区域连实体都没有，新设备的第一条状态又会
+# 被"实体得先在这份目录里"那条筛掉。此前只能等定时轮询（局域网 60s、云 5 分钟），
+# 用户看到的现象就是"新加的设备/区域一直不出来"。
+
+def _registry_event(action, changes=None):
+    data = {"action": action}
+    if changes is not None:
+        data["changes"] = changes
+    return data
+
+
+def test_new_device_pushes_a_frame(monkeypatch):
+    _patch(monkeypatch)
+    monkeypatch.setattr(home_sync, "HOME_SYNC_DEBOUNCE_S", 0.05)
+    monkeypatch.setattr(home_sync, "HOME_SYNC_MIN_INTERVAL_S", 0)
+    hass = _FakeHass()
+    tracker = _attach(hass, _tracker())
+
+    async def scenario():
+        coordinator = home_sync.HomeSyncCoordinator(hass)
+        await coordinator.async_start()
+        hass.bus.fire("device_registry_updated", _registry_event("create"))
+        await asyncio.sleep(0.15)
+        assert tracker["lan"] == 1, "新建设备没有广播目录: %s" % tracker
+        assert tracker["hub"] == 1, "新建设备没有搭云通道那一帧: %s" % tracker
+
+    asyncio.run(scenario())
+
+
+def test_new_area_pushes_a_frame(monkeypatch):
+    """新建区域可能一台设备都没有，只能靠 area_registry_updated 触发。"""
+    _patch(monkeypatch)
+    monkeypatch.setattr(home_sync, "HOME_SYNC_DEBOUNCE_S", 0.05)
+    monkeypatch.setattr(home_sync, "HOME_SYNC_MIN_INTERVAL_S", 0)
+    hass = _FakeHass()
+    tracker = _attach(hass, _tracker())
+
+    async def scenario():
+        coordinator = home_sync.HomeSyncCoordinator(hass)
+        await coordinator.async_start()
+        hass.bus.fire("area_registry_updated", _registry_event("create"))
+        await asyncio.sleep(0.15)
+        assert tracker["lan"] == 1, "新区域没有触发目录推送"
+
+    asyncio.run(scenario())
+
+
+def test_device_moved_to_another_area_pushes(monkeypatch):
+    """设备换房间：目录里的 room 变了，必须刷一帧。"""
+    _patch(monkeypatch)
+    monkeypatch.setattr(home_sync, "HOME_SYNC_DEBOUNCE_S", 0.05)
+    monkeypatch.setattr(home_sync, "HOME_SYNC_MIN_INTERVAL_S", 0)
+    hass = _FakeHass()
+    tracker = _attach(hass, _tracker())
+
+    async def scenario():
+        coordinator = home_sync.HomeSyncCoordinator(hass)
+        await coordinator.async_start()
+        hass.bus.fire("device_registry_updated",
+                      _registry_event("update", {"area_id": "area_new"}))
+        await asyncio.sleep(0.15)
+        assert tracker["lan"] == 1, "换房间没有触发推送"
+
+    asyncio.run(scenario())
+
+
+def test_irrelevant_registry_update_is_ignored(monkeypatch):
+    """只改了 sw_version/图标这类字段：不值得刷一帧（否则升级一次就打满上行）。"""
+    _patch(monkeypatch)
+    monkeypatch.setattr(home_sync, "HOME_SYNC_DEBOUNCE_S", 0.05)
+    monkeypatch.setattr(home_sync, "HOME_SYNC_MIN_INTERVAL_S", 0)
+    hass = _FakeHass()
+    tracker = _attach(hass, _tracker())
+
+    async def scenario():
+        coordinator = home_sync.HomeSyncCoordinator(hass)
+        await coordinator.async_start()
+        hass.bus.fire("device_registry_updated",
+                      _registry_event("update", {"sw_version": "1.0.1"}))
+        await asyncio.sleep(0.15)
+        assert tracker == {"lan": 0, "hub": 0}, "无关字段不该触发推送: %s" % tracker
+
+    asyncio.run(scenario())
+
+
+def test_registry_events_ignored_during_startup(monkeypatch):
+    """HA 启动期会连发几百条 create：这里不推（首帧本来是全量构建）。"""
+    _patch(monkeypatch)
+    monkeypatch.setattr(home_sync, "HOME_SYNC_DEBOUNCE_S", 0.05)
+    monkeypatch.setattr(home_sync, "HOME_SYNC_MIN_INTERVAL_S", 0)
+    hass = _FakeHass()
+    hass.is_running = False
+    tracker = _attach(hass, _tracker())
+
+    async def scenario():
+        coordinator = home_sync.HomeSyncCoordinator(hass)
+        await coordinator.async_start()
+        hass.bus.fire("device_registry_updated", _registry_event("create"))
+        await asyncio.sleep(0.15)
+        assert tracker == {"lan": 0, "hub": 0}, "启动期不该刷帧: %s" % tracker
+
+    asyncio.run(scenario())
+
+
+def test_stop_unsubscribes_registry_listeners(monkeypatch):
+    """生命周期：停机后注册表监听全部摘掉（条目卸载不残留回调）。"""
+    _patch(monkeypatch)
+    hass = _FakeHass()
+
+    async def scenario():
+        coordinator = home_sync.HomeSyncCoordinator(hass)
+        await coordinator.async_start()
+        listeners = {name for name, _cb in hass.bus.listeners}
+        assert "state_changed" in listeners
+        for event_type in home_sync.REGISTRY_EVENTS:
+            assert event_type in listeners, "没订阅 %s" % event_type
+        await coordinator.async_stop()
+        assert hass.bus.listeners == [], "停机后仍有回调残留: %s" % hass.bus.listeners
 
     asyncio.run(scenario())
