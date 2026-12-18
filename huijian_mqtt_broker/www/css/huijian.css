@@ -83,7 +83,10 @@
     --gap-card: 9px;
 }
 * { margin: 0; padding: 0; box-sizing: border-box; }
-html { scroll-behavior: smooth; }
+/* v2.4.3：原生控件（<select> 弹层、滚动条、日期选择器）跟随深色主题。
+   用户点报"风速下拉是白底"——.ha-select option 的深色底只在部分平台生效，
+   Chrome/Edge(Windows) 的原生弹层按 color-scheme 绘制：页面没声明 dark 就是白底。 */
+html { scroll-behavior: smooth; color-scheme: dark; }
 body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
     color: var(--text-primary);
@@ -1008,6 +1011,10 @@ body.sheet-locked { overflow: hidden; }
     margin-right: 6px; vertical-align: -1px;
 }
 .sheet-tip { font-size: 11px; color: var(--text-secondary); opacity: .8; margin-top: 7px; line-height: 1.5; }
+/* v2.4.3：详情页分组小标题 + 分段按钮行（摆风拆"上下/左右"两组后需要） */
+.sheet-row-label { font-size: 11px; color: var(--text-secondary); margin: 2px 0 6px; }
+.sheet-row-label + .sheet-chip-row { margin-bottom: 10px; }
+.sheet-chip-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .sheet-actions { display: flex; gap: 8px; }
 .sheet-actions .btn { flex: 1; justify-content: center; }
 

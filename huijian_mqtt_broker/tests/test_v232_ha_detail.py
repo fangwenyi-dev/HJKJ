@@ -213,13 +213,18 @@ def test_cards_are_keyboard_focusable():
 
 
 def test_detail_controls_cover_light_and_climate_surfaces():
+    # v2.4.3：摆风从"一个 select"改为"上下 / 左右两组分段按钮"（用户点报只有开关没有
+    # 左右）。契约随之更新：data-ha-swing 仍是上下那一组，新增 data-ha-swing-h 管左右，
+    # 且左右必须走独立的 set_swing_horizontal_mode（HA 侧是两套属性两个服务）。
     for token in (
         "data-ha-kelvin=\"1\"",
         "data-ha-effect=\"1\"",
-        "data-ha-swing=\"1\"",
+        "haSwingChips('swing'",
+        "haSwingChips('swing-h'",
         "data-ha-preset-mode=",
         "color_temp_kelvin: kelvin",
         "set_swing_mode",
+        "set_swing_horizontal_mode",
         "set_preset_mode",
     ):
         assert token in JS, "详情面板缺能力入口: " + token

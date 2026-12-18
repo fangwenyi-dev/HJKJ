@@ -3,6 +3,25 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.4.3] - 2026-12-18 · Web 详情：原生下拉改深色 + 摆风补左右 + 预设可见
+
+- **原生下拉白底（用户点报「如图片中白色部分」）**：`.ha-select option` 的深色底早就写了，
+  但 Chrome/Edge(Windows) 的原生下拉弹层**按 `color-scheme` 绘制**——页面没声明 `dark`
+  就一律白底。修法：`html { color-scheme: dark; }`，`option` 的深色底保留作第二保险。
+  影响面比这一处更大：日期选择器、滚动条等原生控件也一并跟随深色。
+- **摆风只有开关、没有左右（用户点报）**：不是"没做"，是**前端漏画**——
+  `ha_bridge._ACTIONS["climate"]` 里 `swing`（`set_swing_mode`）与 `swing_h`
+  （`set_swing_horizontal_mode`）两个动作都在；`api.py` 也早已同时下发
+  `swing_mode/swing_modes` 与 `swing_horizontal_mode/swing_horizontal_modes`；
+  只有 Web 详情页画了一个 `<select>` 管上下。现在拆成两组分段按钮
+  「上下：开/关/摆动」「左右：开/关/摆动」，各走各的服务（并进一个会互相覆盖）。
+- **预设补进详情页**：`preset_mode/preset_modes` 后端一直有、`data-ha-preset-mode`
+  处理器也一直在，详情页此前没画。现在按能力表渲染分段按钮。
+- 门禁：新增 `tests/test_v243_web_detail.py` 8 条（含"左右必须走独立服务"
+  与"不许用不存在的 `d.preset` 字段"）；`test_v232_ha_detail` 的旧契约
+  （摆风必须是一个 select）按新需求更新为两组按钮；全量 `pytest tests -q`
+  → 2274 passed / 17 failed（17 条与基线逐条同名）。
+
 ## [2.4.2] - 2026-12-18 · 手机端布局夺回 + 流星可见（用户点报「流星被挡住了」）
 
 - **真根因（390×844 真机视口实测）**：流星 7 道挂在 `.star-bg`（z0，内容层 z1），而手机端

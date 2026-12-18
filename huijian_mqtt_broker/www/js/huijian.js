@@ -2517,6 +2517,22 @@
                         entity_id: entity, preset_mode: preset
                     });
                 }, '预设已设置：' + haPresetLabel(preset));
+            } else if (target.matches('button[data-ha-swing-h]')) {
+                // v2.4.3：左右摆风单独一路服务（set_swing_horizontal_mode），
+                // 不能并进上下摆风——两者是独立属性，并进去会互相覆盖。
+                var swingH = target.getAttribute('data-ha-swing-h');
+                haRunAction(target, function () {
+                    return haCallService('climate', 'set_swing_horizontal_mode', {
+                        entity_id: entity, swing_horizontal_mode: swingH
+                    });
+                }, '左右摆风：' + haSwingLabel(swingH));
+            } else if (target.matches('button[data-ha-swing]')) {
+                var swingV = target.getAttribute('data-ha-swing');
+                haRunAction(target, function () {
+                    return haCallService('climate', 'set_swing_mode', {
+                        entity_id: entity, swing_mode: swingV
+                    });
+                }, '上下摆风：' + haSwingLabel(swingV));
             }
         }
 
@@ -2647,6 +2663,19 @@
                 horizontal: '左右', both: '上下+左右', swing: '摆动', fixed: '固定',
             };
             return map[mode] || String(mode || '—');
+        }
+
+        /** v2.4.3：摆风能力表 → 分段按钮。上下与左右各一组、各自回写自己的属性，
+         *  互不覆盖（HA 侧本来就是两套独立属性 + 两个独立服务）。 */
+        function haSwingChips(attr, modes, current, online) {
+            return modes.map(function (mode) {
+                const pressed = current === mode;
+                return '<button class="bento-chip' + (pressed ? ' active' : '') +
+                    '" type="button" aria-pressed="' + pressed + '"' +
+                    ' data-ha-' + attr + '="' + escapeHtml(mode) + '"' +
+                    (online ? '' : ' disabled') + '>' +
+                    escapeHtml(haSwingLabel(mode)) + '</button>';
+            }).join('');
         }
 
         function haPresetLabel(mode) {
@@ -2896,18 +2925,46 @@
                 '</div>';
             }
 
-            const swings = d.swing_modes || [];
-            if (swings.length) {
+            // v2.4.3：摆风拆成**上下 / 左右两组独立控件**（用户点报"只有开关没有左右"）。
+            // 依据：HA 的 swing_mode 与 swing_horizontal_mode 是两套独立属性+独立服务
+            // （_ACTIONS.climate 里就是 swing / swing_h 两个动作），后端 api.py 也早已
+            // 同时下发两组能力表；此前前端只画了上下那一组，左右等于没做。
+            const swingsV = d.swing_modes || [];
+            const swingsH = d.swing_horizontal_modes || [];
+            if (swingsV.length || swingsH.length) {
                 html += '<div class="sheet-sec">' +
-                    '<div class="sheet-sec-title">摆风</div>' +
-                    '<select class="bento-select ha-detail-select" data-ha-swing="1" aria-label="' +
-                        escapeHtml((d.name || '') + ' 摆风') + '"' + (online ? '' : ' disabled') + '>' +
-                        swings.map(function (mode) {
-                            return '<option value="' + escapeHtml(mode) + '"' +
-                                (d.swing_mode === mode ? ' selected' : '') + '>' +
-                                escapeHtml(haSwingLabel(mode)) + '</option>';
-                        }).join('') +
-                    '</select>' +
+                    '<div class="sheet-sec-title">摆风</div>';
+                if (swingsV.length) {
+                    html += '<div class="sheet-row-label">上下</div>' +
+                        '<div class="sheet-chip-row">' +
+                        haSwingChips('swing', swingsV, d.swing_mode, online) +
+                        '</div>';
+                }
+                if (swingsH.length) {
+                    html += '<div class="sheet-row-label">左右</div>' +
+                        '<div class="sheet-chip-row">' +
+                        haSwingChips('swing-h', swingsH, d.swing_horizontal_mode, online) +
+                        '</div>';
+                }
+                html += '</div>';
+            }
+
+            // v2.4.3：预设（不是模式）也是独立能力——后端早就有 preset/preset_modes，
+            // 卡片上的 data-ha-preset-mode 处理器也早就在，详情页此前没画出来。
+            const detailPresets = d.preset_modes || [];
+            if (detailPresets.length) {
+                html += '<div class="sheet-sec">' +
+                    '<div class="sheet-sec-title">预设</div>' +
+                    '<div class="sheet-chip-row">' +
+                    detailPresets.map(function (mode) {
+                        // 注意字段名：api.py 下发的是 preset_mode（不是 preset）。
+                        return '<button class="bento-chip' + (d.preset_mode === mode ? ' active' : '') +
+                            '" type="button" aria-pressed="' + (d.preset_mode === mode) + '"' +
+                            ' data-ha-preset-mode="' + escapeHtml(mode) + '"' +
+                            (online ? '' : ' disabled') + '>' +
+                            escapeHtml(haPresetLabel(mode)) + '</button>';
+                    }).join('') +
+                    '</div>' +
                 '</div>';
             }
 
