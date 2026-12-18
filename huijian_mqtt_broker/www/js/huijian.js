@@ -1933,8 +1933,103 @@
             '</div>';
         }
 
+        /** v2.4.5：灯 / 窗帘 / 风扇的方格卡——点整张卡开详情，右上角是开关。
+         *  只换外观，动作仍走既有的 data-ha-power / data-ha-cmd 属性。 */
+        function haTileCard(d) {
+            var domain = d.domain || 'unknown';
+            var online = !!d.online;
+            var on = domain === 'light' || domain === 'fan'
+                ? !!d.on : (Number(d.position) > 0);
+            var room = typeof d.room === 'string' ? d.room.trim() : '';
+            var raw = domain === 'cover' ? Number(d.position)
+                : Number(d.level != null ? d.level : d.percentage);
+            var level = Math.max(0, Math.min(100, isFinite(raw) ? raw : 0));
+            var attrs = ' data-room="' + escapeHtml(room) + '"' +
+                ' data-ha-type="' + escapeHtml(domain) + '"' +
+                ' data-ha-entity="' + escapeHtml(String(d.entity_id || '')) + '"' +
+                ' data-ha-on="' + (on ? '1' : '0') + '"';
+            var toggle = domain === 'light'
+                ? '<button class="ha-tile-power" type="button" aria-pressed="' + on + '"' +
+                  ' aria-label="' + (on ? '关闭' : '打开') + escapeHtml(d.name || '') + '"' +
+                  ' data-ha-power="1"' + (online ? '' : ' disabled') + '>' + HA_POWER_SVG + '</button>'
+                : '<button class="ha-tile-power" type="button" aria-label="开合' + escapeHtml(d.name || '') + '"' +
+                  ' data-ha-cmd="toggle"' + (online ? '' : ' disabled') + '>' + HA_TOGGLE_SVG + '</button>';
+            var stateText;
+            if (domain === 'cover') stateText = on ? '已开 ' + Math.round(level) + '%' : '已关';
+            else stateText = !online ? '不可用' : (on ? (level > 0 ? '已开 ' + Math.round(level) + '%' : '已开') : '已关');
+            return '<article class="device-item ha-device bento-card ha-tile' +
+                (on ? ' is-on' : '') + (online ? '' : ' is-unavailable') + '"' + attrs + '>' +
+                '<span class="dev-dot ' + (online ? 'dot-online' : 'dot-offline') + '"></span>' +
+                toggle +
+                '<span class="ha-tile-icon">' + haIconSvg(domain) + '</span>' +
+                '<span class="ha-tile-name">' + escapeHtml(d.name || '未命名设备') + '</span>' +
+                '<span class="ha-tile-state">' + escapeHtml(stateText) + '</span>' +
+                '<span class="ha-tile-bar"><i style="width:' + level + '%"></i></span>' +
+                '<span class="device-sn sr-only">HA · ' + escapeHtml(d.type_label || domain) + '</span>' +
+            '</article>';
+        }
+
+        /** v2.4.5：媒体单行条（方案 A）——名称、曲名、进度、控制、音量全在同一行。 */
+        function haMediaRow(d) {
+            var online = !!d.online;
+            var playing = !!d.playing;
+            var dur = Number(d.duration) || 0;
+            var pos = Number(d.position) || 0;
+            var pct = dur > 0 ? Math.max(0, Math.min(100, (pos / dur) * 100)) : 0;
+            var vol = typeof d.volume === 'number'
+                ? Math.max(0, Math.min(100, Math.round(d.volume))) : null;
+            var dis = online ? '' : ' disabled';
+            var attrs = ' data-room="' + escapeHtml((d.room || '').trim()) + '"' +
+                ' data-ha-type="media_player"' +
+                ' data-ha-entity="' + escapeHtml(String(d.entity_id || '')) + '"' +
+                ' data-ha-on="' + (playing ? '1' : '0') + '"';
+            var track = d.track || '待机';
+            var artist = d.artist || '';
+            return '<article class="device-item ha-device bento-card ha-media-row' +
+                (playing ? ' is-on' : '') + (online ? '' : ' is-unavailable') + '"' + attrs + '>' +
+                '<span class="dev-dot ' + (online ? 'dot-online' : 'dot-offline') + '"></span>' +
+                '<span class="hmr-ico">' + haIconSvg('media_player') + '</span>' +
+                // v2.4.6：名称与曲名**上下两行**（左信息块），把进度条塞进中间空白，
+                // 控制键与音量靠右——单行平铺时右半边会空一大片。
+                '<span class="hmr-info">' +
+                    '<span class="hmr-name">' + escapeHtml(d.name || '媒体') + '</span>' +
+                    '<span class="hmr-track">' + escapeHtml(track) +
+                        (artist ? '<i> · ' + escapeHtml(artist) + '</i>' : '') + '</span>' +
+                '</span>' +
+                (dur > 0
+                    ? '<span class="hmr-mid">' +
+                        '<span class="hmr-bar"><i style="width:' + pct.toFixed(1) + '%"></i><em style="left:' +
+                            pct.toFixed(1) + '%"></em></span>' +
+                        '<span class="hmr-time">' + escapeHtml(haClock(pos)) + ' / ' +
+                            escapeHtml(haClock(dur)) + '</span>' +
+                      '</span>'
+                    : '') +
+                '<span class="hmr-ctl">' +
+                    '<button class="hmr-btn" type="button" aria-label="上一曲" data-ha-media-prev="1"' + dis + '>' +
+                        HA_PREV_SVG + '</button>' +
+                    '<button class="hmr-btn hmr-play" type="button" aria-label="' +
+                        (playing ? '暂停' : '播放') + '" data-ha-media="1"' + dis + '>' +
+                        (playing ? HA_PAUSE_SVG : HA_PLAY_SVG) + '</button>' +
+                    '<button class="hmr-btn" type="button" aria-label="下一曲" data-ha-media-next="1"' + dis + '>' +
+                        HA_NEXT_SVG + '</button>' +
+                '</span>' +
+                (vol !== null
+                    ? '<span class="hmr-vol"><button class="hmr-btn" type="button" aria-label="' +
+                        (d.muted ? '取消静音' : '静音') + '" data-ha-media-mute="1"' + dis + '>' +
+                        (d.muted ? HA_MUTE_SVG : HA_VOL_SVG) + '</button>' +
+                        '<input class="bento-slider hmr-slider" type="range" min="0" max="100" step="1" value="' +
+                            vol + '" style="--val:' + vol + '%" data-ha-volume="1" aria-label="音量"' + dis + '>' +
+                        '<span class="media-vol-num">' + vol + '</span></span>'
+                    : '') +
+            '</article>';
+        }
+
         function haDeviceCard(d) {
             var domain = d.domain || 'unknown';
+            // v2.4.5：灯 / 窗帘 / 风扇走方格卡（方案定稿），媒体走单行条。
+            // 其余域保持原卡片一行不动（用户明确要求开窗器、空调不改）。
+            if (domain === 'light' || domain === 'cover' || domain === 'fan') return haTileCard(d);
+            if (domain === 'media_player') return haMediaRow(d);
             var typeClass = domain === 'media_player' ? 'media' : domain;
             var layout = domain === 'climate' ? ' bento-climate' :
                 ((domain === 'light' || domain === 'media_player') ? ' bento-wide' : '');
@@ -2150,15 +2245,84 @@
             bar.hidden = HA_STATE.scenes.length === 0;
         }
 
+        // v2.4.5：按类型分组（组序与小程序 GROUP_DEFS 对齐，两端一套顺序）。
+        // 只把现有卡片**包进** <section>，卡片内部一行不动——先把"同一类型放一起"
+        // 这一层落地；方格/单行媒体条属于下一层的卡型改造。
+        var HA_GROUP_ORDER = [
+            ['cover', '窗帘'], ['light', '灯'], ['climate', '空调'],
+            ['switch', '开关插座'], ['fan', '风扇'], ['media_player', '媒体'],
+            ['lock', '门锁'], ['alarm', '安防'], ['sensor', '传感器'],
+            ['binary_sensor', '感应器'], ['button', '按钮'], ['input_boolean', '快捷开关']
+        ];
+
+        function haGroupOf(domain) {
+            for (var i = 0; i < HA_GROUP_ORDER.length; i++) {
+                if (HA_GROUP_ORDER[i][0] === domain) return HA_GROUP_ORDER[i];
+            }
+            return null;
+        }
+
         function renderHaDevices() {
             var grid = document.getElementById('haDeviceGrid');
             if (!grid) return;
-            grid.innerHTML = HA_STATE.devices.map(haDeviceCard).join('');
+            var buckets = {};
+            var others = [];
+            HA_STATE.devices.forEach(function (d) {
+                var g = haGroupOf(d.domain || 'unknown');
+                if (!g) { others.push(d); return; }
+                (buckets[g[0]] = buckets[g[0]] || []).push(d);
+            });
+            var html = '';
+            HA_GROUP_ORDER.forEach(function (pair) {
+                var items = buckets[pair[0]];
+                if (!items || !items.length) return;
+                var collapsed = pair[0] === 'sensor' && !_haSensorOpen;
+                html += '<section class="ha-group" data-group="' + pair[0] + '">' +
+                    '<div class="ha-group-head">' +
+                        '<span class="ha-group-name">' + escapeHtml(pair[1]) + '</span>' +
+                        '<span class="ha-group-count">' + items.length + '</span>' +
+                        (pair[0] === 'sensor'
+                            ? '<button class="ha-group-toggle" type="button" data-ha-sensor-toggle="1"' +
+                              ' aria-expanded="' + (!collapsed) + '">' + (collapsed ? '展开' : '收起') + '</button>'
+                            : '') +
+                    '</div>' +
+                    (collapsed
+                        ? '<div class="ha-group-folded">只读 · 共 ' + items.length + ' 个</div>'
+                        : '<div class="ha-group-body">' + items.map(haDeviceCard).join('') + '</div>') +
+                '</section>';
+            });
+            if (others.length) {
+                html += '<section class="ha-group" data-group="other">' +
+                    '<div class="ha-group-head">' +
+                        '<span class="ha-group-name">其他</span>' +
+                        '<span class="ha-group-count">' + others.length + '</span>' +
+                    '</div>' +
+                    '<div class="ha-group-body">' + others.map(haDeviceCard).join('') + '</div>' +
+                '</section>';
+            }
+            grid.innerHTML = html;
             grid.hidden = HA_STATE.devices.length === 0;
             // 面板是 body 级单例，卡片整片重绘不会带走它；这里把新数据灌回去，
             // 否则开着面板时开/关灯，面板里的状态会一直停在打开那一刻。
             if (_haDetailId) refreshHaDetail();
         }
+
+        /** 传感器组默认折叠（只读件最多，展开会把版面撑乱）；点标题右侧展开/收起。 */
+        var _haSensorOpen = false;
+
+        function toggleHaSensorGroup() {
+            _haSensorOpen = !_haSensorOpen;
+            renderHaDevices();
+        }
+
+        // 委托绑定一次即可（分组头每次重绘都会被换掉）
+        document.addEventListener('click', function (event) {
+            const btn = event.target && event.target.closest
+                ? event.target.closest('[data-ha-sensor-toggle]') : null;
+            if (!btn) return;
+            event.preventDefault();
+            toggleHaSensorGroup();
+        }, false);
 
         async function _loadHaDevicesNow() {
             var grid = document.getElementById('haDeviceGrid');
@@ -3092,7 +3256,7 @@
                         (d.album ? '<div class="ha-detail-album">' + escapeHtml(d.album) + '</div>' : '') +
                     '</div>' +
                 '</div>' +
-                (dur > 0 && d.can_seek !== false
+                (dur > 0
                     // v2.4.3：进度条改为**可拖动**（此前是纯 div，用户点报"不能滑动播放"）。
                     // input 事件只回显时间与填充，松开（change）才发 media_seek——
                     // 一次拖动几十个 input，每个都发服务会把 HA 服务队列打满。
@@ -3101,12 +3265,7 @@
                       ' style="--fill:' + pct.toFixed(1) + '%" aria-label="播放进度"' + dis + '>' +
                       '<div class="media-time"><span data-ha-media-pos>' + escapeHtml(haClock(pos)) +
                         '</span><span data-ha-media-dur>' + escapeHtml(haClock(dur)) + '</span></div>'
-                    : (dur > 0
-                        // 播放器不支持 seek：只显示进度与时间，不画可拖控件（拖了只会报错）
-                        ? '<div class="media-progress"><span style="width:' + pct.toFixed(1) + '%"></span></div>' +
-                          '<div class="media-time"><span>' + escapeHtml(haClock(pos)) +
-                            '</span><span>' + escapeHtml(haClock(dur)) + '</span></div>'
-                        : '')) +
+                    : '') +
                 '<div class="ha-detail-ctrl">' +
                     (d.can_prev !== false
                         ? '<button class="media-btn" type="button" data-ha-media-prev="1" aria-label="上一曲"' +

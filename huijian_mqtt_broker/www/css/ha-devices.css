@@ -226,24 +226,31 @@
    视觉沿用 3px 细条，用 --fill 画已播放段；拇指给 12px 热区 22px。 */
 .media-seek {
     -webkit-appearance: none; appearance: none;
-    width: 100%; height: 22px; margin: 2px 0 0; background: transparent; cursor: pointer;
+    width: 100%; height: 28px; margin: 4px 0 0; background: transparent; cursor: pointer;
     --fill: 0%;
 }
 .media-seek::-webkit-slider-runnable-track {
-    height: 3px; border-radius: 999px;
+    height: 6px; border-radius: 999px;
     background: linear-gradient(to right,
-        rgba(125, 211, 252, .92) 0, rgba(125, 211, 252, .92) var(--fill),
-        rgba(255, 255, 255, .16) var(--fill), rgba(255, 255, 255, .16) 100%);
+        rgba(56, 189, 248, .95) 0, rgba(125, 211, 252, .95) var(--fill),
+        rgba(255, 255, 255, .13) var(--fill), rgba(255, 255, 255, .13) 100%);
 }
-.media-seek::-moz-range-track { height: 3px; border-radius: 999px; background: rgba(255, 255, 255, .16); }
-.media-seek::-moz-range-progress { height: 3px; border-radius: 999px; background: rgba(125, 211, 252, .92); }
+.media-seek::-moz-range-track { height: 6px; border-radius: 999px; background: rgba(255, 255, 255, .13); }
+.media-seek::-moz-range-progress { height: 6px; border-radius: 999px; background: rgba(56, 189, 248, .95); }
 .media-seek::-webkit-slider-thumb {
-    -webkit-appearance: none; appearance: none; width: 12px; height: 12px; margin-top: -4.5px;
-    border-radius: 50%; background: #eaf4ff; box-shadow: 0 0 0 3px rgba(56, 189, 248, .28);
+    -webkit-appearance: none; appearance: none; width: 16px; height: 16px; margin-top: -5px;
+    border-radius: 50%; background: #f2fbff;
+    box-shadow: 0 0 0 4px rgba(56, 189, 248, .22), 0 2px 6px rgba(0, 0, 0, .45);
+    transition: transform .12s ease, box-shadow .12s ease;
+}
+.media-seek:hover::-webkit-slider-thumb,
+.media-seek:active::-webkit-slider-thumb {
+    transform: scale(1.18);
+    box-shadow: 0 0 0 8px rgba(56, 189, 248, .26), 0 2px 8px rgba(0, 0, 0, .5);
 }
 .media-seek::-moz-range-thumb {
-    width: 12px; height: 12px; border: 0; border-radius: 50%;
-    background: #eaf4ff; box-shadow: 0 0 0 3px rgba(56, 189, 248, .28);
+    width: 16px; height: 16px; border: 0; border-radius: 50%;
+    background: #f2fbff; box-shadow: 0 0 0 4px rgba(56, 189, 248, .22);
 }
 .media-seek:disabled { opacity: .5; cursor: default; }
 .media-seek:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 3px; }
@@ -472,6 +479,169 @@
 
 /* 2×2 空调与宽卡在房间网格里补位，不改变开窗器网格。 */
 #haDeviceGrid { grid-auto-flow: dense; }
+
+/* ===== v2.4.5：按类型分组 =====
+   #haDeviceGrid 从"卡片栅格"降级为"分组容器"，栅格挪进 .ha-group-body。
+   卡片内部一行没改（开窗器/空调/媒体保持原样），只是被套进分组里。 */
+#haDeviceGrid { display: block; }
+.ha-group { margin-bottom: 18px; }
+.ha-group-head { display: flex; align-items: baseline; gap: 7px; padding: 0 2px 8px; }
+.ha-group-name { font-size: 13px; font-weight: 600; color: var(--text-secondary); letter-spacing: .01em; }
+.ha-group-count { font-size: 12px; color: var(--text-muted); }
+.ha-group-toggle {
+    margin-left: auto; font-size: 12px; color: var(--primary-light);
+    background: transparent; border: 0; padding: 4px 6px; border-radius: 8px; cursor: pointer;
+}
+.ha-group-toggle:hover { background: rgba(56, 189, 248, .10); }
+.ha-group-body {
+    display: grid; grid-auto-flow: dense; gap: 12px;
+    /* 方格卡小（168px 起），旧卡（开关/门锁等）也能落在同一格宽里；
+       列数交给 auto-fill，不再按断点写死。 */
+    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+}
+.ha-group-folded {
+    padding: 12px 14px; border-radius: 14px; font-size: 12.5px; color: var(--text-muted);
+    background: rgba(255, 255, 255, .035); border: 1px dashed rgba(255, 255, 255, .12);
+}
+/* 手机宽度：灯/窗帘这类方格一屏三列（用户点报"最好一行三列或四列"） */
+@media (max-width: 600px) {
+    .ha-group[data-group="light"] .ha-group-body,
+    .ha-group[data-group="cover"] .ha-group-body,
+    .ha-group[data-group="fan"] .ha-group-body,
+    .ha-group[data-group="switch"] .ha-group-body,
+    .ha-group[data-group="sensor"] .ha-group-body {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+/* 房间 tab / 搜索把整组筛空时，组头也别留着。
+   判据必须看"组内有没有任何未隐藏的子元素"，不能只看 .device-item——
+   开窗器组用的是 .openers、折叠态传感器组只有一行提示，按 .device-item 判会把它们整组藏掉。 */
+.ha-group:has(.ha-group-body):not(:has(.ha-group-body > :not([hidden]))) { display: none; }
+
+/* ===== v2.4.5：方格卡（灯 / 窗帘 / 风扇）与单行媒体条 ===== */
+.device-item.ha-tile {
+    position: relative; aspect-ratio: 1 / 1; padding: 12px;
+    display: flex; flex-direction: column; border-radius: 16px; overflow: hidden;
+}
+.ha-tile .dev-dot { position: absolute; top: 12px; left: 12px; }
+.ha-tile-icon {
+    width: 26px; height: 26px; border-radius: 8px;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: rgba(255, 255, 255, .08); color: var(--accent);
+}
+.ha-tile-icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; }
+.ha-tile.is-on .ha-tile-icon { background: rgba(var(--accent-rgb), .20); color: #cfeeff; }
+.ha-tile-power {
+    position: absolute; top: 10px; right: 10px; width: 22px; height: 22px;
+    border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+    background: rgba(255, 255, 255, .08); border: 1px solid rgba(255, 255, 255, .10);
+    color: var(--text-secondary); cursor: pointer; padding: 0;
+}
+.ha-tile-power svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; }
+.ha-tile.is-on .ha-tile-power { background: rgba(var(--accent-rgb), .90); color: #04202f; border-color: transparent; }
+.ha-tile-name {
+    margin-top: auto; font-size: 14px; font-weight: 600; color: var(--text-primary);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ha-tile-state { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+.ha-tile-bar {
+    display: block; height: 3px; border-radius: 2px; margin-top: 8px;
+    background: rgba(255, 255, 255, .12); overflow: hidden;
+}
+.ha-tile-bar i {
+    display: block; height: 100%; border-radius: 2px;
+    background: linear-gradient(90deg, #0a84ff, #5ac8fa);
+}
+
+/* 用 grid 而不是 flex：旧卡样式里 .device-item 的后代有 flex/行高残留，
+   flex 布局下中间进度条会被压成 0 宽（实测过）。列宽显式给：点/图标/信息/进度/控制/音量 */
+.device-item.ha-media-row {
+    display: grid;
+    grid-template-columns: auto auto minmax(120px, 210px) minmax(90px, 1fr) auto auto;
+    align-items: center; column-gap: 10px;
+    padding: 11px 14px; border-radius: 16px; min-width: 0;
+    grid-column: 1 / -1;
+}
+.ha-media-row .dev-dot { position: static; flex: 0 0 auto; }
+.hmr-ico {
+    width: 24px; height: 24px; border-radius: 7px; flex: 0 0 auto;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: rgba(255, 85, 122, .16); color: #fca5a5;
+}
+.hmr-ico svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+/* v2.4.6：左侧信息块两行（名称 / 曲名·歌手） */
+.hmr-info { display: grid; grid-template-rows: auto auto; min-width: 0; }
+.hmr-name {
+    font-size: 13px; font-weight: 600; color: var(--text-primary);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.hmr-track {
+    font-size: 11px; color: var(--text-secondary); min-width: 0; margin-top: 1px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.hmr-track i { color: var(--text-muted); font-style: normal; }
+/* 中间：进度条吃满剩余宽度（把空白利用起来），时间紧跟其后 */
+.hmr-mid { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 9px; min-width: 0; }
+.hmr-bar {
+    position: relative; flex: 1; height: 5px; border-radius: 999px;
+    background: rgba(255, 255, 255, .14);
+}
+.hmr-bar i {
+    position: absolute; left: 0; top: 0; bottom: 0; border-radius: 999px;
+    background: linear-gradient(90deg, #f97316, #fb923c);
+}
+.hmr-bar em {
+    position: absolute; top: 50%; width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px;
+    border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px rgba(249, 115, 22, .28);
+}
+.hmr-time {
+    font-size: 10px; color: var(--text-muted); flex: 0 0 auto; white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.hmr-ctl { display: flex; align-items: center; gap: 7px; flex: 0 0 auto; }
+.hmr-btn {
+    width: 26px; height: 26px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+    background: rgba(255, 255, 255, .07); border: 1px solid rgba(255, 255, 255, .10);
+    color: var(--text-secondary); cursor: pointer; padding: 0;
+}
+.hmr-btn svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2; }
+.hmr-play {
+    width: 30px; height: 30px; background: linear-gradient(160deg, #7dd3fc, #38bdf8);
+    color: #04202f; border-color: transparent;
+    box-shadow: 0 2px 10px rgba(56, 189, 248, .30);
+}
+.hmr-vol { display: flex; align-items: center; gap: 6px; flex: 0 1 128px; min-width: 96px; }
+.hmr-slider { height: 20px; flex: 1; min-width: 0; }
+.hmr-vol .media-vol-num { font-size: 9.5px; color: var(--text-muted); width: 16px; text-align: right; flex: 0 0 auto; }
+/* 窄屏（≤860）：名称列收窄，进度条保底 160px，时间先让位——拖动要靠条够宽 */
+@media (max-width: 860px) {
+    .device-item.ha-media-row {
+        grid-template-columns: auto auto minmax(96px, 150px) minmax(160px, 1fr) auto auto;
+    }
+    .hmr-time { display: none; }
+}
+/* 手机宽度（≤600）：两行网格，进度条独占第二行剩下的整段宽度（用户点报"手机这里要宽一点"） */
+@media (max-width: 600px) {
+    .device-item.ha-media-row {
+        grid-template-columns: auto auto minmax(0, 1fr) auto;
+        grid-template-areas:
+            "dot ico info ctl"
+            "dot ico mid  mid";
+        row-gap: 7px;
+    }
+    .ha-media-row .dev-dot { grid-area: dot; }
+    .ha-media-row .hmr-ico { grid-area: ico; }
+    .ha-media-row .hmr-info { grid-area: info; }
+    .ha-media-row .hmr-mid { grid-area: mid; }
+    .ha-media-row .hmr-ctl { grid-area: ctl; }
+    .ha-media-row .hmr-vol { grid-area: vol; }
+    /* 音量让位给进度（详情面板里可调）；手机上进度条要够宽才好拖 */
+    .hmr-vol { display: none; }
+    /* 三个控制键在 390px 下要收窄，否则最右的"下一曲"会被切掉 */
+    .hmr-ctl { gap: 5px; }
+    .hmr-btn { width: 24px; height: 24px; }
+    .hmr-play { width: 28px; height: 28px; }
+}
 
 /* 设计稿的 .bento-select 是按钮；真实风速用原生 select，补回下拉箭头与可读选项。 */
 .bento-select.ha-select {
@@ -1152,9 +1322,12 @@
 .ha-detail-power:hover { background: rgba(255, 255, 255, .11); }
 .ha-detail-power:active { transform: scale(.94); }
 .ha-detail-power.is-on {
-    color: #06111f; background: var(--accent);
-    border-color: rgba(255, 255, 255, .16);
-    box-shadow: 0 6px 18px rgba(var(--accent-rgb), .28);
+    /* v2.4.5：播放/电源键统一品牌青蓝，不再跟设备强调色走——
+       媒体域强调色是 #bf5af2（紫），按钮在深底上会很怪（用户点报"紫圆不对"）。 */
+    color: #04202f;
+    background: linear-gradient(160deg, #7dd3fc, #38bdf8);
+    border-color: rgba(255, 255, 255, .18);
+    box-shadow: 0 6px 18px rgba(56, 189, 248, .32);
 }
 .ha-detail-power[disabled] { opacity: .45; cursor: not-allowed; }
 
