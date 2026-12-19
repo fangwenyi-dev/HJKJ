@@ -3,6 +3,31 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.5.1] - 2026-12-19 · 修：点空调「左右摆风」误弹「随机播放已开」
+
+- **用户点报**：控制空调的左右摆风，界面显示「随机播放」。
+- **根因（两处叠加，均 `www/js/huijian.js`）**：
+  1. `renderHaDetail()` 把上下文挂在全局单例 `#haDetailPanel` 上时，**无条件**
+     写 `data-ha-shuffle` / `data-ha-repeat`（media_player 专属状态）。看完媒体再
+     看空调，面板还留着 `data-ha-shuffle`；`haHandleAction()` 用
+     `event.target.closest('[data-ha-shuffle], ...')` 找控件，而空调摆风按钮
+     不在选择器里（见第 2 条）→ `closest()` 上溯到面板，把**面板**当随机播放
+     按钮，走 `media_player.shuffle_set`，弹「随机播放已开」。
+  2. v2.4.3 把摆风从 `<select>` 换成 `<button>`（`haSwingChips`），但
+     `set_swing_horizontal_mode` / `set_swing_mode` 分支仍留在 `haHandleChange`
+     （只监听 `change`）。按钮点不出 change ⇒ 左右/上下摆风按钮点了没反应；
+     叠加第 1 条就变成「点摆风弹随机播放」。
+- **修法**：
+  · `haHandleAction` 的 closest 选择器加入 `button[data-ha-swing]` /
+    `button[data-ha-swing-h]`，两支移到 click 处理器（change 保留 `select[data-ha-swing]`）；
+  · `haHandleAction` 加 `if (target === card) return;`——面板/卡片本体永远
+    不是控件（状态位不得当控件标记）；
+  · `renderHaDetail` 只在 `domain === 'media_player'` 时设置
+    `data-ha-shuffle` / `data-ha-repeat`，其它域 `removeAttribute`。
+- **回归钉**：`tests/test_v251_web_swing.py` 7 条（click 选择器认领摆风芯片 /
+  按钮分支在 click 不在 change / 容器本体拒当控件 / 仅媒体写 shuffle 状态 /
+  模拟 closest 语义证明不再上溯到面板）。
+
 ## [2.5.0] - 2026-12-19 · 修 home_sync 跨线程调度：全屋目录推送间歇静默失效
 
 - **现象**：HA 日志持续出现（2026-12-19 抓到 count=14，19:29Z→01:13Z，运行期复发）：

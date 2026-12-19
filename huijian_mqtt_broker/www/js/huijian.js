@@ -2443,7 +2443,8 @@
             var target = event.target && event.target.closest ? event.target.closest(
                 '[data-ha-power],[data-ha-mode],[data-ha-temp-step],[data-ha-preset-mode],[data-ha-media],' +
                 '[data-ha-media-prev],[data-ha-media-next],[data-ha-media-mute],[data-ha-media-source],[data-ha-volume],' +
-                '[data-ha-shuffle],[data-ha-repeat],[data-ha-temp],[data-ha-cmd]') : null;
+                '[data-ha-shuffle],[data-ha-repeat],[data-ha-temp],[data-ha-cmd],' +
+                'button[data-ha-swing],button[data-ha-swing-h]') : null;
             if (!target) return;
             // v2.3.2：卡片与详情面板同一套动作解析。面板不在卡片里（body 级单例，
             // 见 ensureHaDetailSheet），所以上下文元素要按作用域取，不能只认 .ha-device。
@@ -2451,6 +2452,11 @@
             if (!card) return;
             var entity = card.getAttribute('data-ha-entity') || '';
             if (!entity) return;
+            // v2.5.1：详情面板是全局单例，`data-ha-shuffle` 这类"状态位"也挂在
+            // 面板本身上；老代码里按钮的 closest() 会一路回溯到面板，把面板
+            // 当成"随机播放按钮"（点空调摆风 → 弹"随机播放已开"）。面板/卡片
+            // 本体永远不是控件，只有它内部的真实控件才算。
+            if (target === card) return;
             if (target.hasAttribute('data-ha-power')) {
                 var type = card.getAttribute('data-ha-type');
                 var on = card.getAttribute('data-ha-on') === '1';
@@ -2607,6 +2613,28 @@
                         entity_id: entity, preset_mode: preset
                     });
                 }, '预设已设置：' + haPresetLabel(preset));
+                return;
+            }
+            // v2.5.1：摆风芯片是 <button>，只有 click 会来；v2.4.3 把这两支放进了
+            // haHandleChange（change 事件按钮永远不触发）→ 点了没反应。
+            if (target.matches('button[data-ha-swing-h]')) {
+                // 左右摆风单独一路服务（set_swing_horizontal_mode），
+                // 不能并进上下摆风——两者是独立属性，并进去会互相覆盖。
+                var swingH = target.getAttribute('data-ha-swing-h');
+                haRunAction(target, function () {
+                    return haCallService('climate', 'set_swing_horizontal_mode', {
+                        entity_id: entity, swing_horizontal_mode: swingH
+                    });
+                }, '左右摆风：' + haSwingLabel(swingH));
+                return;
+            }
+            if (target.matches('button[data-ha-swing]')) {
+                var swingV = target.getAttribute('data-ha-swing');
+                haRunAction(target, function () {
+                    return haCallService('climate', 'set_swing_mode', {
+                        entity_id: entity, swing_mode: swingV
+                    });
+                }, '上下摆风：' + haSwingLabel(swingV));
             }
         }
 
@@ -2721,22 +2749,6 @@
                         entity_id: entity, preset_mode: preset
                     });
                 }, '预设已设置：' + haPresetLabel(preset));
-            } else if (target.matches('button[data-ha-swing-h]')) {
-                // v2.4.3：左右摆风单独一路服务（set_swing_horizontal_mode），
-                // 不能并进上下摆风——两者是独立属性，并进去会互相覆盖。
-                var swingH = target.getAttribute('data-ha-swing-h');
-                haRunAction(target, function () {
-                    return haCallService('climate', 'set_swing_horizontal_mode', {
-                        entity_id: entity, swing_horizontal_mode: swingH
-                    });
-                }, '左右摆风：' + haSwingLabel(swingH));
-            } else if (target.matches('button[data-ha-swing]')) {
-                var swingV = target.getAttribute('data-ha-swing');
-                haRunAction(target, function () {
-                    return haCallService('climate', 'set_swing_mode', {
-                        entity_id: entity, swing_mode: swingV
-                    });
-                }, '上下摆风：' + haSwingLabel(swingV));
             }
         }
 
@@ -3446,8 +3458,16 @@
             panel.setAttribute('data-ha-step', (isFinite(Number(d.target_step)) && Number(d.target_step) > 0)
                 ? String(Number(d.target_step)) : '0.5');
             panel.setAttribute('data-ha-muted', d.muted ? '1' : '0');
-            panel.setAttribute('data-ha-shuffle', d.shuffle ? '1' : '0');
-            panel.setAttribute('data-ha-repeat', String(d.repeat || 'off'));
+            // v2.5.1：随机/循环是 media_player 专属状态，只在媒体实体上挂。
+            // 以前无条件 setAttribute，看完媒体再看空调时面板还留着
+            // data-ha-shuffle → closest() 把面板当按钮，点摆风弹"随机播放"。
+            if (domain === 'media_player') {
+                panel.setAttribute('data-ha-shuffle', d.shuffle ? '1' : '0');
+                panel.setAttribute('data-ha-repeat', String(d.repeat || 'off'));
+            } else {
+                panel.removeAttribute('data-ha-shuffle');
+                panel.removeAttribute('data-ha-repeat');
+            }
 
             let html = '';
             if (domain === 'light') {

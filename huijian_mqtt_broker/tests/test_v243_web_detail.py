@@ -50,16 +50,20 @@ def test_swing_renders_both_groups():
 
 def test_swing_horizontal_uses_its_own_service():
     """左右摆风必须走 set_swing_horizontal_mode——并进 swing 会覆盖上下状态。"""
-    assert "button[data-ha-swing-h]" in JS, "缺左右摆风按钮分支"
-    at = JS.index("button[data-ha-swing-h]")
+    # v2.5.1：按钮分支已从 haHandleChange 搬到 haHandleAction（click）；
+    # 取分支本体而不是选择器行（closest 列表里也出现 button[data-ha-swing-h]）。
+    branch = "if (target.matches('button[data-ha-swing-h]'))"
+    assert branch in JS, "缺左右摆风按钮分支"
+    at = JS.index(branch)
     seg = JS[at:at + 420]
     assert "set_swing_horizontal_mode" in seg, "左右摆风没走独立服务"
     assert "swing_horizontal_mode" in seg, "参数名不是 swing_horizontal_mode"
 
 
 def test_vertical_swing_button_kept():
-    assert "button[data-ha-swing]" in JS
-    at = JS.index("button[data-ha-swing]")
+    branch = "if (target.matches('button[data-ha-swing]'))"
+    assert branch in JS, "缺上下摆风按钮分支"
+    at = JS.index(branch)
     assert "set_swing_mode" in JS[at:at + 360], "上下摆风没走 set_swing_mode"
 
 
