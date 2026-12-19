@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from typing import Any, Dict, Optional, Tuple
 
@@ -250,16 +251,25 @@ _ACTIONS: Dict[str, Dict[str, str]] = {
 
 
 def _number(value: Any) -> Optional[float]:
+    """只接受有限数值；NaN/inf/超大整数一律 None（v2.5.2 审计 M-2）。
+
+    旧实现 int/float 分支的 `float(value)` 不接 OverflowError（JSON 超大整数
+    可达 10**400），也不判 isfinite（"nan"/"inf" 字符串直接进 float）。结果是
+    NaN 通过 `pct < 0 or pct > 100` 之类的区间判据、再在 `int(round(nan))`
+    处抛 ValueError，异常从 resolve_call 逃出 `async_control` 的 try。
+    """
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str):
-        try:
-            return float(value.strip())
-        except ValueError:
+    try:
+        if isinstance(value, (int, float)):
+            number = float(value)
+        elif isinstance(value, str):
+            number = float(value.strip())
+        else:
             return None
-    return None
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _service_payload(entity_id: str, domain: str, action: str,
@@ -388,7 +398,12 @@ async def async_control(hass, entity_id: str, action: str,
         # 不区分"没这台设备"和"这轮快照没带它"，统一说不可用——
         # 免得变成一个探测 HA 有没有某个实体的接口。
         return False, "device unavailable"
-    resolved = resolve_call(entity_id, action, value)
+    try:
+        resolved = resolve_call(entity_id, action, value)
+    except Exception as e:  # noqa: BLE001 - 值形态异常不得逃出控制入口（LAN 会因此无回执）
+        _LOGGER.warning("全屋设备控制参数非法 %s %s: %s",
+                        entity_id, action, type(e).__name__)
+        return False, "unsupported action"
     if resolved is None:
         return False, "unsupported action"
     # 能力位不支持的媒体动作在本地就挡掉：别让它变成一条 HA 红色报错

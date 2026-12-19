@@ -183,6 +183,12 @@ BUSINESS_CMDS = frozenset({
     "get_home", "ha_control", "scene_exec",
 })
 
+# v2.5.2（审计 M-4）：单客户端发送超时（秒）。已认证客户端握手后不再读 socket
+# 时，服务端 transport 缓冲写满，`send_str` 的 drain 会一直悬挂；旧实现逐客户端
+# 串行 await，一个慢客户端拖住所有推送，且每个状态事件都新增一个卡在同一
+# socket 上的任务。现在并发发送、每客户端单独限时，超时即按断连处理。
+WS_SEND_TIMEOUT_SECONDS = 2.0
+
 
 def frame_is_business(text: str) -> bool:
     """这一帧算不算"有人在用"：JSON 对象 + `cmd` 命中 BUSINESS_CMDS。
@@ -606,6 +612,13 @@ class WsGatewayServer:
             handler = data.get("mqtt_handler")
             manager = data.get("device_manager")
             if gw and handler is not None and manager is not None:
+                # v2.5.2（审计 H-5）：已销毁的 manager 不得再进快照——与
+                # __init__._hub_managers 同一销毁位判据。unload 失败 / 多条目
+                # 并发 reload 的窗口里，cleanup() 已清空 devices 而 entry_data
+                # 还留着 _setup_complete=True，旧实现会把该网关当"在线但 0
+                # 设备"的权威全量下发，小程序据此剪掉它全部设备。
+                if getattr(manager, "_closed", False):
+                    continue
                 out.append((gw, data))
         return out
 
@@ -867,8 +880,29 @@ class WsGatewayServer:
         """对外入口：HA 侧状态变化（home_sync）也走这条，保证只有一种推法。"""
         self._push_home_snapshot()
 
+    def _default_token_home_control_denied(self) -> bool:
+        """全屋 HA 设备/场景控制是否因「默认令牌」被拒（v2.5.2 审计 H-1）。
+
+        WS 网关默认开启，默认握手令牌公开在仓库——同网段任何主机都能握手。
+        v2.4.0 起 `ha_control`/`scene_exec` 可操作的不止开窗器：全屋灯/空调/
+        窗帘/媒体，`ha_bridge._ACTIONS` 甚至放行 lock.unlock。故默认令牌（或
+        空串 = 不认证）下整面关闭全屋控制（含场景），只保留开窗器 `control`
+        的既有协议面（MQTT 2022 本就公开）；用户把令牌改成自定义值后自动放开。
+
+        云端 hub 通道（hub_client._handle_ha_cmd）走绑定成员鉴权，不套本闸。
+        """
+        token = self._token
+        return (not token) or token == DEFAULT_WS_GATEWAY_TOKEN
+
     async def _cmd_ha_control(self, msg: Dict[str, Any]) -> Dict[str, Any]:
-        """控制一台 HA 设备。准入 = 本轮快照里出现过该 entity（公开令牌下的边界）。"""
+        """控制一台 HA 设备。
+
+        准入 = 令牌已自定义（非默认/非空，见上）+ 本轮快照里出现过该 entity。
+        """
+        if self._default_token_home_control_denied():
+            entity_id = msg.get("entityId")
+            return {"type": "ha_ack", "ok": False, "msg": "default_token_required",
+                    "entityId": entity_id if isinstance(entity_id, str) else ""}
         from . import ha_bridge
 
         entity_id = msg.get("entityId")
@@ -876,7 +910,13 @@ class WsGatewayServer:
         if not isinstance(entity_id, str) or not entity_id or not isinstance(action, str) or not action:
             return {"type": "ha_ack", "ok": False, "msg": "missing fields",
                     "entityId": entity_id if isinstance(entity_id, str) else ""}
-        ok, err = await ha_bridge.async_control(self.hass, entity_id, action, msg.get("value"))
+        try:
+            ok, err = await ha_bridge.async_control(
+                self.hass, entity_id, action, msg.get("value"))
+        except Exception as e:  # noqa: BLE001 - 单条命令异常必须回执，不得断会话/无回包
+            _LOGGER.warning(
+                "全屋设备控制异常（%s，entity=%s）: %s", type(e).__name__, entity_id, e)
+            ok, err = False, "control failed"
         out: Dict[str, Any] = {"type": "ha_ack", "ok": ok, "entityId": entity_id}
         if not ok:
             out["msg"] = err
@@ -886,7 +926,15 @@ class WsGatewayServer:
         return out
 
     async def _cmd_scene_exec(self, msg: Dict[str, Any]) -> Dict[str, Any]:
-        """执行场景/快捷按钮：scene → scene.turn_on，input_button → press。"""
+        """执行场景/快捷按钮：scene → scene.turn_on，input_button → press。
+
+        与 ha_control 同受「默认/空令牌禁用全屋控制」闸约束（v2.5.2 审计 H-1）：
+        场景会改一批实体状态，其爆炸半径不小于单台设备控制。
+        """
+        if self._default_token_home_control_denied():
+            scene_id = msg.get("id")
+            return {"type": "scene_ack", "ok": False, "msg": "default_token_required",
+                    "id": scene_id if isinstance(scene_id, str) else ""}
         from . import ha_bridge
 
         scene_id = msg.get("id")
@@ -895,7 +943,12 @@ class WsGatewayServer:
             # 对账（tests/v1434-blue-fixes B3 会扫出没有文案的新码），为此新造
             # 一个码只会让用户看到裸英文。
             return {"type": "scene_ack", "ok": False, "msg": "missing fields", "id": ""}
-        ok, err = await ha_bridge.async_control(self.hass, scene_id, "press", None)
+        try:
+            ok, err = await ha_bridge.async_control(self.hass, scene_id, "press", None)
+        except Exception as e:  # noqa: BLE001 - 同上：回执必须到客户端
+            _LOGGER.warning(
+                "场景执行异常（%s，scene=%s）: %s", type(e).__name__, scene_id, e)
+            ok, err = False, "control failed"
         out: Dict[str, Any] = {"type": "scene_ack", "ok": ok, "id": scene_id}
         if not ok:
             out["msg"] = err
@@ -1225,16 +1278,22 @@ class WsGatewayServer:
 
 
     async def _broadcast(self, payload: Dict[str, Any]) -> None:
-        dead = []
+        """向全部已连客户端推送一帧（并发 + 单客户端写超时，v2.5.2 审计 M-4）。"""
         text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        for ws in list(self._clients):
+        clients = list(self._clients)
+
+        async def _send_one(ws) -> bool:
             if getattr(ws, "closed", False):
-                dead.append(ws)
-                continue
+                return False
             try:
-                await ws.send_str(text)
-            except Exception:  # noqa: BLE001 - 发送失败按断连处理
-                dead.append(ws)
+                await asyncio.wait_for(ws.send_str(text), WS_SEND_TIMEOUT_SECONDS)
+                return True
+            except Exception:  # noqa: BLE001 - 发送失败/超时一律按断连处理
+                return False
+
+        results = await asyncio.gather(
+            *(_send_one(ws) for ws in clients), return_exceptions=True)
+        dead = [ws for ws, ok in zip(clients, results) if ok is not True]
         for ws in dead:
             self._clients.discard(ws)
             # v1.7.33（全量审计）：仅丢引用不关连接，槽位提前释放而 socket

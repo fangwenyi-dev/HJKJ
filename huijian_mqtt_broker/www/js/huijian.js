@@ -109,10 +109,14 @@
         // 守卫，连点「刷新」或慢网络下 init 未完又触发，多轮 checkServiceStatus
         // + loadGateways 交错写同一容器 DOM（与 v1.6.10 N6 在 silentRefresh
         // 修过的同族），忙时直接忽略本次
-        let _refreshAllBusy = false;
+        // v2.5.2（W9）：手动 refreshAll 与 30s silentRefresh 共用**同一把**在飞锁。
+        // 此前两份布尔各管各的 ⇒ 自动轮询进行中手点刷新会双跑 loadGateways，
+        // 两边都清空并重填 GATEWAY_SN_BY_ENTRY / DISABLED_ENTRIES / ENTRY_SIG，
+        // 另一轮可能观察到半清空映射（重复重建/闪烁）。
+        let _refreshRoundBusy = false;
         async function refreshAll() {
-            if (_refreshAllBusy) return;
-            _refreshAllBusy = true;
+            if (_refreshRoundBusy) return;
+            _refreshRoundBusy = true;
             try {
                 // v2.0.4（C）：手动/初始化刷新同样把三个互不依赖的探针并行；
                 // 首屏不再被状态探针的慢请求串行拖住。
@@ -128,7 +132,7 @@
                 // 与事实相反。loadGateways 现在返回"本轮是否真拿到数据"。
                 if (loaded) markPanelSynced();
             } finally {
-                _refreshAllBusy = false;
+                _refreshRoundBusy = false;
             }
         }
 
@@ -210,7 +214,7 @@
             if (!live.length) return;
             // 后台标签不空转：窗口到点后不再自续，切回来由 kickOnReturn 补一轮
             if (document.hidden) return;
-            if (_silentRefreshing) { _settleTimer = setTimeout(settleTick, SETTLE_STEP_MS); return; }
+            if (_refreshRoundBusy) { _settleTimer = setTimeout(settleTick, SETTLE_STEP_MS); return; }
             // 只刷落定期内的条目，且只走无感路径（不重建 DOM、不整页闪）。
             // updateGatewayDevices 内部有串行队列 + 在飞去重，2s 一拍不会叠请求。
             for (const id of live) updateGatewayDevices(id, GATEWAY_SN_BY_ENTRY[id] || '');
@@ -782,8 +786,8 @@
 
         // ========== 无感刷新（只更新状态值，不重建 DOM）==========
         // v1.6.10（审计 N6）：带超时仍可能上一周期未走完被 30s 定时器再入，
-        // 并发周期会交错写 DOM/集合比对误判——防重入：忙则跳过本周期
-        let _silentRefreshing = false;
+        // 并发周期会交错写 DOM/集合比对误判——防重入：忙则跳过本周期。
+        // v2.5.2（W9）：与手动 refreshAll 共用 _refreshRoundBusy（见文件上方）。
         // v2.0.4（C）：网关条目集合/渲染形态检测抽成独立异步探针，与状态、
         // hub 两个探针并行；比对时**在响应回来后**再取一次 DOM，避免拿
         // await 之前的快照做判定（旧实现虽然是顺序的，但同样有这层时序）。
@@ -816,8 +820,8 @@
         }
 
         async function silentRefresh() {
-            if (_silentRefreshing) return;
-            _silentRefreshing = true;
+            if (_refreshRoundBusy) return;
+            _refreshRoundBusy = true;
             try {
             // v2.0.2 ③：先把「距上次成功刷新多久了」摆出来——本轮即使拉不动
             // HA，用户也能看见"这屏是旧的"，而不是把陈旧的进度当成现状。
@@ -851,7 +855,7 @@
             // 只有每一台都读到 /devices 与 /states 才推进。
             if (allOk) markPanelSynced();
             } finally {
-                _silentRefreshing = false;
+                _refreshRoundBusy = false;
             }
         }
 
@@ -1574,7 +1578,9 @@
             // 最容易被读懂的隐喻（icons.md › Best practices「familiar visual metaphors」），
             // 具体语义由 aria-label / title 补足（同页「Provide alternative text labels」）。
             const _svgTilt = '<svg class="ctrl-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h11a3 3 0 1 0-3-3M3 12h15a3 3 0 1 1-3 3M3 16h8"/></svg>';
-            let html = '<div class="device-item" id="dev-' + safeDevId + '" data-devstate="unknown" data-room="' + escapeHtml(roomLabel) + '">' +
+            let html = '<div class="device-item" id="dev-' + safeDevId + '" data-devstate="unknown" data-room="' +
+                escapeHtml(roomLabel) + '" data-ha-search="' +
+                escapeHtml(devName + ' SN: ' + sn + ' 开窗器') + '">' +
                 '<div class="device-top">' +
                 '<div class="device-info"><div class="device-name dev-name" title="双击打开设置" ondblclick="openDeviceSettings(\'' + jsAttr(devId) + '\')">' +
                 '<span class="dev-dot dot-unknown" id="dev-dot-' + safeDevId + '"></span>' +
@@ -1933,6 +1939,18 @@
             '</div>';
         }
 
+        /** v2.5.2（W1）：卡片根的搜索串（名称 + 类型 + 实体 id）。
+         *  room 搜索此前只读 `.dev-name-text` / `.device-sn`；v2.4.5 的新卡型改用
+         *  sc-name / ha-tile-name / hmr-name（且 media/sensor 没有 .device-sn），
+         *  于是灯/窗帘/风扇只能按"类型字"搜，媒体与传感器输入任何字都被隐藏。
+         *  统一把搜索串挂在根上（escapeHtml），syncRoomUI 优先读它、旧卡回退。 */
+        function haSearchText(d) {
+            if (!d) return '';
+            return [d.name, d.type_label || d.domain, d.entity_id].filter(function (x) {
+                return x !== null && x !== undefined && x !== '';
+            }).join(' ');
+        }
+
         /** v2.4.6：传感器读数是"房间环境"，应当出现在该房间的**顶部**，
          *  而不是堆在页尾折叠组里（用户点报）。做成横排 chip，仍是 .device-item
          *  以便房间筛选（按 data-room 设 hidden）继续生效，点开照旧进详情。 */
@@ -1946,7 +1964,9 @@
                 ' data-room="' + escapeHtml((d.room || '').trim()) + '"' +
                 ' data-ha-type="sensor"' +
                 ' data-ha-entity="' + escapeHtml(String(d.entity_id || '')) + '"' +
-                ' data-ha-on="0">' +
+                ' data-ha-on="0"' +
+                ' data-ha-search="' + escapeHtml(haSearchText(d)) + '"' +
+                ' tabindex="0">' +
                 '<span class="dev-dot ' + (online ? 'dot-online' : 'dot-offline') + '"></span>' +
                 '<span class="sc-name">' + escapeHtml(name) + '</span>' +
                 '<span class="sc-val">' + escapeHtml(val) +
@@ -1968,7 +1988,9 @@
             var attrs = ' data-room="' + escapeHtml(room) + '"' +
                 ' data-ha-type="' + escapeHtml(domain) + '"' +
                 ' data-ha-entity="' + escapeHtml(String(d.entity_id || '')) + '"' +
-                ' data-ha-on="' + (on ? '1' : '0') + '"';
+                ' data-ha-on="' + (on ? '1' : '0') + '"' +
+                ' data-ha-search="' + escapeHtml(haSearchText(d)) + '"' +
+                ' tabindex="0"';
             var toggle = domain === 'light'
                 ? '<button class="ha-tile-power" type="button" aria-pressed="' + on + '"' +
                   ' aria-label="' + (on ? '关闭' : '打开') + escapeHtml(d.name || '') + '"' +
@@ -2003,7 +2025,12 @@
             var attrs = ' data-room="' + escapeHtml((d.room || '').trim()) + '"' +
                 ' data-ha-type="media_player"' +
                 ' data-ha-entity="' + escapeHtml(String(d.entity_id || '')) + '"' +
-                ' data-ha-on="' + (playing ? '1' : '0') + '"';
+                ' data-ha-on="' + (playing ? '1' : '0') + '"' +
+                ' data-ha-muted="' + (d.muted ? '1' : '0') + '"' +
+                ' data-ha-shuffle-on="' + (d.shuffle ? '1' : '0') + '"' +
+                ' data-ha-repeat-mode="' + escapeHtml(String(d.repeat || 'off')) + '"' +
+                ' data-ha-search="' + escapeHtml(haSearchText(d)) + '"' +
+                ' tabindex="0"';
             var track = d.track || '待机';
             var artist = d.artist || '';
             return '<article class="device-item ha-device bento-card ha-media-row' +
@@ -2026,17 +2053,20 @@
                       '</span>'
                     : '') +
                 '<span class="hmr-ctl">' +
-                    '<button class="hmr-btn" type="button" aria-label="上一曲" data-ha-media-prev="1"' + dis + '>' +
+                    '<button class="hmr-btn" type="button" aria-label="上一曲" data-ha-media-prev="1"' +
+                        (online && d.can_prev !== false ? '' : ' disabled') + '>' +
                         HA_PREV_SVG + '</button>' +
                     '<button class="hmr-btn hmr-play" type="button" aria-label="' +
                         (playing ? '暂停' : '播放') + '" data-ha-media="1"' + dis + '>' +
                         (playing ? HA_PAUSE_SVG : HA_PLAY_SVG) + '</button>' +
-                    '<button class="hmr-btn" type="button" aria-label="下一曲" data-ha-media-next="1"' + dis + '>' +
+                    '<button class="hmr-btn" type="button" aria-label="下一曲" data-ha-media-next="1"' +
+                        (online && d.can_next !== false ? '' : ' disabled') + '>' +
                         HA_NEXT_SVG + '</button>' +
                 '</span>' +
                 (vol !== null
                     ? '<span class="hmr-vol"><button class="hmr-btn" type="button" aria-label="' +
-                        (d.muted ? '取消静音' : '静音') + '" data-ha-media-mute="1"' + dis + '>' +
+                        (d.muted ? '取消静音' : '静音') + '" data-ha-media-mute="1"' +
+                        (online && d.can_mute !== false ? '' : ' disabled') + '>' +
                         (d.muted ? HA_MUTE_SVG : HA_VOL_SVG) + '</button>' +
                         '<input class="bento-slider hmr-slider" type="range" min="0" max="100" step="1" value="' +
                             vol + '" style="--val:' + vol + '%" data-ha-volume="1" aria-label="音量"' + dis + '>' +
@@ -2133,10 +2163,12 @@
                     '</div>' +
                 '</div>';
             } else if (domain === 'keypad') {
-                var keys = (d.buttons || []).map(function (label, index) {
-                    return '<button class="keypad-key" type="button" aria-label="' +
-                        escapeHtml(d.name + ' 按键 ' + label) + '"' + (online ? '' : ' disabled') + '>' +
-                        escapeHtml(label) + '</button>';
+                // v2.5.2（W8）：Web 端没有可用的 keypad 动作（后端只下发序号标签，
+                // ha_bridge 也没有 event 动作目录）。此前画成可点的 <button>，点下去
+                // 被卡片打开逻辑的 button 白名单/动作选择器双双忽略，永远没反应。
+                // 改为只读标签：不再伪装成控件，待有真实动作映射再接回。
+                var keys = (d.buttons || []).map(function (label) {
+                    return '<span class="keypad-key">' + escapeHtml(label) + '</span>';
                 }).join('');
                 body = '<div class="bento-body keypad-body">' + keys + '</div>';
             } else if (domain === 'voice') {
@@ -2216,8 +2248,9 @@
                 ' data-ha-min="' + escapeHtml(String(d.min_temp == null ? '' : d.min_temp)) + '"' +
                 ' data-ha-max="' + escapeHtml(String(d.max_temp == null ? '' : d.max_temp)) + '"' +
                 ' data-ha-muted="' + (d.muted ? '1' : '0') + '"' +
-                ' data-ha-shuffle="' + (d.shuffle ? '1' : '0') + '"' +
-                ' data-ha-repeat="' + escapeHtml(String(d.repeat || 'off')) + '"' +
+                ' data-ha-shuffle-on="' + (d.shuffle ? '1' : '0') + '"' +
+                ' data-ha-repeat-mode="' + escapeHtml(String(d.repeat || 'off')) + '"' +
+                ' data-ha-search="' + escapeHtml(haSearchText(d)) + '"' +
                 ' tabindex="0"' +
                 ' data-devstate="' + (online ? 'open' : 'offline') + '"';
             return '<article class="device-item ha-device bento-card bento-' + typeClass + layout +
@@ -2442,7 +2475,7 @@
         function haHandleAction(event) {
             var target = event.target && event.target.closest ? event.target.closest(
                 '[data-ha-power],[data-ha-mode],[data-ha-temp-step],[data-ha-preset-mode],[data-ha-media],' +
-                '[data-ha-media-prev],[data-ha-media-next],[data-ha-media-mute],[data-ha-media-source],[data-ha-volume],' +
+                '[data-ha-media-prev],[data-ha-media-next],[data-ha-media-mute],[data-ha-volume],' +
                 '[data-ha-shuffle],[data-ha-repeat],[data-ha-temp],[data-ha-cmd],' +
                 'button[data-ha-swing],button[data-ha-swing-h]') : null;
             if (!target) return;
@@ -2452,10 +2485,13 @@
             if (!card) return;
             var entity = card.getAttribute('data-ha-entity') || '';
             if (!entity) return;
-            // v2.5.1：详情面板是全局单例，`data-ha-shuffle` 这类"状态位"也挂在
-            // 面板本身上；老代码里按钮的 closest() 会一路回溯到面板，把面板
-            // 当成"随机播放按钮"（点空调摆风 → 弹"随机播放已开"）。面板/卡片
-            // 本体永远不是控件，只有它内部的真实控件才算。
+            // v2.5.1：详情面板是全局单例，状态位也挂在面板本身上；老代码里按钮的
+            // closest() 会一路回溯到面板，把面板当成"随机播放按钮"（点空调摆风 →
+            // 弹"随机播放已开"）。面板/卡片本体永远不是控件，只有其中的真实控件才算。
+            // v2.5.2（W7）：状态位与控件位分名——按钮用 data-ha-shuffle /
+            // data-ha-repeat（控件标记），实体状态用 data-ha-shuffle-on /
+            // data-ha-repeat-mode（只挂在 card/panel，绝不能进 closest 选择器）。
+            // 守卫保留：其他任何挂在作用域根上的状态属性都不该被当控件。
             if (target === card) return;
             if (target.hasAttribute('data-ha-power')) {
                 var type = card.getAttribute('data-ha-type');
@@ -2538,9 +2574,10 @@
                 return;
             }
             // v2.3.6：随机 / 循环（能力位 can_shuffle / can_repeat 决定是否渲染）
+            // v2.5.2：target 是按钮（data-ha-shuffle），当前状态从 card 的 *-on/*-mode 读。
             if (target.hasAttribute('data-ha-shuffle')) {
-                var nowShuffle = card.getAttribute('data-ha-shuffle') === '1';
-                card.setAttribute('data-ha-shuffle', nowShuffle ? '0' : '1');
+                var nowShuffle = card.getAttribute('data-ha-shuffle-on') === '1';
+                card.setAttribute('data-ha-shuffle-on', nowShuffle ? '0' : '1');
                 haRunAction(target, function () {
                     return haCallService('media_player', 'shuffle_set', {
                         entity_id: entity, shuffle: !nowShuffle
@@ -2549,10 +2586,10 @@
                 return;
             }
             if (target.hasAttribute('data-ha-repeat')) {
-                var nowRepeat = card.getAttribute('data-ha-repeat') || 'off';
+                var nowRepeat = card.getAttribute('data-ha-repeat-mode') || 'off';
                 var repeatOrder = ['off', 'all', 'one'];
                 var nextRepeat = repeatOrder[(repeatOrder.indexOf(nowRepeat) + 1) % repeatOrder.length];
-                card.setAttribute('data-ha-repeat', nextRepeat);
+                card.setAttribute('data-ha-repeat-mode', nextRepeat);
                 haRunAction(target, function () {
                     return haCallService('media_player', 'repeat_set', {
                         entity_id: entity, repeat: nextRepeat
@@ -2562,16 +2599,6 @@
             }
             if (target.hasAttribute('data-ha-volume')) {
                 // 拖动过程只改本地数字，松手（change）才发服务——否则一次拖动就是几十次调用。
-                return;
-            }
-            if (target.hasAttribute('data-ha-media-source')) {
-                var src = target.value;
-                if (!src) return;
-                haRunAction(target, function () {
-                    return haCallService('media_player', 'select_source', {
-                        entity_id: entity, source: src
-                    });
-                }, '已切换音源');
                 return;
             }
             if (target.hasAttribute('data-ha-mode')) {
@@ -2711,6 +2738,18 @@
                         entity_id: entity, seek_position: seekTo
                     });
                 }, '跳到 ' + haClock(seekTo));
+            } else if (target.matches('select[data-ha-media-source]')) {
+                // v2.5.2（W2）：音源是 <select>，只能在选值后的 change 里读。
+                // 旧代码放在 haHandleAction 的 click 分支：展开下拉时 click 先到，
+                // 读到的是**选择前**的旧值；真正的 change 又没有任何分支 ⇒
+                // 新音源永远发不出去，反而每次点开下拉都重发一次当前音源。
+                var pickedSource = target.value;
+                if (!pickedSource) return;
+                haRunAction(target, function () {
+                    return haCallService('media_player', 'select_source', {
+                        entity_id: entity, source: pickedSource
+                    });
+                }, '已切换音源');
             } else if (target.matches('select[data-ha-fan]')) {
                 var fan = target.value;
                 haRunAction(target, function () {
@@ -2762,6 +2801,10 @@
             var isFanPct = target.matches('input[data-ha-fan-pct]');
             var isSeek = target.matches('input[data-ha-seek]');
             if (!isLight && !isKelvin && !isVolume && !isCoverPos && !isFanPct && !isSeek) return;
+            // v2.5.2（W4 配套）：input 事件是拖动中的唯一通用凭据（iOS Safari 拖动
+            // range 时 activeElement 还是 body）。记住"正在拖"，让媒体详情的
+            // 就地刷新不要用服务端旧值把手指下的滑杆拽回去。
+            markUserInput(target);
             var card = haActionScope(target);
             if (!card) return;
             if (isSeek) {
@@ -2853,8 +2896,18 @@
                     var nameEl = card.querySelector('.scene-card-name');
                     var name = nameEl ? nameEl.textContent : '场景';
                     if (!id) return;
-                    var domain = kind === 'button' ? 'input_button' : 'scene';
-                    var service = kind === 'button' ? 'press' : 'turn_on';
+                    // v2.5.2（W5）：script.* 属于 script 域（script.turn_on），
+                    // 此前只分了 button 与 scene，脚本卡发 scene.turn_on 永远不执行，
+                    // 却弹"已执行"的假成功。button 仍是 input_button.press，scene 不变。
+                    var domain = 'scene';
+                    var service = 'turn_on';
+                    if (kind === 'button') {
+                        domain = 'input_button';
+                        service = 'press';
+                    } else if (kind === 'script') {
+                        domain = 'script';
+                        service = 'turn_on';
+                    }
                     haRunAction(card, function () {
                         return haCallService(domain, service, { entity_id: id });
                     }, (kind === 'button' ? '已触发：' : '已执行：') + name);
@@ -2987,19 +3040,45 @@
             renderHaDetail();
         }
 
+        /** v2.5.2（W4）：媒体详情的**结构**签名。只有控件有无/选项列表这类结构变化
+         *  才允许整块重绘；值变化尽量就地 patch（避免封面 <img> 重新拉取、按钮节点
+         *  被换掉、用户焦点丢失）。封面 URL 与专辑文本变化不算结构（可就地更新），
+         *  封面/专辑的**有无**才算（决定 img / album 节点是否存在）。 */
+        function _haMediaStructSig(d) {
+            const sources = Array.isArray(d.sources) ? d.sources : [];
+            const canVolume = d.can_volume === true
+                || (d.can_volume === undefined && d.volume !== null && d.volume !== undefined);
+            return [
+                (Number(d.duration) || 0) > 0 ? 'seek' : '',
+                d.can_prev !== false ? 'prev' : '',
+                d.can_next !== false ? 'next' : '',
+                canVolume ? 'vol' : '',
+                d.can_repeat ? 'repeat' : '',
+                d.can_shuffle ? 'shuffle' : '',
+                (d.can_source && sources.length) ? 'src:' + sources.join('\u0001') : '',
+                (typeof d.art === 'string' && d.art) ? 'art' : '',
+                d.album ? 'album' : '',
+            ].join('|');
+        }
+
         /** v2.4.3：媒体详情就地更新（进度/时间/曲名/播放态），不重建 DOM。
-         *  返回 false 表示结构变了、必须整块重绘（例如原来没有进度条、现在有了）。 */
+         *  v2.5.2（W4）：补齐静音/音量/随机/循环/音源/专辑/封面、按钮 active 与
+         *  aria、面板 data-ha-* 状态位。返回 false 表示结构变了 → 上层整块重绘；
+         *  重绘只发生在控件增删/音源列表变化的少数时刻。 */
         function _haDetailPatchMedia(d) {
             const panel = document.getElementById('haDetailPanel');
             if (!panel || panel.getAttribute('data-ha-type') !== 'media_player') return false;
+            if (panel._haMediaStruct !== _haMediaStructSig(d)) return false;
+            const online = !!d.online;
             const dur = Number(d.duration) || 0;
             const pos = Number(d.position) || 0;
             const seek = panel.querySelector('input[data-ha-seek]');
             if (dur > 0 && !seek) return false;   // 结构变化 → 让上层整块重绘
             if (seek) {
-                const focused = document.activeElement === seek;
-                seek.max = String(Math.round(dur));
-                if (!focused) {
+                // 拖动中（input 事件会给 USER_INPUT_AT 打点；iOS 不设 activeElement）
+                // 不碰 max/value/填充，免得把拇指下的滑杆拽回去。
+                if (!userInteracting(seek)) {
+                    seek.max = String(Math.round(dur));
                     seek.value = String(Math.round(Math.min(pos, dur)));
                     seek.style.setProperty('--fill',
                         ((Math.min(pos, dur) / Math.max(dur, 1)) * 100).toFixed(1) + '%');
@@ -3009,22 +3088,102 @@
                 const durNode = panel.querySelector('[data-ha-media-dur]');
                 if (durNode) durNode.textContent = haClock(dur);
             }
-            const stateText = !d.online ? '不可用' : (d.playing ? '播放中' : '待机');
+            const stateText = !online ? '不可用' : (d.playing ? '播放中' : '待机');
             const state = panel.querySelector('.ha-detail-state');
             if (state && state.textContent !== stateText) state.textContent = stateText;
             const playing = !!d.playing;
+            // 面板根状态位（W7 后与控件标记 data-ha-shuffle / data-ha-repeat 分名）。
+            // 以前 patch 不写这里：点完随机/循环后一旦轮询走 patch，下一次点击读到的
+            // 就是打开面板时的旧状态，发出与界面相反的命令。
+            panel.setAttribute('data-ha-on', d.on ? '1' : '0');
+            panel.setAttribute('data-ha-muted', d.muted ? '1' : '0');
+            panel.setAttribute('data-ha-shuffle-on', d.shuffle ? '1' : '0');
+            panel.setAttribute('data-ha-repeat-mode', String(d.repeat || 'off'));
             const hero = panel.querySelector('.ha-detail-power');
-            if (hero && hero.getAttribute('aria-pressed') !== String(playing)) {
-                hero.setAttribute('aria-pressed', String(playing));
-                hero.classList.toggle('is-on', playing);
-                hero.setAttribute('aria-label', (playing ? '暂停' : '播放') + (d.name || ''));
-                hero.innerHTML = playing ? HA_PAUSE_SVG : HA_PLAY_SVG;
+            if (hero) {
+                hero.disabled = !online;
+                const heroLabel = (playing ? '暂停' : '播放') + (d.name || '');
+                if (hero.getAttribute('aria-label') !== heroLabel) {
+                    hero.setAttribute('aria-label', heroLabel);
+                }
+                if (hero.getAttribute('aria-pressed') !== String(playing)) {
+                    hero.setAttribute('aria-pressed', String(playing));
+                    hero.classList.toggle('is-on', playing);
+                    hero.innerHTML = playing ? HA_PAUSE_SVG : HA_PLAY_SVG;
+                }
             }
             const ctl = panel.querySelector('.media-btn[data-ha-media]');
-            if (ctl && ctl.getAttribute('aria-label') !== (playing ? '暂停' : '播放')) {
-                ctl.setAttribute('aria-label', playing ? '暂停' : '播放');
-                ctl.innerHTML = playing ? HA_PAUSE_SVG : HA_PLAY_SVG;
+            if (ctl) {
+                ctl.disabled = !online;
+                if (ctl.getAttribute('aria-label') !== (playing ? '暂停' : '播放')) {
+                    ctl.setAttribute('aria-label', playing ? '暂停' : '播放');
+                    ctl.innerHTML = playing ? HA_PAUSE_SVG : HA_PLAY_SVG;
+                }
             }
+            const prev = panel.querySelector('.media-btn[data-ha-media-prev]');
+            if (prev) prev.disabled = !(online && d.can_prev !== false);
+            const next = panel.querySelector('.media-btn[data-ha-media-next]');
+            if (next) next.disabled = !(online && d.can_next !== false);
+            const mute = panel.querySelector('.media-btn[data-ha-media-mute]');
+            if (mute) {
+                const muteLabel = d.muted ? '取消静音' : '静音';
+                if (mute.getAttribute('aria-label') !== muteLabel) {
+                    mute.setAttribute('aria-label', muteLabel);
+                }
+                mute.disabled = !(online && d.can_mute !== false);
+                const muteIcon = d.muted ? HA_MUTE_SVG : HA_VOL_SVG;
+                if (mute.innerHTML !== muteIcon) mute.innerHTML = muteIcon;
+            }
+            const volInput = panel.querySelector('input[data-ha-volume]');
+            if (volInput) {
+                volInput.disabled = !online;
+                if (!userInteracting(volInput)) {
+                    const vol = (typeof d.volume === 'number')
+                        ? Math.max(0, Math.min(100, Math.round(d.volume))) : 0;
+                    if (String(volInput.value) !== String(vol)) volInput.value = String(vol);
+                    volInput.style.setProperty('--val', vol + '%');
+                    const volNum = panel.querySelector('.media-vol-num');
+                    if (volNum && volNum.textContent !== String(vol)) volNum.textContent = String(vol);
+                }
+            }
+            const shuffleBtn = panel.querySelector('.media-btn[data-ha-shuffle]');
+            if (shuffleBtn) {
+                shuffleBtn.classList.toggle('active', !!d.shuffle);
+                shuffleBtn.disabled = !online;
+                shuffleBtn.setAttribute('aria-pressed', d.shuffle ? 'true' : 'false');
+            }
+            const repeatBtn = panel.querySelector('.media-btn[data-ha-repeat]');
+            if (repeatBtn) {
+                repeatBtn.disabled = !online;
+                repeatBtn.setAttribute('aria-pressed',
+                    (d.repeat && d.repeat !== 'off') ? 'true' : 'false');
+                const repeatText = '循环：' + _haRepeatLabel(d.repeat);
+                const labelNode = repeatBtn.querySelector('.media-btn-txt');
+                if (labelNode && labelNode.textContent !== repeatText) {
+                    labelNode.textContent = repeatText;
+                }
+            }
+            const srcSelect = panel.querySelector('select[data-ha-media-source]');
+            if (srcSelect) {
+                srcSelect.disabled = !online;
+                // 用户正停在下拉上时不回写（refreshHaDetail 顶层也挡了 INPUT/SELECT）。
+                if (document.activeElement !== srcSelect && d.source &&
+                        srcSelect.value !== String(d.source)) {
+                    srcSelect.value = String(d.source);
+                }
+            }
+            const album = panel.querySelector('.ha-detail-album');
+            if (album) {
+                const albumText = d.album || '';
+                if (album.textContent !== albumText) album.textContent = albumText;
+            }
+            const artUrl = (typeof d.art === 'string') ? d.art : '';
+            const artImg = panel.querySelector('.media-art img');
+            if (artImg && artUrl && artImg.getAttribute('src') !== artUrl) {
+                artImg.setAttribute('src', artUrl);
+            }
+            const title = panel.querySelector('.sheet-title');
+            if (title && d.name && title.textContent !== d.name) title.textContent = d.name;
             const track = panel.querySelector('.ha-detail-track');
             if (track && track.textContent !== (d.track || '待机')) track.textContent = d.track || '待机';
             const artist = panel.querySelector('.ha-detail-artist');
@@ -3247,21 +3406,6 @@
                 '</div>';
             }
 
-            const presets = d.preset_modes || [];
-            if (presets.length) {
-                html += '<div class="sheet-sec">' +
-                    '<div class="sheet-sec-title">预设</div>' +
-                    '<div class="ha-chip-row">' +
-                        presets.map(function (mode) {
-                            return '<button class="bento-chip' + (d.preset_mode === mode ? ' active' : '') +
-                                '" type="button" aria-pressed="' + (d.preset_mode === mode) + '"' +
-                                ' data-ha-preset-mode="' + escapeHtml(mode) + '"' +
-                                (online ? '' : ' disabled') + '>' + escapeHtml(haPresetLabel(mode)) +
-                                '</button>';
-                        }).join('') +
-                    '</div>' +
-                '</div>';
-            }
             return html;
         }
 
@@ -3334,12 +3478,14 @@
                         : '') +
                     (d.can_repeat
                         ? '<button class="media-btn" type="button" data-ha-repeat="1" aria-label="切换循环模式"' +
+                          ' aria-pressed="' + (d.repeat && d.repeat !== 'off' ? 'true' : 'false') + '"' +
                           dis + '><span class="media-btn-txt">循环：' + escapeHtml(_haRepeatLabel(d.repeat)) +
                           '</span></button>'
                         : '') +
                     (d.can_shuffle
                         ? '<button class="media-btn' + (d.shuffle ? ' active' : '') +
-                          '" type="button" data-ha-shuffle="1" aria-label="切换随机播放"' + dis +
+                          '" type="button" data-ha-shuffle="1" aria-label="切换随机播放"' +
+                          ' aria-pressed="' + (d.shuffle ? 'true' : 'false') + '"' + dis +
                           '><span class="media-btn-txt">随机</span></button>'
                         : '') +
                 '</div>' +
@@ -3461,12 +3607,14 @@
             // v2.5.1：随机/循环是 media_player 专属状态，只在媒体实体上挂。
             // 以前无条件 setAttribute，看完媒体再看空调时面板还留着
             // data-ha-shuffle → closest() 把面板当按钮，点摆风弹"随机播放"。
+            // v2.5.2（W7）：状态位改名 data-ha-shuffle-on / data-ha-repeat-mode——
+            // 按钮的控件标记仍是 data-ha-shuffle / data-ha-repeat，两者绝不能再同名。
             if (domain === 'media_player') {
-                panel.setAttribute('data-ha-shuffle', d.shuffle ? '1' : '0');
-                panel.setAttribute('data-ha-repeat', String(d.repeat || 'off'));
+                panel.setAttribute('data-ha-shuffle-on', d.shuffle ? '1' : '0');
+                panel.setAttribute('data-ha-repeat-mode', String(d.repeat || 'off'));
             } else {
-                panel.removeAttribute('data-ha-shuffle');
-                panel.removeAttribute('data-ha-repeat');
+                panel.removeAttribute('data-ha-shuffle-on');
+                panel.removeAttribute('data-ha-repeat-mode');
             }
 
             let html = '';
@@ -3505,6 +3653,13 @@
                 _haInfoRow('实体', d.entity_id || '') +
             '</div>';
             panel.innerHTML = html;
+            // v2.5.2（W4）：记下本块 DOM 是按哪个结构渲染的；_haDetailPatchMedia
+            // 只在签名一致时就地 patch，不一致（控件增删、音源列表变化）才重绘。
+            if (domain === 'media_player') {
+                panel._haMediaStruct = _haMediaStructSig(d);
+            } else {
+                delete panel._haMediaStruct;
+            }
         }
 
         // ========== Web 房间栏（v2.2.1）==========
@@ -3675,10 +3830,19 @@
                     if (online) currentOnline++;
                     if (isOther) currentOther++; else currentOpeners++;
                 }
-                const nameEl = card.querySelector('.dev-name-text');
-                const snEl = card.querySelector('.device-sn');
-                const haystack = ((nameEl ? nameEl.textContent : '') + ' ' +
-                    (snEl ? snEl.textContent : '')).toLowerCase();
+                // v2.5.2（W1）：优先读卡片根的 data-ha-search（各卡型统一挂：
+                // 名称 + 类型 + 实体 id / 开窗器的名称 + SN）。旧卡/测试桩没有该属性
+                // 时回退旧判据，保持兼容。
+                const searchAttr = card.getAttribute ? card.getAttribute('data-ha-search') : null;
+                let haystack;
+                if (searchAttr) {
+                    haystack = String(searchAttr).toLowerCase();
+                } else {
+                    const nameEl = card.querySelector('.dev-name-text');
+                    const snEl = card.querySelector('.device-sn');
+                    haystack = ((nameEl ? nameEl.textContent : '') + ' ' +
+                        (snEl ? snEl.textContent : '')).toLowerCase();
+                }
                 const matchesSearch = !query || haystack.indexOf(query) >= 0;
                 const matchesOnline = !ROOM_STATE.onlyOnline || online;
                 const matchesScope = scope === 'all'

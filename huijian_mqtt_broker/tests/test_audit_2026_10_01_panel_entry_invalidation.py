@@ -181,7 +181,7 @@ async function updateGatewayDevices(entryId, sn) {
 
 // ── 生产模块级全局（被测函数按它们判形态；改名会 ReferenceError，不会假绿）──
 const DOMAIN = 'window_controller_gateway';
-let _silentRefreshing = false;
+let _refreshRoundBusy = false;
 const PAIRING_UNTIL = {};
 const GATEWAY_SN_BY_ENTRY = {};
 const DISABLED_ENTRIES = {};

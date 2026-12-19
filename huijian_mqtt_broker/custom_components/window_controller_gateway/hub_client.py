@@ -1000,8 +1000,21 @@ class HubClient:
             self._set_op_error(OP_MEMBERS, data.get("err") or "members_rejected")
             self._logger.warning("hub 取家庭成员被拒：%s", data.get("err"))
             return False
+        # v2.5.2（审计 M-3）：200 也要验 members 形状。旧实现直接
+        # `list(data.get("members") or [])`——`members: 123` 抛 TypeError 打穿
+        # api /hub、/hub/members；`members: "abc"` 静默变成三个非 dict 元素后
+        # 仍把 members_loaded_at 置位，把"未知"洗成"确认只有你一人"。
+        # 缺字段/非 list[dict] 一律按读取失败（不拿"空"冒充"确认只有你一人"）。
+        raw_members = data.get("members")
+        if (not isinstance(raw_members, list)
+                or not all(isinstance(item, dict) for item in raw_members)):
+            self._set_op_error(OP_MEMBERS, "members_unavailable")
+            self._logger.warning(
+                "hub 返回的 members 形状非法（%s），本次按读取失败处理"
+                "（不更新已加载标记）", type(raw_members).__name__)
+            return False
         self.members_supported = True
-        self.members = list(data.get("members") or [])
+        self.members = list(raw_members)
         self.owner_masked = data.get("ownerMasked")
         self.members_max = _positive_int(data.get("membersMax")) or None
         # 旗标只在**这里**置：它是"本进程至少读到过一次云端真相"的唯一凭据。

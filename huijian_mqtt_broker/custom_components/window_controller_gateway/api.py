@@ -192,25 +192,33 @@ class WindowGatewaySecurityView(http.HomeAssistantView):
     name = "api:window_controller_gateway:security"
 
     async def get(self, request):
-        """任一**有效**网关注项仍是默认令牌 → true；无有效条目 → None（无从判定）。
+        """按**运行态生效**的 WS 令牌判是否仍是默认值；无有效条目 → None。
 
-        审计 2026-09-30 E-2：按本仓单一真源口径（utils.entry_state_for_sn 自过滤
-        disabled_by，"被禁用的条目不算有效配置"）先滤掉禁用条目再判定。不禁用条目
-        的令牌并不在监听面上（ws_gateway_wanted 已跳过），把它算进来会让面板就一个
-        根本没跑的网关报"仍是默认令牌"——警告不可执行即噪声。
+        审计 2026-09-30 E-2：先滤掉禁用条目（被禁用的条目不算有效配置，其令牌
+        不在监听面上）。v2.5.2（审计 L-1）：旧实现读各 enabled 条目的 raw option
+        做 any()，而真正握手校验用的是 ws_gateway_wanted() 选出的**第一个**已启用
+        且开着直连的条目，且它会把非 str / 字符集非法 / 过短 / 过长的存储值
+        **回退为默认令牌**（ws_gateway.py:1447-1467）——"存了 abc/123 自定义值"
+        时旧接口回 False（看起来安全），运行态其实正在用公开的默认令牌。现在直接
+        委托 ws_gateway_wanted，口径单一。全部有效条目都显式关闭了 WS ⇒ 监听面
+        不存在、没有生效令牌可判，回 None（不冒充安全结论）。
         """
         hass = request.app["hass"]
         entries = [e for e in hass.config_entries.async_entries(DOMAIN)
                    if not getattr(e, "disabled_by", None)]
         if not entries:
             return self.json({"ws_token_is_default": None, "gateway_entries": 0})
-        from .const import CONF_WS_GATEWAY_TOKEN, DEFAULT_WS_GATEWAY_TOKEN
-        is_default = any(
-            entry.options.get(CONF_WS_GATEWAY_TOKEN, DEFAULT_WS_GATEWAY_TOKEN)
-            == DEFAULT_WS_GATEWAY_TOKEN
-            for entry in entries
-        )
-        return self.json({"ws_token_is_default": is_default, "gateway_entries": len(entries)})
+        from .const import DEFAULT_WS_GATEWAY_TOKEN
+        from .ws_gateway import ws_gateway_wanted
+
+        wanted = ws_gateway_wanted(hass)
+        if wanted is None:
+            return self.json({"ws_token_is_default": None,
+                              "gateway_entries": len(entries)})
+        return self.json({
+            "ws_token_is_default": wanted[1] == DEFAULT_WS_GATEWAY_TOKEN,
+            "gateway_entries": len(entries),
+        })
 
 
 def _entity_view(hass: HomeAssistant, entity_entry) -> dict:

@@ -57,9 +57,10 @@ def test_refresh_uses_patch_for_media():
 
 def test_patch_never_rebuilds_inner_html():
     at = JS.index("function _haDetailPatchMedia(")
-    seg = JS[at:at + 2200]
-    assert ".innerHTML" not in seg.replace("hero.innerHTML", "").replace("ctl.innerHTML", ""), \
-        "patch 里不应有整块 innerHTML 重建"
+    seg = JS[at:at + 6000]
+    # 按钮图标（hero/ctl/mute 的 SVG）可以局部 innerHTML 换；但不能整块重建面板。
+    assert "panel.innerHTML" not in seg, "patch 里不应有整块 innerHTML 重建"
+    assert "renderHaDetail()" not in seg, "patch 不应把整块重绘叫回来"
     assert "setProperty('--fill'" in seg, "patch 没有更新进度填充"
 
 
@@ -71,7 +72,13 @@ def test_patch_bails_out_when_structure_changes():
 
 
 def test_patch_skips_value_write_while_dragging():
+    """v2.5.2（W4）：拖动凭据从 activeElement 升级到 userInteracting——
+    iOS Safari 拖 range 时 activeElement 仍是 body，只看 activeElement 会在手机上
+    把拇指下的进度/音量拽回去。input 事件现在都会 markUserInput(target)。"""
     at = JS.index("function _haDetailPatchMedia(")
-    seg = JS[at:at + 1400]
-    assert "document.activeElement === seek" in seg, "没判断拖动中"
-    assert "!focused" in seg, "拖动中仍会覆写 value（手指会被拽回去）"
+    seg = JS[at:at + 6000]
+    assert "if (!userInteracting(seek))" in seg, "进度条只看 activeElement（iOS 上记不到拖动）"
+    assert "if (!userInteracting(volInput))" in seg, "音量滑杆拖动中会被服务端旧值覆写"
+    at_input = JS.index("function haHandleInput(event) {")
+    assert "markUserInput(target)" in JS[at_input:at_input + 1400], \
+        "input 事件没给 USER_INPUT_AT 打点（userInteracting 永远为 false）"

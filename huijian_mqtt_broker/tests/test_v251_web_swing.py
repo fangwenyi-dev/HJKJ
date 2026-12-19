@@ -31,6 +31,9 @@
   永远不是控件，只有其内部真实控件才算 —— 堵住"状态位当控件"这类错配。
 - `renderHaDetail` 只在 `domain === 'media_player'` 时设置
   `data-ha-shuffle` / `data-ha-repeat`；否则 `removeAttribute` 清掉。
+   （v2.5.2 / W7 进一步把它们改名为状态位 `data-ha-shuffle-on` /
+   `data-ha-repeat-mode`，按钮的控件标记仍叫 `data-ha-shuffle` / `data-ha-repeat`，
+   两套名字彻底分开——状态位不再可能被 closest 选择器命中。）
 """
 import pathlib
 import re
@@ -80,8 +83,7 @@ def test_swing_button_branches_live_in_click_handler_not_change_handler():
 
 # ── 2. 面板/卡片本体不能被当成控件 ──────────────────────────────
 def test_action_handler_rejects_scope_container_itself():
-    at = JS.index("function haHandleAction(event) {")
-    seg = JS[at:at + 1200]
+    seg = _segment("function haHandleAction(event) {", "function haHandleChange(event) {")
     assert "if (target === card) return;" in seg, \
         "面板本体会被 data-ha-shuffle 等状态位匹配成控件（点空白也弹随机播放）"
 
@@ -91,15 +93,35 @@ def test_shuffle_state_attributes_only_on_media_panel():
     at = JS.index("function renderHaDetail()")
     seg = JS[at:at + 9000]
     guarded = re.search(
-        r"if \(domain === 'media_player'\) \{[^}]*?setAttribute\('data-ha-shuffle'[^}]*?\} else \{[^}]*?removeAttribute\('data-ha-shuffle'",
+        r"if \(domain === 'media_player'\) \{[^}]*?setAttribute\('data-ha-shuffle-on'[^}]*?\} else \{[^}]*?removeAttribute\('data-ha-shuffle-on'",
         seg, re.S)
-    assert guarded, "data-ha-shuffle 必须只在 media_player 上设置，其它域要 removeAttribute"
+    assert guarded, "data-ha-shuffle-on（状态位）必须只在 media_player 上设置，其它域要 removeAttribute"
 
 
 def test_repeat_state_cleared_for_non_media():
     at = JS.index("function renderHaDetail()")
     seg = JS[at:at + 9000]
-    assert "removeAttribute('data-ha-repeat')" in seg, "data-ha-repeat 同样要在非媒体实体上清掉"
+    assert "removeAttribute('data-ha-repeat-mode')" in seg, \
+        "data-ha-repeat-mode（状态位）同样要在非媒体实体上清掉"
+
+
+def test_state_attrs_are_not_control_selectors():
+    """W7：状态位（*-on / *-mode）绝不能出现在 haHandleAction 的 closest 选择器里。
+
+    控件标记仍是 data-ha-shuffle / data-ha-repeat（只出现在详情里的 <button> 上）。
+    """
+    sel = _action_selector()
+    assert "[data-ha-shuffle]" in sel and "[data-ha-repeat]" in sel, "按钮控件标记不能被改名"
+    assert "data-ha-shuffle-on" not in sel, "状态位 data-ha-shuffle-on 混进了控件选择器"
+    assert "data-ha-repeat-mode" not in sel, "状态位 data-ha-repeat-mode 混进了控件选择器"
+    # 处理器读/写的是 card 上的状态位；按钮本身只用 hasAttribute 判控件
+    act = _segment("function haHandleAction(event) {", "function haHandleChange(event) {")
+    assert "card.getAttribute('data-ha-shuffle-on')" in act
+    assert "card.setAttribute('data-ha-shuffle-on'" in act
+    assert "card.getAttribute('data-ha-repeat-mode')" in act
+    assert "card.setAttribute('data-ha-repeat-mode'" in act
+    assert "card.setAttribute('data-ha-shuffle'," not in act, "处理器又把状态写回控件同名属性"
+    assert "card.getAttribute('data-ha-shuffle')" not in act, "处理器又读控件同名属性当状态"
 
 
 # ── 4. 模拟 closest() 语义（老 bug 的完整复现路径）──────────────────
@@ -128,8 +150,9 @@ def test_closest_resolves_swing_chip_without_leaking_to_panel():
     sel = _action_selector()
     chip = {"tag": "button", "attrs": {"data-ha-swing-h": "off"}}
     row = {"tag": "div", "attrs": {"class": "sheet-chip-row"}}
-    # 旧现场：面板还带着看完媒体后残留的 data-ha-shuffle
-    panel = {"tag": "div", "attrs": {"id": "haDetailPanel", "data-ha-entity": "climate.x", "data-ha-shuffle": "1"}}
+    # 旧现场：面板还带着看完媒体后残留的状态位（W7 起叫 data-ha-shuffle-on）
+    panel = {"tag": "div", "attrs": {"id": "haDetailPanel", "data-ha-entity": "climate.x",
+                                    "data-ha-shuffle-on": "1"}}
     chain = [chip, row, panel]
 
     hit = _closest(sel, chain)
@@ -137,13 +160,14 @@ def test_closest_resolves_swing_chip_without_leaking_to_panel():
     assert "data-ha-swing-h" in hit["attrs"]
 
 
-def test_panel_itself_still_matches_shuffle_but_handler_guards_it():
-    """即使面板上残留 data-ha-shuffle，closest 也只得到面板；
-    处理器里 `target === card` 的守卫必须把它拦下。"""
+def test_state_attr_on_panel_is_not_a_control_after_split():
+    """W7 后状态位改名，面板即使残留 *-on 也不再被 closest 当成控件；
+    真正的按钮 data-ha-shuffle 才会命中（target === card 的守卫仍作纵深防御保留）。"""
     sel = _action_selector()
-    panel = {"tag": "div", "attrs": {"id": "haDetailPanel", "data-ha-entity": "climate.x", "data-ha-shuffle": "1"}}
-    hit = _closest(sel, [panel])
-    assert hit is panel  # closest 的语义就这样
-    at = JS.index("function haHandleAction(event) {")
-    seg = JS[at:at + 1200]
-    assert "if (target === card) return;" in seg, "守卫缺失 → 面板会被当随机播放按钮"
+    panel = {"tag": "div", "attrs": {"id": "haDetailPanel", "data-ha-entity": "climate.x",
+                                    "data-ha-shuffle-on": "1", "data-ha-repeat-mode": "all"}}
+    assert _closest(sel, [panel]) is None, "状态位仍在 closest 选择器里（W7 没生效）"
+    button = {"tag": "button", "attrs": {"data-ha-shuffle": "1"}}
+    assert _closest(sel, [button]) is button, "真正的随机播放按钮没被控件选择器命中"
+    seg = _segment("function haHandleAction(event) {", "function haHandleChange(event) {")
+    assert "if (target === card) return;" in seg, "target === card 守卫被删（纵深防御丢失）"

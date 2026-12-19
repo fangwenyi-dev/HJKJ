@@ -3,6 +3,63 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.5.2] - 2026-12-19 · 全面审计后的 P0/P1 修复批（安全闸 / 云状态 / 媒体与搜索）
+
+三路只读审计（后端 / Web / 小程序）后的修复批，只做已确证的问题，不改变既有 UI 布局。
+
+### 安全（H1）
+- **默认/空 WS 令牌下禁用全屋控制**：`_cmd_ha_control` 与 `_cmd_scene_exec` 在
+  `self._token` 为空或 == `DEFAULT_WS_GATEWAY_TOKEN` 时返回
+  `ok:false, msg:"default_token_required"`；开窗器 `control` 不受影响，云通道
+  （hub，绑定成员鉴权）不设此闸。小程序同步加中文回执说明。
+- `/security` 改为按运行态有效令牌判定 `ws_token_is_default`（原来读 raw option，
+  存 `"abc"` 这类会被误报为非默认）；全部条目关闭 WS 时返回 `null`。
+
+### 后端可靠性
+- **H5**：WS 快照 `_entries_data` 过滤 `_closed` manager（与 hub 侧口径一致），
+  重 setup 清理补 `_setup_complete`/`device_manager`/`mqtt_handler` 等键 —— 消除
+  reload 失败窗口“网关在线但 0 设备”的权威快照把小程序设备剪光。
+- **M2**：`ha_bridge._number` 接 `OverflowError` 并判 `math.isfinite`（NaN/inf/
+  超大整数一律拒）；`async_control` 的 `resolve_call` 包 try；LAN `ha_control`/
+  `scene_exec` 异常必回 `ok:false` ack（不再吞异常让客户端苦等）。
+- **M3**：`hub_client.list_members` 校验 `members` 必须是 list 且元素全 dict，
+  畸形 200 响应按失败处理，不更新 loaded 标。
+- **M4**：WS 广播改并发 `gather(return_exceptions=True)` + 每客户端
+  `wait_for(send_str, 2.0s)`，慢客户端不再拖死其他连接（超时即摘除）。
+
+### Web 面板
+- **W1** 房间搜索：各卡根统一加 `data-ha-search`（名称+类型+实体 id），
+  `syncRoomUI` 优先读它；灯/窗帘/风扇/媒体/传感器均可按名称搜到。
+- **W2** 媒体音源：`select[data-ha-media-source]` 改由 `haHandleChange` 处理
+  （按选后的新值发 `select_source`），从 click 处理中移除（展开时读旧值）。
+- **W3** `haMediaRow` 补 `data-ha-muted`/`data-ha-shuffle-on`/`data-ha-repeat-mode`，
+  并补 `can_prev/can_next/can_mute` 能力门控。
+- **W4** `_haDetailPatchMedia` 补齐 muted/volume/shuffle/repeat/source/album/art、
+  按钮 disabled/active/aria、面板状态位；拖动中的进度/音量杆不被覆盖；结构变化
+  才整块重绘。
+- **W5** 场景栏 `script.*` 卡改走 `script.turn_on`（此前误发 `scene.turn_on`）。
+- **W7** 空调“预设”重复渲染的第二块删除。
+- **状态位/控件位分离**：控件的选择器标记只留 `data-ha-shuffle`/`data-ha-repeat`
+  （仅按钮）；状态位改名 `data-ha-shuffle-on`/`data-ha-repeat-mode`（卡片/面板），
+  处理器读写同步改；`target === card` 守卫保留作纵深防御。
+- **W8** keypad 假按钮改为只读 `<span>`（去掉 pointer/hover）；**W9** `refreshAll`
+  与 `silentRefresh` 共用单一在飞锁 `_refreshRoundBusy`；**W11** tile/media/sensor
+  卡补 `tabindex="0"`，可键盘打开详情。
+
+### 测试
+- 新增 `tests/test_audit_2026_12_19_backend_fixes.py` 35 条、
+  `tests/test_audit_2026_12_19_web_p0_p1.py` 17 条（含 node 真跑行为桩）。
+- 更新被语义变化打破的旧断言（状态位改名/锁改名/拖动判据），非放宽。
+- 金标：**2387 passed / 17 failed**，17 条与基线逐条同名 → 零新增；ruff /
+  compileall / node --check 全绿。
+
+### 未纳入本版（结构类，后续单独排期）
+- 死迁移流水线/Web 死分支/无用 CSS/零引用常量的清理；`ha_overview` 纯模块抽取；
+  `async_setup_entry`/`_ha_device_payload` 拆分；`haDeviceGrid` 整片重建与焦点；
+  注释考据迁出；`_bg_tasks` 自摘等低级遗留。
+- 小程序配套（v1.6.5）：真 in-flight 单飞轮询、`_startCloud` 清 `_home`+停旧
+  timer、云解绑 disconnect、`default_token_required` 中文回执。
+
 ## [2.5.1] - 2026-12-19 · 修：点空调「左右摆风」误弹「随机播放已开」
 
 - **用户点报**：控制空调的左右摆风，界面显示「随机播放」。

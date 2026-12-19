@@ -457,6 +457,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if isinstance(_prev_data, dict):
         for _stale in ("_platforms_forwarded", "_bg_tasks", "unsub_listeners"):
             _prev_data.pop(_stale, None)
+        # v2.5.2（审计 H-5）：卸载失败/被取消时 entry_data 里还留着上一轮的
+        # 完整态对象。旧清单只清上面三只"状态类"键，_setup_complete 仍在 ⇒
+        # ws_gateway._entries_data 会把已 cleanup 的 manager 当已完成条目收进
+        # 快照（设备表已空）；device_manager/mqtt_handler/_stop_unsub/
+        # _unsub_heartbeat 也是上一代实例的引用。按实际写入的键名一并清掉，
+        # 等本轮 setup 用新对象重新写入（平台附加键 created_remove_buttons
+        # 由平台 setup 重建，_awaiting_gateway 在本轮分流处重设）。
+        for _stale in ("_setup_complete", "device_manager", "mqtt_handler",
+                       "_stop_unsub", "_unsub_heartbeat"):
+            _prev_data.pop(_stale, None)
 
     # v1.7.60：实例指纹落盘（HA 配置目录，跨容器可见）。容器侧发现代理在
     # "HA 的 MQTT 客户端收不到任何上报"时用同一指纹做 001 兜底应答；写在

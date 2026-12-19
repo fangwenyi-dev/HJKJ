@@ -212,7 +212,8 @@ def test_background_throttle_semantics_unchanged():
 
 def test_silent_refresh_still_guards_reentry():
     body = _fn("silentRefresh")
-    assert "_silentRefreshing" in body, "防重入标志没了＝慢网络下并发周期会交错写 DOM"
+    assert "_refreshRoundBusy" in body, \
+        "防重入标志没了＝慢网络下并发周期会交错写 DOM（v2.5.2：与 refreshAll 共用一把锁）"
 
 
 # ── 顺带刷新不许把 HA 的 REST 请求吊住 ──────────────────────────────

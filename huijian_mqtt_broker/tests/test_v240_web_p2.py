@@ -62,7 +62,7 @@ def test_fan_percentage_slider_exists_and_commits():
 def test_slider_live_label_updates_while_dragging():
     """拖动过程只回显数字（不发服务），与灯亮度同一套纪律。"""
     at = JS.index("function haHandleInput(")
-    chunk = JS[at:at + 1600]
+    chunk = JS[at:at + 3000]
     assert "cover-pos-value" in chunk and "fan-pct-value" in chunk, "拖动公式没回显数字"
 
 

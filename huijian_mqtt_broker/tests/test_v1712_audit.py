@@ -594,7 +594,11 @@ class TestWebPins:
             "L-6：改名客户端校验回潮"
 
     def test_l4_refresh_reentry_guard(self):
-        assert "_refreshAllBusy" in JS, "L-4：refreshAll 防重入丢失"
+        # v2.5.2（W9）：refreshAll 与 silentRefresh 共用同一把在飞锁（旧的两份
+        # 独立布尔会互相看不见，自动轮询与手动刷新可并发双跑 loadGateways）。
+        assert "let _refreshRoundBusy = false;" in JS, "L-4/W9：刷新防重入锁丢失"
+        assert JS.count("if (_refreshRoundBusy) return;") == 2, \
+            "L-4/W9：refreshAll 与 silentRefresh 必须都检查同一把锁"
 
 
 # ==================== 发现代理 F7 + CI 加固 I 组 ====================

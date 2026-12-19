@@ -52,12 +52,28 @@ def test_security_ws_token_default_detected(security_view):
     r = run([SimpleNamespace(
         options={CONF_WS_GATEWAY_TOKEN: "a-custom-secret-token-9999"})])
     assert r["ws_token_is_default"] is False
-    # 多条目任一未改 → true（安全口径取严）
+    # 多条目按**运行态生效令牌**（ws_gateway_wanted：第一个已启用条目的取值）判。
+    # v2.5.2（审计 L-1）：旧实现做 any()，把"第二条目还是默认值"误报成告警，
+    # 而握手校验根本不看第二条目。
     r = run([
         SimpleNamespace(options={CONF_WS_GATEWAY_TOKEN: "custom-x-123456789"}),
         SimpleNamespace(options={}),
     ])
+    assert r["ws_token_is_default"] is False
+    # 反向：第一条目默认、第二条自定义 ⇒ 运行态就是默认令牌 → true（必须照报）
+    r = run([
+        SimpleNamespace(options={}),
+        SimpleNamespace(options={CONF_WS_GATEWAY_TOKEN: "custom-x-123456789"}),
+    ])
     assert r["ws_token_is_default"] is True
+    # 存储值不合法时 ws_gateway_wanted 会回退成公开默认令牌 ⇒ 必须报 true，
+    # 不能拿 raw option "看起来改了" 报 false（旧实现正是这样漏报的）
+    for bad in ("abc", 123, None):
+        r = run([SimpleNamespace(
+            options={CONF_WS_GATEWAY_TOKEN: bad})])
+        assert r["ws_token_is_default"] is True, (
+            "非法存储值会被运行态回退成公开默认令牌，接口却报安全: %r" % (bad,)
+        )
     # 无条目 → None（无从判定，UI 降级不误报）
     r = run([])
     assert r["ws_token_is_default"] is None

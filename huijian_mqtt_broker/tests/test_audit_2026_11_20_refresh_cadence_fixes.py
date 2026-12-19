@@ -168,7 +168,7 @@ const GATEWAY_SN_BY_ENTRY = { e1: 'SN-1' };
 let now = 1000000;
 Date.now = () => now;
 performance.now = () => now;
-let _silentRefreshing = false;
+let _refreshRoundBusy = false;
 """ + "\n".join(_body(n) for n in NEW_FUNCS + ["setTextIfChanged", "setClassIfChanged"]) + """
 let bad = [];
 function want(cond, msg) { if (!cond) bad.push(msg); }

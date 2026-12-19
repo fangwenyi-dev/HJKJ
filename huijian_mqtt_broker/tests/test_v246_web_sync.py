@@ -36,7 +36,7 @@ def test_tile_dot_is_positioned_too():
 # ── 2. 传感器置顶 ───────────────────────────────────────────────
 def test_sensor_chip_renderer_exists():
     at = JS.index("function haSensorChip(")
-    seg = JS[at:at + 900]
+    seg = JS[at:at + 2000]
     assert "data-ha-type=\"sensor\"" in seg or "data-ha-type='sensor'" in seg
     assert "data-room=" in seg, "chip 必须带 data-room，否则房间筛选失效"
     assert "sc-val" in seg and "sc-name" in seg, "chip 应有名称与读数两段"

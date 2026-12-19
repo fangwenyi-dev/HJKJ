@@ -87,6 +87,8 @@ def test_shuffle_and_repeat_handlers_exist():
         "_haRepeatLabel",
         "data-ha-shuffle=",
         "data-ha-repeat=",
+        "data-ha-shuffle-on",
+        "data-ha-repeat-mode",
     ):
         assert token in JS, "缺随机/循环的渲染或处理器: " + token
 
@@ -94,7 +96,8 @@ def test_shuffle_and_repeat_handlers_exist():
 def test_detail_panel_attrs_carry_media_state():
     start = JS.index("function renderHaDetail()")
     block = JS[start:start + 1500]
-    for attr in ("data-ha-muted", "data-ha-shuffle", "data-ha-repeat", "data-ha-step"):
+    # v2.5.2（W7）：状态位与按钮控件标记分名——面板上挂的是 *-on / *-mode。
+    for attr in ("data-ha-muted", "data-ha-shuffle-on", "data-ha-repeat-mode", "data-ha-step"):
         assert attr in block, "详情面板根节点缺状态位: " + attr
 
 

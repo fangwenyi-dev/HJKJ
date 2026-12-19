@@ -469,8 +469,13 @@ def test_every_rendered_slider_is_marked_and_guarded():
         "两条渲染路径合计应有位置/速度/力度 3 条滑块，实为 %d（判据要跟着改）" % sliders
     assert marked == sliders, \
         "滑块 %d 条 / 交互标记 %d 处——有滑块没接凭据" % (sliders, marked)
-    guarded = len(re.findall(r'!userInteracting\(', JS))
-    assert guarded == 3, "回写点的守卫变成 %d 处（应为 3：位置/速度/力度）" % guarded
+    # v2.5.2（W4）：媒体详情 patch 的进度条 / 音量滑杆也加了拖动保护（iOS 不设
+    # activeElement，只看焦点会在手机上覆写拇指下的值）——共 5 处，按名字钉住。
+    guarded = re.findall(r'!userInteracting\(([^)]+)\)', JS)
+    assert len(guarded) == 5, \
+        "回写点的守卫变成 %d 处（应为 5：位置/速度/力度 + 媒体 seek/volume）" % len(guarded)
+    for name in ("speedSlider", "strengthSlider", "slider", "seek", "volInput"):
+        assert name in guarded, "缺回写守卫: %s（实际 %s）" % (name, guarded)
 
 
 def test_no_touch_or_pointer_hijacking_added():
