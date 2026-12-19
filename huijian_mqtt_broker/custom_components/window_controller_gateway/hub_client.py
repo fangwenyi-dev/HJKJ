@@ -1220,6 +1220,16 @@ class HubClient:
         session = await self._ensure_session()
         self._logger.info("hub 连接中：%s（凭据 %s）", self.base, cred_brief(self.instance_id))
         async with await self._open_ws(session) as ws:
+            # 2026-12-19 X-1：hub 侧的 home 只在内存，重启/重部署即丢；而本机的
+            # `_home_rev_sent/_home_sent_at` 跨 WS 重连保留，内容没变时重连首帧按
+            # 节流不会带 home ⇒ 新客户端 snapshot.home=null，最长等 600s 整发窗口。
+            # 每次真正建起 WS 会话就把“已发”记账清零，让该连接第一帧按 first 判据
+            # 必带当前权威目录（构建失败仍是 None，绝不发空目录）。
+            # 只清选帧记账，不动 `_home_force/_home_force_seq`：待处理的强制推送与
+            # 发送期间新到的请求要保留，代际号保护语义不变；这里也不提前提交任何
+            # 记账——只有 `_send_json` 真正成功后的 `_commit_home_pushed` 才算已发。
+            self._home_sent_at = None
+            self._home_rev_sent = ""
             self.connected = True
             self.last_error = None
             self._rereg_streak = 0        # 连上过＝云端确实认识当前身份，熔断计数归零

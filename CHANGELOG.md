@@ -3,6 +3,20 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.5.6] - 2026-12-19 · 修复 hub 重连后全屋目录空窗（X-1）
+
+- **WS 重连首帧必带 home**：hub 的 home 只在内存，重启/重部署即丢失；旧实现
+  `_home_rev_sent/_home_sent_at` 跨重连保留，rev 未变且未到 60s/600s 窗口时重连
+  首帧不带 home，新客户端 `snapshot.home=null`，最长约 10 分钟看不到全屋目录。
+  现在 `_session_once` 每次成功打开新的 hub WS 会话即复位选帧记账（`_home_sent_at=None`、
+  `_home_rev_sent=""`），该连接下一次 flush 按 `first` 判据必带当前权威目录；发送
+  仍只在 `_send_json` 成功后提交，构建失败（`error`）仍绝不发空目录。保留
+  `_home_force/_home_force_seq` 代际保护语义。
+- **测试**：新增 `test_audit_2026_12_19_home_reconnect_r2.py` 4 条，走真实
+  `_session_once` + `_flush_loop` 路径，覆盖同 rev 同窗重连首帧带 home、连续多次
+  重连、发送失败不提交且下次重连补发、home 不可用不发送且恢复后补发。相关回归 137
+  项与网关全量通过（全量 2439 passed / 17 条既有 Windows Git-Bash 环境失败）。
+
 ## [2.5.5] - 2026-12-19 · 复核修复批：全屋目录错误闸 / home 上行记账 / 线程收口 / Web 状态
 
 - **全屋目录错误快照不再当空目录下发**：`build_snapshot()` 异常且无缓存时返回
