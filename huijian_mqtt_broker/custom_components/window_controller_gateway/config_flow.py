@@ -313,122 +313,60 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             },
         )
 
-    async def async_step_replace_gateway(self, user_input: Optional[Dict[str, Any]] = None) -> FlowResult:
-        """Handle gateway replacement flow - 暂不支持，提示用户"""
-        return self.async_abort(
-            reason="migration_not_supported",
-            description_placeholders={"error": "迁移功能暂未启用，请手动删除旧网关后重新添加"}
-        )
 
     async def async_step_discovery(self, discovery_info: Dict[str, Any]) -> FlowResult:
-        """Handle discovery step"""
+        """Handle discovery step.
+
+        v2.5.3（审计 B）：替换/迁移流程已整体删除——发现的网关一律走正常
+        添加流程（可多网关并存）。旧 ``replace_mode`` 分支已不可达。
+        """
         _LOGGER.info("处理网关发现: %s", discovery_info)
-        
+
         gateway_sn = discovery_info.get("gateway_sn")
         # 防御：gateway_sn 缺失时避免 `gateway_sn[-4:]` 直接 TypeError
         gateway_name = discovery_info.get("gateway_name")
         if not gateway_name:
             gateway_name = f"慧尖网关 {gateway_sn[-4:]}" if gateway_sn else DEFAULT_GATEWAY_NAME
-        replace_mode = discovery_info.get("replace_mode", False)
-        current_gateway_sn = discovery_info.get("current_gateway_sn")
-        
+
         # 防御校验：SN 缺失或格式非法时直接中止发现流程
         # （避免 async_set_unique_id(None) 及后续用非法 SN 生成 MQTT 主题）
         if not isinstance(gateway_sn, str) or not validate_gateway_sn(gateway_sn):
             _LOGGER.warning("发现流程收到非法网关SN，中止: %r", gateway_sn)
             return self.async_abort(reason="invalid_sn_format")
-        
-                # 检查是否已配置（unique_id 统一小写，避免大小写不同导致重复添加）
+
+        # 检查是否已配置（unique_id 统一小写，避免大小写不同导致重复添加）
         # v1.7.33（全量审计）：raise_on_progress=False——默认 True 时同 SN
         # 有在途发现流（发现卡未点）会直接抛异常，用户侧表现为
         # 流莫名消失；本流紧随其后的 already_configured 扫描成死码。
         # 与本文件 :208/:420/:437 既有写法对齐。
         await self.async_set_unique_id(gateway_sn.lower(), raise_on_progress=False)
         self._abort_if_unique_id_configured()
-        
-        # 检查是否已存在配置的网关
-        existing_entries = self.hass.config_entries.async_entries(DOMAIN)
 
-        # 迁移/替换功能暂禁用：即使已配置网关也不再强制进入替换流程，
-        # 新发现的网关直接走正常添加流程（支持多网关并存）
-        if replace_mode:
-            # 替换模式（当前无流程设置该标志，保留分支结构备用）
-            _LOGGER.info("检测到替换模式，进入替换流程")
-            
-            # 获取第一个已配置的网关信息或使用current_gateway_sn
-            existing_gateway_sn = current_gateway_sn
-            if not existing_gateway_sn and existing_entries:
-                if len(existing_entries) > 1:
-                    # 多个网关时，让用户选择替换哪个网关
-                    _LOGGER.info("存在多个已配置的网关（%d个），让用户选择替换哪个", len(existing_entries))
-                    self.context.update({
-                        "gateway_sn": gateway_sn,
-                        "gateway_name": gateway_name,
-                        "title_placeholders": {"name": gateway_name},
-                        "description_placeholders": {
-                            "name": gateway_name,
-                            "sn": gateway_sn
-                        },
-                        "suggested_display_name": gateway_name,
-                        "source": "discovery",
-                        "replace_mode": replace_mode
-                    })
-                    return await self.async_step_replace()
-                existing_entry = existing_entries[0]
-                existing_gateway_sn = existing_entry.data.get(CONF_GATEWAY_SN)
-            
-            # 设置上下文信息
-            # device_id应该是旧网关的SN（已配置的网关）
-            # old_gateway_sn是旧网关的SN（已配置的网关）
-            self.context.update({
-                "gateway_sn": gateway_sn,  # 新网关的SN
-                "gateway_name": gateway_name,
-                "device_id": existing_gateway_sn,  # 旧网关的SN
-                "old_gateway_sn": existing_gateway_sn,  # 旧网关的SN
-                "new_gateway_sn": gateway_sn,  # 新网关的SN
-                "title_placeholders": {
-                    "name": gateway_name
-                },
-                "description_placeholders": {
-                    "name": gateway_name,
-                    "sn": gateway_sn
-                },
-                "suggested_display_name": gateway_name,
-                "source": "discovery",
-                "replace_mode": replace_mode
-            })
-            
-            # 进入替换流程
-            return await self.async_step_confirm_migration()
-        else:
-            # 没有已配置的网关，进入添加流程
-            _LOGGER.info("没有已配置的网关，进入添加流程")
-            
-            # 设置上下文信息，确保Home Assistant能够显示带有"忽略"按钮的发现卡片
-            self.context.update({
-                "gateway_sn": gateway_sn,
-                "gateway_name": gateway_name,
-                "title_placeholders": {
-                    "name": gateway_name
-                },
-                "description_placeholders": {
-                    "name": gateway_name,
-                    "sn": gateway_sn
-                },
-                "suggested_display_name": gateway_name,
-                "source": "discovery"
-            })
-            
-            # 对于发现的设备，Home Assistant会自动显示"忽略"按钮
-            # v1.6.19（第六轮审计 B-MED1）：必须给发现流设 unique_id——HA 的
-            # "忽略"按钮走 config_entries/ignore_flow 命令，它【另起新流】并只
-            # 把原流 context 的 unique_id 塞进新流 user_input；不设这里，ignore
-            # 步骤拿不到 SN（旧实现读 self.context，新流 context 里根本没有
-            # gateway_sn）→ 忽略整体空转，重启后卡片复活。
-            await self.async_set_unique_id(gateway_sn.lower(), raise_on_progress=False)
-            self._abort_if_unique_id_configured()
-            return await self.async_step_user()
-    
+        # 设置上下文信息，确保 Home Assistant 能够显示带有"忽略"按钮的发现卡片
+        self.context.update({
+            "gateway_sn": gateway_sn,
+            "gateway_name": gateway_name,
+            "title_placeholders": {
+                "name": gateway_name
+            },
+            "description_placeholders": {
+                "name": gateway_name,
+                "sn": gateway_sn
+            },
+            "suggested_display_name": gateway_name,
+            "source": "discovery"
+        })
+
+        # 对于发现的设备，Home Assistant 会自动显示"忽略"按钮
+        # v1.6.19（第六轮审计 B-MED1）：必须给发现流设 unique_id——HA 的
+        # "忽略"按钮走 config_entries/ignore_flow 命令，它【另起新流】并只
+        # 把原流 context 的 unique_id 塞进新流 user_input；不设这里，ignore
+        # 步骤拿不到 SN（旧实现读 self.context，新流 context 里根本没有
+        # gateway_sn）→ 忽略整体空转，重启后卡片复活。
+        await self.async_set_unique_id(gateway_sn.lower(), raise_on_progress=False)
+        self._abort_if_unique_id_configured()
+        return await self.async_step_user()
+
     async def async_step_ignore(self, user_input: Optional[Dict[str, Any]] = None) -> FlowResult:
         """Handle ignore step"""
         # v1.6.19（第六轮审计 B-MED1）：SN 来源 = 新 ignore 流的 user_input
@@ -449,70 +387,6 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         # 中止流程
         return self.async_abort(reason="ignored")
 
-    async def async_step_confirm_migration(self, user_input=None):
-        """确认迁移"""
-        if user_input is not None:
-            if user_input.get("confirm"):
-                # 保存迁移信息到数据中，以便在配置条目设置完成后使用
-                migration_info = {
-                    "old_gateway_sn": self.context.get("old_gateway_sn", ""),
-                    "remove_old_gateway": user_input.get("remove_old", False)
-                }
-                
-                _LOGGER.info("保存迁移信息到数据: %s", migration_info)
-                
-                new_gateway_sn = self.context.get("new_gateway_sn", "")
-                # 防御校验：即使从发现流程绕过 replace 步骤进入，
-                # SN 也必须满足格式（长度 + 字符集），避免畸形 SN 生成非法 MQTT 主题
-                if not new_gateway_sn or not validate_gateway_sn(new_gateway_sn):
-                    _LOGGER.error("新网关SN格式无效，取消迁移: %r", new_gateway_sn)
-                    return self.async_abort(reason="invalid_sn_format")
-                existing_entries = self.hass.config_entries.async_entries(DOMAIN)
-                existing_entry = None
-                
-                for entry in existing_entries:
-                    if entry.data.get(CONF_GATEWAY_SN, "").lower() == new_gateway_sn.lower():
-                        existing_entry = entry
-                        break
-                
-                if existing_entry:
-                    # 如果存在，更新该条目
-                    _LOGGER.info("更新现有网关配置条目: %s", existing_entry.entry_id)
-                    self.hass.config_entries.async_update_entry(
-                        existing_entry,
-                        data={
-                            **existing_entry.data,
-                            "migration_info": migration_info  # 将迁移信息保存到 data 中
-                        }
-                    )
-                    # 重新加载配置条目
-                    await self.hass.config_entries.async_reload(existing_entry.entry_id)
-                    return self.async_abort(reason="updated_existing_gateway")
-                else:
-                    # 如果不存在，创建新条目
-                    _LOGGER.info("创建新网关配置条目: %s", new_gateway_sn)
-                    return self.async_create_entry(
-                        title=self.context.get("gateway_name", f"慧尖网关 {new_gateway_sn[-4:]}"),
-                        data={
-                            CONF_GATEWAY_SN: new_gateway_sn,
-                            CONF_GATEWAY_NAME: self.context.get("gateway_name", f"慧尖网关 {new_gateway_sn[-4:]}"),
-                            "migration_info": migration_info  # 将迁移信息保存到 data 中
-                        }
-                    )
-        
-        # 显示确认表单
-        return self.async_show_form(
-            step_id="confirm_migration",
-            data_schema=vol.Schema({
-                vol.Required("confirm", default=False): bool,
-                vol.Optional("remove_old", default=False): bool,
-            }),
-            description_placeholders={
-                "old_gateway": self.context.get("old_gateway_name", self.context.get("old_gateway_sn", "未知")),
-                "new_gateway": self.context.get("new_gateway_name", self.context.get("new_gateway_sn", "未知")),
-                "device_count": self.context.get("device_count", "未知")
-            }
-        )
 
     async def _async_gate_mqtt_ready(
         self, errors: Dict[str, str], already_waited: bool = False
@@ -640,92 +514,6 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Create options flow"""
         return OptionsFlow(config_entry)
 
-    async def async_step_replace(self, user_input: Optional[Dict[str, Any]] = None) -> FlowResult:
-        """Handle gateway replacement step"""
-        errors = {}
-        
-        # 从context中获取网关信息
-        gateway_sn = self.context.get("gateway_sn")
-        gateway_name = self.context.get("gateway_name", f"慧尖网关 {gateway_sn[-4:]}" if gateway_sn else "慧尖网关")
-        old_gateway_sn_from_context = self.context.get("old_gateway_sn")
-        replace_mode = self.context.get("replace_mode", False)
-
-        # 获取所有已配置的网关
-        # v1.7.12（第 6 轮审计 E-5/CF-F5）：无 SN 引导条目（data={}）会让
-        # 旧的 entry.data[CONF_GATEWAY_SN] 直取 KeyError 打穿本步骤——先取
-        # 后滤（本步骤现无生产入口，属拆雷，防未来接回替换流程即炸）
-        existing_entries = self.hass.config_entries.async_entries(DOMAIN)
-        gateway_options = {
-            sn: entry.data.get(CONF_GATEWAY_NAME, f"慧尖网关 {sn[-4:]}")
-            for entry in existing_entries
-            if (sn := entry.data.get(CONF_GATEWAY_SN))
-        }
-
-        # 如果只有1个网关，自动选中
-        if len(gateway_options) == 1 and not old_gateway_sn_from_context:
-            old_gateway_sn_from_context = list(gateway_options.keys())[0]
-            _LOGGER.info("自动选中唯一网关: %s", old_gateway_sn_from_context)
-
-        if user_input is not None:
-            old_gateway_sn = user_input.get("old_gateway_sn")
-            
-            # 在替换模式下，新网关SN总是从上下文获取，不允许修改
-            if replace_mode:
-                new_gateway_sn = gateway_sn
-            else:
-                new_gateway_sn = user_input.get("new_gateway_sn", gateway_sn)  # 使用默认值（当前发现的网关）
-
-            if not old_gateway_sn or not validate_gateway_sn(old_gateway_sn):
-                errors["old_gateway_sn"] = "invalid_sn_format"
-            elif not replace_mode and (not new_gateway_sn or not validate_gateway_sn(new_gateway_sn)):
-                errors["new_gateway_sn"] = "invalid_sn_format"
-            else:
-                # 保存到上下文
-                self.context["old_gateway_sn"] = old_gateway_sn
-                self.context["new_gateway_sn"] = new_gateway_sn
-                self.context["old_gateway_name"] = gateway_options.get(old_gateway_sn, f"慧尖网关 {old_gateway_sn[-4:]}")
-                self.context["new_gateway_name"] = gateway_name
-                
-                # 进入确认迁移步骤
-                return await self.async_step_confirm_migration()
-
-        # 构建数据模式，确保替换时必须输入旧网关和新网关SN
-        data_schema = vol.Schema({})
-        
-        # 添加旧网关SN字段，使用下拉选择器
-        if gateway_options:
-            data_schema = data_schema.extend({
-                vol.Required(
-                    "old_gateway_sn",
-                    default=user_input.get("old_gateway_sn", old_gateway_sn_from_context or list(gateway_options.keys())[0]) if user_input else old_gateway_sn_from_context or list(gateway_options.keys())[0]
-                ): vol.In(gateway_options),
-            })
-        else:
-            data_schema = data_schema.extend({
-                vol.Required(
-                    "old_gateway_sn",
-                    default=user_input.get("old_gateway_sn", old_gateway_sn_from_context or "") if user_input else old_gateway_sn_from_context or ""
-                ): str,
-            })
-        
-        # 如果不是替换模式，允许用户输入新网关SN
-        if not replace_mode:
-            data_schema = data_schema.extend({
-                vol.Required(
-                    "new_gateway_sn",
-                    default=user_input.get("new_gateway_sn", gateway_sn) if user_input else gateway_sn
-                ): str,
-            })
-
-        return self.async_show_form(
-            step_id="replace",
-            data_schema=data_schema,
-            errors=errors,
-            description_placeholders={
-                "gateway_name": gateway_name,
-                "new_gateway_sn": gateway_sn
-            }
-        )
 
 class OptionsFlow(config_entries.OptionsFlow):
     """Options flow handler class"""
@@ -851,11 +639,16 @@ class OptionsFlow(config_entries.OptionsFlow):
         """
         errors = {}
         if user_input is not None:
-            token = user_input.get(CONF_WS_GATEWAY_TOKEN, DEFAULT_WS_GATEWAY_TOKEN)
-            if not isinstance(token, str):
-                token = ""
-            token = token.strip()
-            if token and (
+            raw_token = user_input.get(
+                CONF_WS_GATEWAY_TOKEN, DEFAULT_WS_GATEWAY_TOKEN)
+            if not isinstance(raw_token, str):
+                raw_token = ""
+            token = raw_token.strip()
+            # v2.5.3（审计 L-7）：显式留空（""）仍是 D-1 定的“不认证”合法形态，
+            # 但纯空白不能 strip 成空串后静默当留空——那会悄悄关掉 WS 握手认证。
+            if raw_token and not token:
+                errors[CONF_WS_GATEWAY_TOKEN] = "invalid_ws_token"
+            elif token and (
                 not (WS_TOKEN_MIN_LEN <= len(token) < WS_TOKEN_MAX_LEN)
                 or any(ch not in WS_TOKEN_CHARSET for ch in token)
             ):
@@ -926,4 +719,3 @@ class OptionsFlow(config_entries.OptionsFlow):
             }),
             errors=errors,
         )
-

@@ -13,7 +13,8 @@ from __future__ import annotations
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-API = ROOT / "custom_components" / "window_controller_gateway" / "api.py"
+# v2.5.3（审计 C）：_ha_device_payload 等纯映射从 api.py 搬到 ha_overview.py
+API = ROOT / "custom_components" / "window_controller_gateway" / "ha_overview.py"
 WEB = ROOT / "www" / "js" / "huijian.js"
 CSS = ROOT / "www" / "css" / "ha-devices.css"
 

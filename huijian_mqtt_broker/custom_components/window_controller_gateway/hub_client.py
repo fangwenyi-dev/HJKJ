@@ -650,6 +650,12 @@ class HubClient:
                 await interruptible_sleep(5.0, lambda: self._stopping)
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
+        # v2.5.3（审计 L-3）：已停机的客户端不得再新建会话——async_stop 之后
+        # 在途的面板请求（/hub、/hub/members 等拿到旧 client 引用后 await 到这里）
+        # 旧实现会再建一个 aiohttp.ClientSession，此后无人 close（句柄泄漏）。
+        # 抛错由各调用点既有 except 接住并按"读取失败"处理；恢复用新实例。
+        if self._stopping:
+            raise RuntimeError("hub client is stopping")
         if self._session is None or self._session.closed:
             timeout = aiohttp.ClientTimeout(total=HUB_HTTP_TIMEOUT_S)
             self._session = aiohttp.ClientSession(timeout=timeout)
@@ -1268,7 +1274,21 @@ class HubClient:
             finally:
                 for task in (flush, keepalive):
                     task.cancel()
-                await asyncio.gather(flush, keepalive, return_exceptions=True)
+                # v2.5.3（审计 L-4）：旧写法把 gather(return_exceptions=True) 的
+                # 结果整个丢掉——flush/keepalive 若因未预期异常提前死亡，连接
+                # 仍显示 connected，状态上行/保活却永久停摆且日志零线索。这里
+                # 只把**非取消**的异常结果点名记 WARNING（自己 cancel 的返回
+                # CancelledError，不记）。本协程被取消时 gather 照常向上抛。
+                results = await asyncio.gather(
+                    flush, keepalive, return_exceptions=True)
+                for label, result in zip(("flush_loop", "keepalive_loop"),
+                                         results):
+                    if isinstance(result, asyncio.CancelledError):
+                        continue
+                    if isinstance(result, BaseException):
+                        self._logger.warning(
+                            "hub 后台协程 %s 异常退出（本条连接的状态上行/保活"
+                            "可能停摆，重连后恢复）: %r", label, result)
         return True
 
     async def _send_json(self, ws: aiohttp.ClientWebSocketResponse, payload: Dict[str, Any]) -> None:

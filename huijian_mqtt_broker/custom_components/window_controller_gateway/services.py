@@ -1,6 +1,5 @@
 """服务处理与注册 - 开窗器网关的服务处理器与服务注册"""
 import logging
-import re
 import voluptuous as vol
 
 from homeassistant.core import HomeAssistant, ServiceCall
@@ -22,7 +21,6 @@ except ImportError:  # pragma: no cover
 
 from .const import (
     DOMAIN,
-    CONF_GATEWAY_SN,
     SERVICE_START_PAIRING,
     SERVICE_REFRESH_DEVICES,
     SERVICE_RENAME_DEVICE,
@@ -38,7 +36,8 @@ from .const import (
 )
 
 # 导入辅助函数
-from .utils import find_gateway_by_device_id, find_device_by_device_id
+from .utils import (find_gateway_by_device_id, find_device_by_device_id,
+                    track_entry_task)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -95,8 +94,8 @@ async def handle_start_pairing(hass: HomeAssistant, call: ServiceCall) -> None:
         _pairing_status_task = hass.async_create_task(
             gateway_data["device_manager"].update_gateway_status("pairing")
         )
-        # 任务引用存入条目 _bg_tasks，供卸载时统一取消
-        gateway_data.setdefault("_bg_tasks", []).append(_pairing_status_task)
+        # 任务引用存入条目 _bg_tasks，供卸载时统一取消（完成自摘，L-2）
+        track_entry_task(gateway_data, _pairing_status_task)
 
         _LOGGER.info("已为网关 %s 发起配对，持续时间: %d秒", gateway_sn, duration)
 
@@ -109,8 +108,8 @@ async def handle_start_pairing(hass: HomeAssistant, call: ServiceCall) -> None:
                     "online" if mqtt_handler.connected else "offline"
                 )
             )
-            # 任务引用存入条目 _bg_tasks，供卸载时统一取消
-            gateway_data.setdefault("_bg_tasks", []).append(_status_restore_task)
+            # 任务引用存入条目 _bg_tasks，供卸载时统一取消（完成自摘，L-2）
+            track_entry_task(gateway_data, _status_restore_task)
             _LOGGER.info("配对模式已超时，恢复正常状态")
 
         mqtt_handler.pairing_timeout_handle = hass.loop.call_later(duration, pairing_timeout)
@@ -314,218 +313,6 @@ async def handle_check_gateway_status(hass: HomeAssistant, call: ServiceCall) ->
         _LOGGER.error("检查网关状态失败: %s", e)
         raise ServiceValidationError(f"状态检查失败：{e}") from e
 
-async def handle_migrate_devices(hass: HomeAssistant, call: ServiceCall) -> None:
-    """完善的设备迁移服务"""
-    old_gateway_sn = call.data.get("old_gateway_sn")  # 旧网关SN
-    new_gateway_sn = call.data.get("new_gateway_sn")  # 新网关SN
-    remove_old_gateway = call.data.get("remove_old_gateway", False)  # 是否移除旧网关
-
-    # 添加更严格的参数验证
-    if not isinstance(old_gateway_sn, str) or len(old_gateway_sn) < 10:
-        _LOGGER.error("旧网关SN格式无效: %s", old_gateway_sn)
-        raise ServiceValidationError("迁移设备：old_gateway_sn 格式无效，长度必须 >= 10")
-    
-    if not isinstance(new_gateway_sn, str) or len(new_gateway_sn) < 10:
-        _LOGGER.error("新网关SN格式无效: %s", new_gateway_sn)
-        raise ServiceValidationError("迁移设备：new_gateway_sn 格式无效，长度必须 >= 10")
-    
-    # 验证SN格式：与 config_flow.py 的 validate_gateway_sn 保持一致，允许所有字母和数字
-    if not re.match(r'^[a-zA-Z0-9]+$', old_gateway_sn):
-        _LOGGER.error("旧网关SN格式无效，只允许字母和数字: %s", old_gateway_sn)
-        raise ServiceValidationError("迁移设备：old_gateway_sn 只允许字母和数字")
-    
-    if not re.match(r'^[a-zA-Z0-9]+$', new_gateway_sn):
-        _LOGGER.error("新网关SN格式无效，只允许字母和数字: %s", new_gateway_sn)
-        raise ServiceValidationError("迁移设备：new_gateway_sn 只允许字母和数字")
-    
-    if not isinstance(remove_old_gateway, bool):
-        _LOGGER.error("remove_old_gateway参数必须是布尔值: %s", remove_old_gateway)
-        raise ServiceValidationError("迁移设备：remove_old_gateway 必须是布尔值")
-
-    # 检查新旧网关是否相同
-    if old_gateway_sn.lower() == new_gateway_sn.lower():
-        _LOGGER.error("新旧网关不能相同: %s", old_gateway_sn)
-        raise ServiceValidationError("迁移设备：新旧网关不能相同")
-
-    _LOGGER.info("开始设备迁移，新网关: %s, 旧网关: %s", new_gateway_sn, old_gateway_sn)
-
-    # 1. 验证网关存在
-    def find_gateway_entry(gateway_sn):
-        for entry in hass.config_entries.async_entries(DOMAIN):
-            if CONF_GATEWAY_SN in entry.data and entry.data[CONF_GATEWAY_SN].lower() == gateway_sn.lower():
-                return entry
-        return None
-
-    old_gateway_entry = find_gateway_entry(old_gateway_sn)
-    new_gateway_entry = find_gateway_entry(new_gateway_sn)
-
-    if not old_gateway_entry or not new_gateway_entry:
-        _LOGGER.error("网关不存在，旧网关SN: %s, 新网关SN: %s", old_gateway_sn, new_gateway_sn)
-        raise ServiceValidationError(f"迁移设备：网关不存在，旧网关SN: {old_gateway_sn}, 新网关SN: {new_gateway_sn}")
-
-    _LOGGER.info("找到网关条目，旧网关: %s, 新网关: %s", old_gateway_entry.entry_id, new_gateway_entry.entry_id)
-
-    # 2. 获取设备管理器
-    old_manager = None
-    new_manager = None
-
-    if old_gateway_entry.entry_id in hass.data[DOMAIN]:
-        old_manager = hass.data[DOMAIN][old_gateway_entry.entry_id].get("device_manager")
-
-    if new_gateway_entry.entry_id in hass.data[DOMAIN]:
-        new_manager = hass.data[DOMAIN][new_gateway_entry.entry_id].get("device_manager")
-
-    if not old_manager or not new_manager:
-        _LOGGER.error("设备管理器不存在")
-        raise ServiceValidationError("迁移设备：设备管理器不存在")
-
-    # 3. 执行迁移
-    try:
-        # 发送迁移开始事件
-        hass.bus.async_fire(
-            f"{DOMAIN}_migration_progress",
-            {
-                "old_gateway_sn": old_gateway_sn,
-                "new_gateway_sn": new_gateway_sn,
-                "status": "started",
-                "progress": 0,
-                "message": "开始设备迁移"
-            }
-        )
-        
-        # 使用安全迁移方法，支持旧网关不在线的情况
-        success, migrated_devices = await new_manager.safe_migrate_devices(
-            old_gateway_sn,
-            new_gateway_sn
-        )
-
-        if success:
-            # 发送迁移完成事件
-            hass.bus.async_fire(
-                f"{DOMAIN}_migration_progress",
-                {
-                    "old_gateway_sn": old_gateway_sn,
-                    "new_gateway_sn": new_gateway_sn,
-                    "status": "devices_migrated",
-                    "progress": 50,
-                    "message": "设备迁移完成，开始验证实体"
-                }
-            )
-            
-            _LOGGER.info("设备迁移成功")
-            
-            # 直接发送迁移成功事件
-            hass.bus.async_fire(
-                f"{DOMAIN}_migration_progress",
-                {
-                    "old_gateway_sn": old_gateway_sn,
-                    "new_gateway_sn": new_gateway_sn,
-                    "status": "verified",
-                    "progress": 75,
-                    "message": "设备迁移完成"
-                }
-            )
-            
-            # 5. 不再重新加载平台，而是发送事件让前端刷新
-            try:
-                _LOGGER.info("发送迁移完成事件，通知前端刷新")
-                
-                # 发送事件通知前端刷新
-                hass.bus.async_fire(
-                    f"{DOMAIN}_devices_migrated",
-                    {
-                        "old_gateway_sn": old_gateway_sn,
-                        "new_gateway_sn": new_gateway_sn,
-                        "success": True,
-                        "device_count": len(migrated_devices)
-                    }
-                )
-                
-                # P1 修复：移除不存在的 homeassistant/reload_entities 事件（死代码），
-                # 该事件并非 HA 标准事件，不会触发任何 UI 刷新。
-                _LOGGER.info("已通知前端刷新，用户可能需要手动刷新页面或等待自动更新")
-                
-            except Exception as reload_error:
-                _LOGGER.error("发送刷新事件失败: %s", reload_error)
-
-            # 6. 可选：卸载旧网关
-            if remove_old_gateway:
-                try:
-                    _LOGGER.info("移除旧网关: %s", old_gateway_entry.entry_id)
-                    # 发送移除旧网关事件
-                    hass.bus.async_fire(
-                        f"{DOMAIN}_migration_progress",
-                        {
-                            "old_gateway_sn": old_gateway_sn,
-                            "new_gateway_sn": new_gateway_sn,
-                            "status": "removing_old_gateway",
-                            "progress": 95,
-                            "message": "正在移除旧网关"
-                        }
-                    )
-                    
-                    # 先清理旧网关的设备注册，再删除配置条目
-                    await old_manager._cleanup_old_gateway(old_gateway_sn)
-                    await hass.config_entries.async_remove(old_gateway_entry.entry_id)
-                    _LOGGER.info("旧网关移除成功")
-                except Exception as remove_error:
-                    _LOGGER.error("移除旧网关失败: %s", remove_error)
-            else:
-                # 保留旧网关时，重载其平台以清理已迁移设备的旧实体
-                try:
-                    _LOGGER.info("重载旧网关 %s 的平台，清理已迁移设备实体", old_gateway_sn)
-                    await hass.config_entries.async_reload(old_gateway_entry.entry_id)
-                except Exception as reload_error:
-                    _LOGGER.warning("重载旧网关平台失败: %s", reload_error)
-            
-            # 发送迁移完成事件
-            hass.bus.async_fire(
-                f"{DOMAIN}_migration_progress",
-                {
-                    "old_gateway_sn": old_gateway_sn,
-                    "new_gateway_sn": new_gateway_sn,
-                    "status": "completed",
-                    "progress": 100,
-                    "message": "迁移完成"
-                }
-            )
-            
-            # 重新加载新网关的平台，确保实体正确显示
-            try:
-                _LOGGER.info("重新加载新网关 %s 的平台", new_gateway_sn)
-                await hass.config_entries.async_reload(new_gateway_entry.entry_id)
-                _LOGGER.info("新网关平台重新加载完成")
-            except Exception as reload_error:
-                _LOGGER.error("重新加载新网关平台失败: %s", reload_error)
-                    
-    except Exception as e:
-        _LOGGER.error("迁移失败: %s", e)
-        import traceback
-        _LOGGER.error("详细错误信息: %s", traceback.format_exc())
-        # 发送错误通知
-        hass.bus.async_fire(
-            f"{DOMAIN}_migration_failed",
-            {
-                "old_gateway_sn": old_gateway_sn,
-                "new_gateway_sn": new_gateway_sn,
-                "error": str(e)
-            }
-        )
-        # 发送迁移失败事件
-        hass.bus.async_fire(
-            f"{DOMAIN}_migration_progress",
-            {
-                "old_gateway_sn": old_gateway_sn,
-                "new_gateway_sn": new_gateway_sn,
-                "status": "failed",
-                "progress": 0,
-                "message": f"迁移失败: {str(e)}"
-            }
-        )
-        # v1.6.10（审计 B4）：本服务当前未注册（register 已注释禁用，dead code），
-        # 但按契约收口执行失败路径——事件保留供进度监听，同时如实抛错，
-        # 防止将来重新注册时把"假成功"复活
-        raise ServiceValidationError(f"迁移设备失败：{e}") from e
 
 async def handle_transfer_device(hass: HomeAssistant, call: ServiceCall) -> None:
     """处理转移设备服务调用"""
@@ -624,6 +411,10 @@ async def handle_unignore_gateway(hass: HomeAssistant, call: ServiceCall) -> Non
     再出卡，而 async_unignore_gateway 一直没有任何生产调用方（误操作无
     自救入口）。本服务是它的唯一出口：开发工具/自动化/YAML 均可调用。
     取消后该网关的下一次上报即可重新触发发现卡片。
+
+    v2.5.3（审计 L-8）：这是**幂等**操作——网关本来就不在忽略列表时视为
+    “已处于未忽略状态”，调用成功返回并留一条 INFO 明说“幂等成功、无需取消”，
+    不抛错（现有 B-5 回归钉也按此语义）。只有 gateway_sn 为空才失败。
     """
     from .discovery import async_unignore_gateway
 
@@ -637,9 +428,11 @@ async def handle_unignore_gateway(hass: HomeAssistant, call: ServiceCall) -> Non
     if unignored:
         _LOGGER.info("已取消忽略网关 %s（下次上报将重新出发现卡片）", gateway_sn)
     else:
-        _LOGGER.warning(
-            "网关 %s 本来就不在忽略列表里（可能已被清理，或 SN 大小写/拼写不符）"
-            "——本次没有取消任何忽略；若该网关仍不出发现卡片，请检查它是否已被添加为集成条目",
+        # v2.5.3（审计 L-8）：明确为幂等成功回执（不再只留一条含糊 WARNING）。
+        # 若网关仍不出发现卡片，原因不在忽略名单——查它是否已是集成条目。
+        _LOGGER.info(
+            "网关 %s 当前不在忽略列表——幂等成功，无需取消（若仍不出发现卡片，"
+            "请检查 SN 大小写/拼写或它是否已被添加为集成条目）",
             gateway_sn)
 
 
@@ -721,22 +514,6 @@ def register_services(hass: HomeAssistant) -> bool:
                 vol.Optional("gateway_sn"): cv.string,
             })
         )
-
-        # ============ 迁移服务（migrate_devices）暂禁用 ============
-        # 设备迁移功能先不使用：协议/迁移逻辑待后续版本完善后再启用。
-        # 若需重新启用，取消下面 async_register 的注释即可。
-        # async def _migrate_devices(call: ServiceCall) -> None:
-        #     await handle_migrate_devices(hass, call)
-        # hass.services.async_register(
-        #     DOMAIN,
-        #     SERVICE_MIGRATE_DEVICES,
-        #     _migrate_devices,
-        #     schema=vol.Schema({
-        #         vol.Required("old_gateway_sn"): cv.string,
-        #         vol.Required("new_gateway_sn"): cv.string,
-        #         vol.Optional("remove_old_gateway", default=False): cv.boolean,
-        #     })
-        # )
 
         hass.services.async_register(
             DOMAIN,

@@ -220,11 +220,15 @@ class TestNoDeprecatedViaDeviceCall:
             f"发现弃用 via_device= 入参调用（HA 2027.8 停摆面）：{offenders}"
             "——一律改走 utils.via_device_kwargs 双形态出口")
 
-    def test_six_migration_points_present(self):
+    def test_live_via_device_points_present(self):
         src = (_PKG_DIR / "device_manager.py").read_text(encoding="utf-8")
         n = src.count("**via_device_kwargs(device_registry, ")
-        assert n == 6, \
-            f"via_device_kwargs 迁移点须恰为 6（实得 {n}）：注册×3/更新×1/迁移×2"
+        # v2.5.3（审计 B）：死迁移流水线里 2 处（_transfer_entities_complete/
+        # _rollback_migration）已随流水线删除；活路径剩 4 处：
+        # 注册×2（_async_fast_register_device/add_device 新建）+ 存在更新×1
+        # + transfer_device×1。
+        assert n == 4, \
+            f"活路径 via_device_kwargs 点须恰为 4（实得 {n}）"
 
 
 # ==================== C-1：issue_registry 真签名调用 ====================

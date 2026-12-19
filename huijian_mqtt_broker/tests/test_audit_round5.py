@@ -39,9 +39,6 @@ import custom_components.window_controller_gateway.utils as gw_utils
 from custom_components.window_controller_gateway.mqtt_handler import (
     WindowControllerMQTTHandler,
 )
-from custom_components.window_controller_gateway.device_manager import (
-    WindowControllerDeviceManager,
-)
 from custom_components.window_controller_gateway.persist import (
     load_persistent_data,
     PERSISTENT_DATA_FILE,
@@ -311,44 +308,6 @@ class TestViaDeviceCompat:
         assert gw_utils.get_device_config_entry_ids(
             SimpleNamespace(config_entries={"a", "b"}, config_entry_id="a")) == {"a"}
         assert gw_utils.get_device_config_entry_ids(SimpleNamespace()) == set()
-
-    @pytest.mark.asyncio
-    async def test_gateway_child_lookup_with_real_device_shapes(self):
-        """_get_gateway_devices_from_registry：修复前恒返回 []（死属性）。
-
-        假设备只带 via_device_id（真实 DeviceEntry 属性名）——新旧两代值形态
-        （str / tuple）都必须命中；挂在其他网关下的设备不得混入。
-        """
-        gw = SimpleNamespace(id="GWID", identifiers={(c.DOMAIN, GW_SN)})
-        other = SimpleNamespace(id="OTHER", identifiers={(c.DOMAIN, "100199999999")})
-        child_new = SimpleNamespace(id="D1", identifiers={(c.DOMAIN, "5002A0000001")},
-                                    via_device_id="GWID")
-        child_old_tuple = SimpleNamespace(id="D2", identifiers={(c.DOMAIN, "5002A0000002")},
-                                          via_device_id=("some_entry", "GWID"))
-        child_foreign = SimpleNamespace(id="D3", identifiers={(c.DOMAIN, "5002A0000003")},
-                                        via_device_id="OTHER")
-        devices = {d.id: d for d in (gw, other, child_new, child_old_tuple, child_foreign)}
-
-        class _Reg:
-            def __init__(self):
-                self.devices = devices
-
-            def async_get_device(self, identifiers=None):
-                for d in devices.values():
-                    if identifiers and identifiers <= d.identifiers:
-                        return d
-                return None
-
-        dm = WindowControllerDeviceManager.__new__(WindowControllerDeviceManager)
-        reg = _Reg()
-
-        async def fake_get_registry():
-            return reg
-
-        dm._get_device_registry = fake_get_registry
-        result = await dm._get_gateway_devices_from_registry(GW_SN)
-        assert sorted(result) == ["5002A0000001", "5002A0000002"], \
-            "本网关子设备（str 与 tuple 两代 via_device_id 形态）必须全部命中，他网关的必须排除"
 
     def test_no_dead_registry_attribute_reads_in_integration(self):
         """静态钉桩：集成源码禁止再以 `.via_device`/`.config_entry_ids` 属性形态

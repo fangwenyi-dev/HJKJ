@@ -23,6 +23,7 @@ from collections import UserDict
 from types import MappingProxyType, SimpleNamespace
 
 from custom_components.window_controller_gateway import api as api_mod
+from custom_components.window_controller_gateway import ha_overview as ho_mod
 from custom_components.window_controller_gateway.api import _ha_area_names
 
 
@@ -110,7 +111,8 @@ def _run(monkeypatch, *, devices, children, entities, states, areas_container):
     dev_reg = SimpleNamespace(devices=devices, child_devices=children)
     ent_reg = SimpleNamespace(entities={e.entity_id: e for e in entities})
     hass = SimpleNamespace(states=_States(states), data={})
-    monkeypatch.setattr(api_mod, "_room_registry", lambda _h: reg)
+    # v2.5.3（审计 C）：构建器搬去 ha_overview
+    monkeypatch.setattr(ho_mod, "_room_registry", lambda _h: reg)
     monkeypatch.setattr(api_mod.dr, "async_get", lambda _h: dev_reg)
     monkeypatch.setattr(api_mod.er, "async_get", lambda _h: ent_reg)
     return api_mod._build_ha_overview(hass)

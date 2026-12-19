@@ -487,11 +487,6 @@ class TestConfigFlowAndSurroundings:
         src = _read(PKG / "config_flow.py")
         assert "_LOGGER.exception(" in src, "E-11：cannot_connect 吞异常无堆栈"
 
-    def test_e5_replace_walrus_guard(self):
-        src = _read(PKG / "config_flow.py")
-        assert "(sn := entry.data.get(CONF_GATEWAY_SN))" in src, \
-            "E-5：replace 步骤对空 SN 引导条目 KeyError 回潮"
-
     def test_api_l11_scope_narrowing(self):
         src = _read(PKG / "api.py")
         m = re.search(r"if not config_entry_id:(.*?)return self\.json\(own\)",

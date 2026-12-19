@@ -7,6 +7,7 @@
 from types import SimpleNamespace
 
 from custom_components.window_controller_gateway import api as api_mod
+from custom_components.window_controller_gateway import ha_overview as ho_mod
 
 
 class _AreaReg:
@@ -209,7 +210,9 @@ def _fixture():
 def _build(monkeypatch):
     areas, devices, entities, states = _fixture()
     hass = SimpleNamespace(states=_States(states), data={})
-    monkeypatch.setattr(api_mod, "_room_registry", lambda _hass: _AreaReg(areas))
+    # v2.5.3（审计 C）：_build_ha_overview 已搬去 ha_overview，patch 目标随之迁移；
+    # dr/er 是模块对象，api_mod.dr 与 ho_mod.dr 同一对象，原 patch 照常生效。
+    monkeypatch.setattr(ho_mod, "_room_registry", lambda _hass: _AreaReg(areas))
     monkeypatch.setattr(api_mod.dr, "async_get", lambda _hass: _DeviceReg(devices))
     monkeypatch.setattr(
         api_mod.er, "async_get", lambda _hass: _EntityReg(entities))

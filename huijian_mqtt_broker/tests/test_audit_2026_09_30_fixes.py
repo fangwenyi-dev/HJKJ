@@ -535,60 +535,6 @@ def test_b1_fresh_voltage_sensor_still_updates():
 # ═══════════════════════════════ B-3 迁移类型校验 ═══════════════════════════════
 
 
-def _two_managers(tmp_path):
-    new_entry = types.SimpleNamespace(
-        entry_id="e-new", data={c.CONF_GATEWAY_SN: "1001NEW"}, options={})
-    old_entry = types.SimpleNamespace(
-        entry_id="e-old", data={c.CONF_GATEWAY_SN: "1001OLD"}, options={})
-
-    def _hass(ent):
-        store = {DOMAIN: {}}
-        return store, types.SimpleNamespace(
-            data=store, loop=None,
-            config=types.SimpleNamespace(config_dir=str(tmp_path)),
-            async_create_task=_task_shim, async_add_job=lambda job, *a: None,
-            config_entries=types.SimpleNamespace(
-                async_get_entry=lambda eid: ent, async_entries=lambda domain: [ent]))
-
-    store_new, hass_new = _hass(new_entry)
-    new_mgr = WindowControllerDeviceManager(hass_new, new_entry)
-    old_mgr = WindowControllerDeviceManager(_hass(old_entry)[1], old_entry)
-    # 把两个 manager 放进同一个 DOMAIN 视图（真 HA 里就是这个形状）
-    store_new[DOMAIN]["e-new"] = {"device_manager": new_mgr}
-    store_new[DOMAIN]["e-old"] = {"device_manager": old_mgr}
-    new_mgr.hass.data = store_new
-    return new_mgr, old_mgr
-
-
-def test_b3_type_check_is_live_across_managers(tmp_path):
-    """待迁设备在旧网关缓存里也必须被校验到（此前 self.devices 恒 None ⇒ 死分支）。"""
-    new_mgr, old_mgr = _two_managers(tmp_path)
-    old_mgr.devices["50051"] = {"sn": "50051", "name": "非开窗器",
-                                "type": "some_other_type"}
-    assert new_mgr.devices.get("50051") is None, "前置：新 manager 缓存里没有它"
-    rec = new_mgr._find_device_record("50051")
-    assert rec is not None and rec["type"] == "some_other_type"
-    res = asyncio.run(new_mgr._validate_migration(["50051"], "1001NEW"))
-    assert res["valid"] is False, "类型不兼容要真的拦下来"
-    assert any("仅支持开窗器" in e for e in res["errors"]), res
-
-
-def test_b3_window_opener_device_not_blocked(tmp_path):
-    """反向半条：开窗器类型的待迁设备不得被新逻辑误拦。"""
-    new_mgr, old_mgr = _two_managers(tmp_path)
-    old_mgr.devices["50051"] = {"sn": "50051", "name": "开窗器",
-                                "type": c.DEVICE_TYPE_WINDOW_OPENER}
-    res = asyncio.run(new_mgr._validate_migration(["50051"], "1001NEW"))
-    assert all("类型不兼容" not in e for e in res["errors"]), res
-
-
-def test_b3_absent_record_is_permissive_not_fatal(tmp_path):
-    """反向半条 2：查不到记录（旧条目已卸载）必须放行，不能新拦掉本来能成的迁移。"""
-    new_mgr, _old = _two_managers(tmp_path)
-    res = asyncio.run(new_mgr._validate_migration(["50099"], "1001NEW"))
-    assert all("类型不兼容" not in e for e in res["errors"]), res
-
-
 # ═══════════════════════════════ B-5 取消忽略 ═══════════════════════════════
 
 
@@ -2095,22 +2041,16 @@ _E2_VALID_SITES = {
         "v1.7.62 首台弹卡配套：只清空 SN 等待条目，禁用条目是用户决策不代删",
 }
 _E2_EXISTENCE_SITES = {
-    ("__init__.py", "_migrate_devices_async"): "等指定条目 reload 结束",
     ("__init__.py", "async_remove_entry"): "还剩几条才注销域级服务",
     ("config_flow.py", "ConfigFlow.async_step_user"): "同 SN 已占位则 abort（禁用也占位）",
     ("config_flow.py", "ConfigFlow.async_step_confirm_add"): "同上，unique_id 兜底扫描",
-    ("config_flow.py", "ConfigFlow.async_step_discovery"): "同上",
-    ("config_flow.py", "ConfigFlow.async_step_confirm_migration"): "按 SN 取目标 entry",
-    ("config_flow.py", "ConfigFlow.async_step_replace"): "替换选择器（:660 注明无生产入口）",
     ("config_flow.py", "OptionsFlow.async_step_add_gateway"): "同 SN 已配置则报错",
     ("device_manager.py", "WindowControllerDeviceManager.add_device"):
         "旧网关条目是否仍在，决定要不要自动转移",
     ("device_manager.py", "WindowControllerDeviceManager.transfer_device"): "取目标/来源 entry_id",
-    ("device_manager.py", "WindowControllerDeviceManager._rollback_migration"): "取旧网关 entry_id 回填",
     ("discovery.py", "async_discover_gateway"): "该 SN 已有条目则不重复自动添加",
     ("gateway.py", "_entry_still_configured"): "reload 让出点：条目还在不在列表",
     ("utils.py", "_watch_ear_promotion._check"): "已有条目则静默退出",
-    ("services.py", "handle_migrate_devices.find_gateway_entry"): "迁移按 SN 取 entry",
     ("ws_gateway.py", "WsGatewayServer._cmd_unbind"): "三态判定，滤了⇒假成功",
 }
 
@@ -2160,7 +2100,8 @@ def _domain_entry_sites():
 def test_e2_every_domain_entry_site_is_classified():
     found = _domain_entry_sites()
     declared = set(_E2_VALID_SITES) | set(_E2_EXISTENCE_SITES)
-    assert len(found) >= 20, \
+    # v2.5.3 审计 B 删除迁移/替换流程（含数处 async_entries 站点）后为 19 处
+    assert len(found) >= 18, \
         "只扫到 %d 个站点：扫描器本身失效了，下面两条会假绿" % len(found)
     new = sorted(found - declared)
     gone = sorted(declared - found)

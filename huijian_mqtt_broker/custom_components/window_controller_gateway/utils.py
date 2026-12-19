@@ -722,6 +722,27 @@ def clear_entity_registry_cache(hass=None):
     pass
 
 
+def track_entry_task(container: Dict[str, Any], task) -> None:
+    """把任务登记进 entry_data["_bg_tasks"]，完成即自摘（v2.5.3 审计 L-2）。
+
+    旧调用点只 `append` 不摘：配对/超时/后台武装每来一次就多一个**已完成**的
+    Task 对象，只要条目没 unload 就只增不减。取消口径不变——卸载仍遍历该
+    列表并 cancel + gather。测试替身不返回 Task（None）时只登记不挂回调。
+    """
+    tasks = container.setdefault("_bg_tasks", [])
+    tasks.append(task)
+    if task is None or not hasattr(task, "add_done_callback"):
+        return
+
+    def _drop(done) -> None:
+        try:
+            tasks.remove(done)
+        except ValueError:  # 已被卸载清单整体换掉/清掉
+            pass
+
+    task.add_done_callback(_drop)
+
+
 def _resolve_domain_identifier(hass: Any, device_id: str) -> Optional[str]:
     """将 HA 设备注册表 ID（UUID）解析为集成标识符值（网关SN/设备SN）
 

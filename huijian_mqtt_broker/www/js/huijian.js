@@ -68,6 +68,12 @@
             areaOrder: [],
             loaded: false,
             sig: '',
+            // v2.5.3（W10）：DOM 级 diff 的内存账本。
+            // layoutSig = 分组/顺序（设备增删、换组、顺序变才整片重建）；
+            // sceneSig  = 场景数组；cards = entity_id → 上次渲染的 payload JSON。
+            layoutSig: '',
+            sceneSig: '',
+            cards: {},
         };
         let _haRefreshInFlight = null;
         let _haForceNextRefresh = false;
@@ -1837,69 +1843,6 @@
             return m + ':' + String(s).padStart(2, '0');
         }
 
-        function haMediaBody(d, online) {
-            var dis = online ? '' : ' disabled';
-            var dur = Number(d.duration) || 0;
-            var pos = Number(d.position) || 0;
-            var pct = dur > 0 ? Math.max(0, Math.min(100, (pos / dur) * 100)) : 0;
-            var art = typeof d.art === 'string' ? d.art : '';
-            // 封面拿不到（无 entity_picture / 401 / 离线）就退回渐变方块，
-            // 不留一个破图标。
-            var artHtml = art
-                ? '<div class="media-art"><img src="' + escapeHtml(art) +
-                  '" alt="" loading="lazy" onerror="this.parentNode.classList.add(\'noart\');this.remove()"></div>'
-                : '<div class="media-art noart"></div>';
-            var timeText = dur > 0
-                ? '<span>' + escapeHtml(haClock(pos)) + '</span><span>' + escapeHtml(haClock(dur)) + '</span>'
-                : '<span>' + escapeHtml(d.playing ? '播放中' : '待机') + '</span>' +
-                  (d.source ? '<span>' + escapeHtml(d.source) + '</span>' : '<span></span>');
-            var controls =
-                '<div class="media-ctrl">' +
-                    '<button class="media-btn" type="button" aria-label="上一曲" data-ha-media-prev="1"' +
-                        (online && d.can_prev ? '' : ' disabled') + '>' + HA_PREV_SVG + '</button>' +
-                    '<button class="media-btn primary" type="button" aria-label="' +
-                        (d.playing ? '暂停' : '播放') + escapeHtml(d.name) + '" data-ha-media="1"' +
-                        (online ? '' : ' disabled') + '>' +
-                        (d.playing ? HA_PAUSE_SVG : HA_PLAY_SVG) + '</button>' +
-                    '<button class="media-btn" type="button" aria-label="下一曲" data-ha-media-next="1"' +
-                        (online && d.can_next ? '' : ' disabled') + '>' + HA_NEXT_SVG + '</button>' +
-                '</div>';
-            var volRow = '';
-            if (d.can_volume) {
-                var vol = typeof d.volume === 'number' && d.volume >= 0 ? d.volume : 0;
-                volRow = '<div class="media-vol">' +
-                    '<button class="media-mini" type="button" aria-label="' +
-                        (d.muted ? '取消静音' : '静音') + '" data-ha-media-mute="1"' +
-                        (online && d.can_mute ? '' : ' disabled') + '>' +
-                        (d.muted ? HA_MUTE_SVG : HA_VOL_SVG) + '</button>' +
-                    '<input class="bento-slider media-slider" type="range" min="0" max="100" step="1" value="' +
-                        escapeHtml(String(vol)) + '" aria-label="' + escapeHtml(d.name + ' 音量') +
-                        '" data-ha-volume="1"' + dis + '>' +
-                    '<span class="media-vol-num">' + escapeHtml(String(vol)) + '</span>' +
-                '</div>';
-            }
-            var sourceRow = '';
-            if (d.can_source && (d.sources || []).length) {
-                var opts = d.sources.map(function (src) {
-                    return '<option value="' + escapeHtml(src) + '"' +
-                        (d.source === src ? ' selected' : '') + '>' + escapeHtml(src) + '</option>';
-                }).join('');
-                sourceRow = '<select class="bento-select ha-select media-source" data-ha-media-source="1"' +
-                    ' aria-label="' + escapeHtml(d.name + ' 音源') + '"' + dis + '>' + opts + '</select>';
-            }
-            return '<div class="bento-body media-body">' +
-                artHtml +
-                '<div class="media-copy">' +
-                    '<div class="media-track">' + escapeHtml(d.track || '待机') + '</div>' +
-                    '<div class="media-artist">' + escapeHtml(d.artist || d.name) + '</div>' +
-                    '<div class="media-progress"' + (dur > 0 ? '' : ' aria-hidden="true"') + '>' +
-                        '<span style="width:' + escapeHtml(pct.toFixed(1)) + '%"></span></div>' +
-                    '<div class="media-time">' + timeText + '</div>' +
-                    '<div class="media-actions">' + controls + volRow + sourceRow + '</div>' +
-                '</div>' +
-            '</div>';
-        }
-
         function haClimateBody(d) {
             var modes = (d.hvac_modes || []).filter(function (mode) { return mode !== 'off'; });
             if (!modes.length) modes = ['cool', 'heat', 'fan_only', 'auto'];
@@ -2085,17 +2028,15 @@
             if (domain === 'sensor') return haSensorChip(d);
             if (domain === 'light' || domain === 'cover' || domain === 'fan') return haTileCard(d);
             if (domain === 'media_player') return haMediaRow(d);
-            var typeClass = domain === 'media_player' ? 'media' : domain;
-            var layout = domain === 'climate' ? ' bento-climate' :
-                ((domain === 'light' || domain === 'media_player') ? ' bento-wide' : '');
+            // 到此只剩 climate / switch / fan 以外的已接入域：light/cover/fan/sensor/media
+            // 已在上面提前 return，旧分支（v2.4.5 之前的卡型实现）已删除。
+            var typeClass = domain;
+            var layout = domain === 'climate' ? ' bento-climate' : '';
             // v2.3.9：新类型也要有"亮起态"，否则开关/窗帘/门锁卡片永远灰着。
             var on = false;
-            if (domain === 'light' || domain === 'climate' || domain === 'switch' ||
-                domain === 'fan' || domain === 'input_boolean' || domain === 'cover' ||
-                domain === 'binary_sensor') {
+            if (domain === 'climate' || domain === 'switch' ||
+                domain === 'input_boolean' || domain === 'binary_sensor') {
                 on = !!d.on;
-            } else if (domain === 'media_player') {
-                on = !!d.playing;
             } else if (domain === 'lock') {
                 on = !!d.locked;
             } else if (domain === 'alarm') {
@@ -2106,25 +2047,16 @@
             var roomChip = '<span class="room-chip' + (room ? '' : ' unassigned') + '">' +
                 escapeHtml(room || '未分配') + '</span>';
             var action = '';
-            if (domain === 'light' || domain === 'climate') {
+            if (domain === 'climate') {
                 action = '<button class="bento-power" type="button" aria-pressed="' + on +
                     '" aria-label="' + (on ? '关闭' : '打开') + escapeHtml(d.name) +
                     '" data-ha-power="1"' + (online ? '' : ' disabled') + '>' + HA_POWER_SVG + '</button>';
-            } else if (domain === 'media_player') {
-                action = '<button class="bento-round" type="button" aria-label="' +
-                    (d.playing ? '暂停' : '播放') + escapeHtml(d.name) + '" data-ha-media="1"' +
-                    (online ? '' : ' disabled') + '>' + (d.playing ? HA_PAUSE_SVG : HA_PLAY_SVG) + '</button>';
-            } else if (domain === 'switch' || domain === 'fan' || domain === 'input_boolean') {
+            } else if (domain === 'switch' || domain === 'input_boolean') {
                 // v2.3.9：开关/风扇/虚拟开关走 homeassistant.toggle（跨域通用），
                 // 别再套 light.turn_on——那对 switch 实体必然失败。
                 action = '<button class="bento-power" type="button" aria-pressed="' + on +
                     '" aria-label="' + (on ? '关闭' : '打开') + escapeHtml(d.name) +
                     '" data-ha-cmd="toggle"' + (online ? '' : ' disabled') + '>' + HA_POWER_SVG + '</button>';
-            } else if (domain === 'cover') {
-                action = '<button class="bento-round" type="button" aria-label="' +
-                    (d.moving ? '停止' : '开合') + escapeHtml(d.name) + '" data-ha-cmd="' +
-                    (d.moving ? 'stop' : 'toggle') + '"' + (online ? '' : ' disabled') + '>' +
-                    HA_TOGGLE_SVG + '</button>';
             } else if (domain === 'lock') {
                 action = '<button class="bento-round" type="button" aria-label="' +
                     (d.locked ? '开锁' : '上锁') + escapeHtml(d.name) + '" data-ha-cmd="' +
@@ -2136,32 +2068,8 @@
                     HA_PLAY_SVG + '</button>';
             }
             var body = '';
-            if (domain === 'light') {
-                var level = Number(d.level) || 0;
-                if (d.supports_brightness === false) {
-                    body = '<div class="bento-body light-body">' +
-                        '<div class="bento-value light-value">' + (on ? '已开启' : '已关闭') + '</div>' +
-                    '</div>';
-                } else {
-                    body = '<div class="bento-body light-body">' +
-                        '<div class="bento-value light-value">' + level + '<span class="unit">%</span></div>' +
-                        '<div class="light-slider"><input class="bento-slider" type="range" min="0" max="100" value="' +
-                            level + '" style="--val:' + level + '%" data-ha-light="1" aria-label="' +
-                            escapeHtml(d.name) + '亮度"' + (online ? '' : ' disabled') + '></div>' +
-                    '</div>';
-                }
-            } else if (domain === 'climate') {
+            if (domain === 'climate') {
                 body = haClimateBody(d);
-            } else if (domain === 'media_player') {
-                body = haMediaBody(d, online);
-            } else if (domain === 'sensor') {
-                body = '<div class="bento-body">' +
-                    '<div class="sensor-reading">' +
-                        '<div class="bento-value">' + escapeHtml(String(d.value == null ? '—' : d.value)) +
-                            '<span class="unit">' + escapeHtml(String(d.unit || '°')) + '</span></div>' +
-                        (d.sub ? '<div class="sensor-sub">' + escapeHtml(d.sub) + '</div>' : '') +
-                    '</div>' +
-                '</div>';
             } else if (domain === 'keypad') {
                 // v2.5.2（W8）：Web 端没有可用的 keypad 动作（后端只下发序号标签，
                 // ha_bridge 也没有 event 动作目录）。此前画成可点的 <button>，点下去
@@ -2174,34 +2082,9 @@
             } else if (domain === 'voice') {
                 body = '<div class="bento-body"><div class="bento-value" style="font-size:22px;letter-spacing:-.03em">' +
                     (online ? '在线' : '离线') + '</div></div>';
-            } else if (domain === 'cover') {
-                // v2.3.9：有位置就报百分比 + 打开/关闭两颗钮；只能开合的电机不画假滑杆。
-                var coverPos = (d.position === null || d.position === undefined) ? null : Number(d.position);
-                body = '<div class="bento-body cover-body">' +
-                    '<div class="cover-copy">' +
-                        '<div class="bento-value">' + (coverPos === null
-                            ? escapeHtml(d.moving ? '动作中' : (d.on ? '已打开' : '已关闭'))
-                            : (Math.round(coverPos) + '<span class="unit">%</span>')) + '</div>' +
-                        '<div class="sensor-sub">' + escapeHtml(haSubText(d)) + '</div>' +
-                    '</div>' +
-                    '<div class="cover-actions">' +
-                        '<button class="lock-button" type="button" data-ha-cmd="open"' +
-                            (online ? '' : ' disabled') + '>打开</button>' +
-                        '<button class="lock-button" type="button" data-ha-cmd="close"' +
-                            (online ? '' : ' disabled') + '>关闭</button>' +
-                    '</div>' +
-                '</div>';
             } else if (domain === 'switch' || domain === 'input_boolean') {
                 body = '<div class="bento-body">' +
                     '<div class="bento-value">' + (d.on ? '已开' : '已关') + '</div>' +
-                    haReadingsHtml(d) +
-                '</div>';
-            } else if (domain === 'fan') {
-                var fanPct = (d.percentage === null || d.percentage === undefined)
-                    ? -1 : Number(d.percentage);
-                body = '<div class="bento-body">' +
-                    '<div class="bento-value">' + (!d.on ? '已关' : (fanPct >= 0
-                        ? (Math.round(fanPct) + '<span class="unit">%</span>') : '运行中')) + '</div>' +
                     haReadingsHtml(d) +
                 '</div>';
             } else if (domain === 'lock') {
@@ -2241,7 +2124,6 @@
             }
             var attrs = ' data-room="' + escapeHtml(room) + '"' +
                 ' data-ha-type="' + escapeHtml(domain) + '"' +
-                ' data-ha-id="' + escapeHtml(String(d.id || '')) + '"' +
                 ' data-ha-entity="' + escapeHtml(String(d.entity_id || '')) + '"' +
                 ' data-ha-on="' + (on ? '1' : '0') + '"' +
                 ' data-ha-target="' + (d.target === null || d.target === undefined ? '' : escapeHtml(String(d.target))) + '"' +
@@ -2371,22 +2253,140 @@
             if (_haDetailId) refreshHaDetail();
         }
 
-        /** 传感器组默认折叠（只读件最多，展开会把版面撑乱）；点标题右侧展开/收起。 */
-        var _haSensorOpen = false;
-
-        function toggleHaSensorGroup() {
-            _haSensorOpen = !_haSensorOpen;
-            renderHaDevices();
+        /** v2.5.3（W10）：卡片稳定键。后端每个 kind 都下发 entity_id（多实体设备
+         *  由后端按实体拆卡），它在卡片集合里唯一，与卡片根 data-ha-entity 同源。 */
+        function haCardKey(d) {
+            return String((d && d.entity_id) || '');
         }
 
-        // 委托绑定一次即可（分组头每次重绘都会被换掉）
-        document.addEventListener('click', function (event) {
-            const btn = event.target && event.target.closest
-                ? event.target.closest('[data-ha-sensor-toggle]') : null;
-            if (!btn) return;
-            event.preventDefault();
-            toggleHaSensorGroup();
-        }, false);
+        /** v2.5.3（W10）：设备网格的**布局**签名（分组 + 组内顺序）。
+         *  只有它变化（设备增删、换组、组内顺序变）才允许整片重建 #haDeviceGrid；
+         *  纯状态变化，乃至名称/房间/能力位变化，都走单卡替换（见 _haReplaceChangedCards）。
+         *  必须按 renderHaDevices 的视觉顺序拼：sensors 置顶 → HA_GROUP_ORDER → other。 */
+        function haDevicesLayoutSig(devices) {
+            var buckets = {};
+            var others = [];
+            (devices || []).forEach(function (d) {
+                var g = haGroupOf((d && d.domain) || 'unknown');
+                if (!g) { others.push(d); return; }
+                (buckets[g[0]] = buckets[g[0]] || []).push(d);
+            });
+            var parts = [];
+            var sensors = buckets.sensor || [];
+            if (sensors.length) parts.push('sensor:' + sensors.map(haCardKey).join(','));
+            HA_GROUP_ORDER.forEach(function (pair) {
+                if (pair[0] === 'sensor') return;
+                var items = buckets[pair[0]];
+                if (items && items.length) parts.push(pair[0] + ':' + items.map(haCardKey).join(','));
+            });
+            if (others.length) parts.push('other:' + others.map(haCardKey).join(','));
+            return parts.join('|');
+        }
+
+        function _haFindCardByEntity(root, entity) {
+            if (!root || !entity) return null;
+            var cards = root.querySelectorAll('.ha-device');
+            for (var i = 0; i < cards.length; i++) {
+                if ((cards[i].getAttribute('data-ha-entity') || '') === entity) return cards[i];
+            }
+            return null;
+        }
+
+        /** v2.5.3（W10）：焦点身份不存节点引用（重绘会换节点），存 data-ha-* 控件属性
+         *  （含值：模式/预设/步进才有区分度）或 .sheet-close 标记。 */
+        function _haFocusSig(el) {
+            if (!el || !el.getAttribute) return null;
+            if (el.classList && el.classList.contains('sheet-close')) return { close: true };
+            var attrs = [];
+            var list = el.attributes || [];
+            for (var i = 0; i < list.length; i++) {
+                var n = list[i].name;
+                if (n.indexOf('data-ha-') === 0) attrs.push([n, list[i].value]);
+            }
+            if (!attrs.length) return null;
+            // tag/class 只用于在多个控件共享同一 data-ha-* 组合时择优（详情里的
+            // hero 与中部播放键都带 data-ha-media="1"）；匹配不到时仍回退属性匹配。
+            return {
+                attrs: attrs,
+                tag: el.tagName || '',
+                cls: (el.getAttribute && el.getAttribute('class')) || '',
+            };
+        }
+
+        function _haApplyFocusSig(root, sig) {
+            if (!root || !sig) return false;
+            var target = null;
+            if (sig.close) {
+                target = root.querySelector('.sheet-close');
+            } else if (sig.attrs && sig.attrs.length) {
+                var nodes = root.querySelectorAll('*');
+                var fallback = null;
+                for (var i = 0; i < nodes.length && !target; i++) {
+                    var ok = true;
+                    for (var j = 0; j < sig.attrs.length; j++) {
+                        if (nodes[i].getAttribute(sig.attrs[j][0]) !== sig.attrs[j][1]) { ok = false; break; }
+                    }
+                    if (!ok) continue;
+                    if (!fallback) fallback = nodes[i];
+                    if (!sig.tag || nodes[i].tagName !== sig.tag) continue;
+                    if ((nodes[i].getAttribute('class') || '') === sig.cls) target = nodes[i];
+                }
+                if (!target) target = fallback;
+            }
+            if (target && target.focus) {
+                try { target.focus({ preventScroll: true }); return true; } catch (e) { /* 老浏览器回退 */ }
+                try { target.focus(); return true; } catch (e2) { /* 已不可聚焦 */ }
+            }
+            return false;
+        }
+
+        function _haCaptureGridFocus(grid) {
+            var active = document.activeElement;
+            if (!active || !grid || !grid.contains || !grid.contains(active)) return null;
+            var card = active.closest ? active.closest('.ha-device') : null;
+            if (!card || !grid.contains(card)) return null;
+            var entity = card.getAttribute('data-ha-entity') || '';
+            if (!entity) return null;
+            return { entity: entity, self: active === card, sig: _haFocusSig(active) };
+        }
+
+        function _haRestoreGridFocus(grid, desc) {
+            if (!desc || !grid) return;
+            var card = _haFindCardByEntity(grid, desc.entity);
+            if (!card) return;
+            if (desc.self) {
+                if (card.focus) { try { card.focus({ preventScroll: true }); } catch (e) { /* 无焦点回退 */ } }
+                return;
+            }
+            if (!_haApplyFocusSig(card, desc.sig) && card.focus) {
+                try { card.focus({ preventScroll: true }); } catch (e2) { /* 无焦点回退 */ }
+            }
+        }
+
+        /** v2.5.3（W10）：纯状态变化时，只为 payload 真的变了的卡换节点（按
+         *  data-ha-entity 粒度）。未变卡节点（含其 <img>/<button>）原样保留。
+         *  返回 false = 内存映射与 DOM 不同步（找不到卡），调用方回退整片重建。 */
+        function _haReplaceChangedCards(grid, devices) {
+            var next = {};
+            var ok = true;
+            for (var i = 0; i < devices.length; i++) {
+                var d = devices[i];
+                var key = haCardKey(d);
+                var state = JSON.stringify(d);
+                next[key] = state;
+                var prev = HA_STATE.cards ? HA_STATE.cards[key] : undefined;
+                if (prev === state) continue;
+                var old = _haFindCardByEntity(grid, key);
+                if (!old) { ok = false; continue; }
+                var holder = document.createElement('div');
+                holder.innerHTML = haDeviceCard(d);
+                var fresh = holder.firstElementChild;
+                if (!fresh || !old.parentNode) { ok = false; continue; }
+                old.parentNode.replaceChild(fresh, old);
+            }
+            if (ok) HA_STATE.cards = next;
+            return ok;
+        }
 
         async function _loadHaDevicesNow() {
             var grid = document.getElementById('haDeviceGrid');
@@ -2420,12 +2420,44 @@
                 }
                 HA_STATE.loaded = true;
                 if (sig === HA_STATE.sig) return true;
+                // v2.5.3（W10）：把"结构"与"状态"分开——
+                //  · layoutSig（分组/顺序）变了 → 整片重建（含首次渲染）；
+                //  · 否则只替换 payload 变了的卡（按 data-ha-entity），未变的卡节点原样保留；
+                //  · 场景栏只在 scenes 数组变化时才整片重绘（纯设备状态变化不碰它）。
+                // 这样轮询/动作后的刷新不再把整片 DOM 和其中的 <img>/焦点节点换掉。
+                var layoutSig = haDevicesLayoutSig(devices);
+                var sceneSig = JSON.stringify(scenes);
+                var focusDesc = _haCaptureGridFocus(grid);
                 HA_STATE.sig = sig;
                 HA_STATE.devices = devices;
                 HA_STATE.scenes = scenes;
                 HA_STATE.areaOrder = areas;
-                renderHaScenes();
-                renderHaDevices();
+                var rebuilt = false;
+                if (layoutSig !== HA_STATE.layoutSig) {
+                    HA_STATE.layoutSig = layoutSig;
+                    HA_STATE.cards = {};
+                    devices.forEach(function (d) {
+                        HA_STATE.cards[haCardKey(d)] = JSON.stringify(d);
+                    });
+                    renderHaDevices();
+                    rebuilt = true;
+                } else if (!_haReplaceChangedCards(grid, devices)) {
+                    // 内存账本与 DOM 不同步（极少见）→ 回退整片重建，绝不留下旧卡。
+                    HA_STATE.cards = {};
+                    devices.forEach(function (d) {
+                        HA_STATE.cards[haCardKey(d)] = JSON.stringify(d);
+                    });
+                    renderHaDevices();
+                    rebuilt = true;
+                }
+                grid.hidden = devices.length === 0;
+                if (sceneSig !== HA_STATE.sceneSig) {
+                    HA_STATE.sceneSig = sceneSig;
+                    renderHaScenes();
+                }
+                // 被替换卡上的焦点按实体 + 控件属性找回；未变卡的焦点节点没被动过。
+                _haRestoreGridFocus(grid, focusDesc);
+                if (!rebuilt && _haDetailId) refreshHaDetail();
                 syncRoomUI();
                 return true;
             } catch (e) { return false; }
@@ -2925,6 +2957,9 @@
         // 与开窗器抽屉同一条硬约束：面板必须是 body 级单例。卡片在滚动容器
         // 里，且 hover 带 transform，塞在卡片内会被裁切/锁死定位。
         let _haDetailId = null;
+        // v2.5.3（W10）：打开详情的那张卡（关闭时把焦点还回去；若卡片被轮询替换，
+        // 关闭时按 entity 重新找到新卡）。不是节点永久引用——只是优先尝试。
+        let _haDetailOpener = null;
 
         /** 动作上下文：卡片内的控件取所在卡片，详情面板内的控件取面板本身。
          *  两者都带 data-ha-entity，后续服务调用只用这一处解析。 */
@@ -2982,7 +3017,8 @@
             root.className = 'sheet-root';
             root.setAttribute('onkeydown', "if(event.key==='Escape'){closeHaDetail()}");
             root.innerHTML = '<div class="sheet-mask" onclick="closeHaDetail()"></div>' +
-                '<div class="sheet-panel" id="haDetailPanel" role="dialog" aria-modal="true"></div>';
+                '<div class="sheet-panel" id="haDetailPanel" role="dialog" aria-modal="true"' +
+                ' aria-labelledby="haDetailTitle"></div>';
             document.body.appendChild(root);
             // 监听绑在面板节点上：内容每次刷新都换 innerHTML，绑在子节点上会丢。
             const panel = root.querySelector('#haDetailPanel');
@@ -3001,6 +3037,10 @@
                 showToast('设备信息已刷新，请再点一次', 'warn');
                 return;
             }
+            // v2.5.3（W10）：opener 取该实体在网格里的卡（鼠标点卡片空白处时
+            // activeElement 还是 body，不能只靠 activeElement）。
+            _haDetailOpener = _haFindCardByEntity(document.getElementById('haDeviceGrid'), entityId)
+                || document.activeElement || null;
             _haDetailId = entityId;
             ensureHaDetailSheet();
             renderHaDetail();
@@ -3016,6 +3056,22 @@
             if (root) root.className = 'sheet-root';
             document.body.classList.remove('sheet-locked');
             _haDetailId = null;
+            // v2.5.3（W10）：关闭时把焦点还给 opener；卡片已被换掉则按 entity
+            // 在网格里找回当前那张卡（它带 tabindex="0"）。
+            const opener = _haDetailOpener;
+            _haDetailOpener = null;
+            if (opener) {
+                let target = opener;
+                if (!target.isConnected) {
+                    const entity = target.getAttribute ? (target.getAttribute('data-ha-entity') || '') : '';
+                    target = _haFindCardByEntity(document.getElementById('haDeviceGrid'), entity);
+                }
+                if (target && target.focus) {
+                    try { target.focus({ preventScroll: true }); } catch (e) {
+                        try { target.focus(); } catch (e2) { /* 已不可聚焦 */ }
+                    }
+                }
+            }
         }
 
         /** 轮询刷新时若面板开着：把新数据灌回面板。
@@ -3226,7 +3282,7 @@
             }
             return '<div class="sheet-head">' +
                     '<div class="sheet-head-main">' +
-                        '<div class="sheet-title">' + escapeHtml(d.name || '未命名设备') + '</div>' +
+                        '<div class="sheet-title" id="haDetailTitle">' + escapeHtml(d.name || '未命名设备') + '</div>' +
                         '<div class="sheet-sub">' + escapeHtml(
                             [d.room || '未分配', d.model || d.type_label || '']
                                 .filter(Boolean).join(' · ')) + '</div>' +
@@ -3616,6 +3672,11 @@
                 panel.removeAttribute('data-ha-shuffle-on');
                 panel.removeAttribute('data-ha-repeat-mode');
             }
+            // v2.5.3（W10）：整块 innerHTML 重绘会带走焦点节点。先记下焦点身份
+            // （data-ha-* 控件属性 / .sheet-close），重绘后按签名找回。
+            const activeBefore = document.activeElement;
+            const focusSig = activeBefore && panel.contains(activeBefore)
+                ? _haFocusSig(activeBefore) : null;
 
             let html = '';
             if (domain === 'light') {
@@ -3653,6 +3714,7 @@
                 _haInfoRow('实体', d.entity_id || '') +
             '</div>';
             panel.innerHTML = html;
+            if (focusSig) _haApplyFocusSig(panel, focusSig);
             // v2.5.2（W4）：记下本块 DOM 是按哪个结构渲染的；_haDetailPatchMedia
             // 只在签名一致时就地 patch，不一致（控件增删、音源列表变化）才重绘。
             if (domain === 'media_player') {
@@ -4260,6 +4322,9 @@
             };
         }
 
+        // v2.5.3（W10）：网关 sheet 的 opener（关闭时还焦点）。
+        let _gatewaySheetOpener = null;
+
         function ensureGatewaySheet() {
             const existing = document.getElementById('gwSheetRoot');
             if (existing) return existing;
@@ -4268,7 +4333,8 @@
             root.className = 'sheet-root';
             root.setAttribute('onkeydown', "if(event.key==='Escape'){closeGatewaySheet()}");
             root.innerHTML = '<div class="sheet-mask" onclick="closeGatewaySheet()"></div>' +
-                '<div class="sheet-panel" id="gwSheetPanel" role="dialog" aria-modal="true"></div>';
+                '<div class="sheet-panel" id="gwSheetPanel" role="dialog" aria-modal="true"' +
+                ' aria-labelledby="gwSheetTitle"></div>';
             document.body.appendChild(root);
             return root;
         }
@@ -4277,12 +4343,26 @@
             const root = document.getElementById('gwSheetRoot');
             if (root) root.className = 'sheet-root';
             document.body.classList.remove('sheet-locked');
+            const opener = _gatewaySheetOpener;
+            _gatewaySheetOpener = null;
+            if (opener && opener.isConnected && opener.focus) {
+                try { opener.focus({ preventScroll: true }); } catch (e) {
+                    try { opener.focus(); } catch (e2) { /* 已不可聚焦 */ }
+                }
+            }
         }
 
         function _showGatewaySheet(panelHtml) {
             ensureGatewaySheet();
             const panel = document.getElementById('gwSheetPanel');
             if (!panel) return;
+            // 只记 sheet 之外的焦点来源：从"选择网关"列表点进具体网关时，焦点
+            // 仍在旧 panel 的条目上（马上被换掉），不能把它当 opener。
+            const active = document.activeElement;
+            if (active && active !== document.body && active !== document.documentElement &&
+                    !(panel.contains && panel.contains(active))) {
+                _gatewaySheetOpener = active;
+            }
             panel.innerHTML = panelHtml;
             const root = document.getElementById('gwSheetRoot');
             if (root) root.className = 'sheet-root is-open';
@@ -4304,7 +4384,7 @@
             const safeEntry = jsAttr(entryId);
             _showGatewaySheet(
                 '<div class="sheet-head"><div class="sheet-head-main">' +
-                    '<div class="sheet-title">网关操作</div>' +
+                    '<div class="sheet-title" id="gwSheetTitle">网关操作</div>' +
                     '<div class="sheet-sub">' + escapeHtml(info.name) + ' · SN ' + escapeHtml(info.sn) + '</div>' +
                 '</div><button class="sheet-close" type="button" onclick="closeGatewaySheet()" aria-label="关闭">✕</button></div>' +
                 '<div class="gw-sheet-status">' +
@@ -4345,7 +4425,7 @@
             }
             _showGatewaySheet(
                 '<div class="sheet-head"><div class="sheet-head-main">' +
-                    '<div class="sheet-title">选择网关</div>' +
+                    '<div class="sheet-title" id="gwSheetTitle">选择网关</div>' +
                     '<div class="sheet-sub">选择要配对子设备的 LoRa 网关</div>' +
                 '</div><button class="sheet-close" type="button" onclick="closeGatewaySheet()" aria-label="关闭">✕</button></div>' +
                 '<div class="gw-pick-list">' + list + '</div>'
@@ -4550,6 +4630,8 @@
         //  ② 遮罩只绑 onclick：全仓自 v1.7.22 起禁止劫持 touch/pointer 事件
         //     （误触根因是间距，不是事件），这条约定不因新增抽屉而破例。
         let _drawerDevId = null;
+        // v2.5.3（W10）：打开抽屉时的焦点来源（关闭时优先还给它）。
+        let _deviceSettingsOpener = null;
 
         // 抽屉骨架建一次复用：反复开关不重排整棵子树，也避免多个残留遮罩
         // 叠着（toast 那边踩过同款，见 showToast 的先清后追加）。
@@ -4563,7 +4645,8 @@
             // 手机上另有右上角 ✕ 与点遮罩两条路径。
             root.setAttribute('onkeydown', "if(event.key==='Escape'){closeDeviceSettings()}");
             root.innerHTML = '<div class="sheet-mask" onclick="closeDeviceSettings()"></div>' +
-                '<div class="sheet-panel" id="devSettingsPanel" role="dialog" aria-modal="true"></div>';
+                '<div class="sheet-panel" id="devSettingsPanel" role="dialog" aria-modal="true"' +
+                ' aria-labelledby="devSettingsTitle"></div>';
             document.body.appendChild(root);
             return root;
         }
@@ -4575,6 +4658,14 @@
             if (!ctx) {
                 showToast('设备信息已刷新，请再点一次"设置"', 'warn');
                 return;
+            }
+            // 只记同一张卡里的焦点来源（设置按钮/参数摘要行/dblclick 名称时
+            // activeElement 可能还停在别的元素上——那就退回旧的"找设置按钮"逻辑）。
+            _deviceSettingsOpener = null;
+            const activeNow = document.activeElement;
+            if (activeNow && activeNow.closest) {
+                const activeCard = activeNow.closest('.device-item');
+                if (activeCard && activeCard.id === 'dev-' + devId) _deviceSettingsOpener = activeNow;
             }
             _drawerDevId = devId;
             ensureDeviceDrawer();
@@ -4599,9 +4690,37 @@
             // 键盘用户就得从头 Tab 一遍才能回到刚才那台设备。
             const cameFrom = _drawerDevId;
             _drawerDevId = null;
-            if (cameFrom) {
+            const opener = _deviceSettingsOpener;
+            _deviceSettingsOpener = null;
+            if (opener && opener.isConnected && opener.focus) {
+                // v2.5.3（W10）：优先还给真正的 opener（设置按钮 / 参数摘要行）。
+                try { opener.focus({ preventScroll: true }); } catch (e) {
+                    try { opener.focus(); } catch (e2) { /* 已不可聚焦 */ }
+                }
+            } else if (cameFrom) {
                 const back = document.querySelector('#dev-' + cameFrom + ' .device-actions .btn');
                 if (back) back.focus();
+            }
+        }
+
+        /** v2.5.3（W10）：Escape 只在某个 sheet 实际打开时生效，不依赖焦点是否还在
+         *  dialog 内（焦点被轮询重绘带到 <body> 时根节点上的 onkeydown 收不到冒泡）。
+         *  优先级与"同一时刻只会开一个 sheet"的现状一致：详情 → 网关 → 设置抽屉。 */
+        function _haEscCloseSheets(event) {
+            if (!event || event.key !== 'Escape') return;
+            const detailRoot = document.getElementById('haDetailRoot');
+            if (detailRoot && detailRoot.classList.contains('is-open')) {
+                closeHaDetail();
+                return;
+            }
+            const gwRoot = document.getElementById('gwSheetRoot');
+            if (gwRoot && gwRoot.classList.contains('is-open')) {
+                closeGatewaySheet();
+                return;
+            }
+            const devRoot = document.getElementById('devSettingsRoot');
+            if (devRoot && devRoot.classList.contains('is-open')) {
+                closeDeviceSettings();
             }
         }
 
@@ -4675,7 +4794,7 @@
 
             let html = '<div class="sheet-head">' +
                 '<div class="sheet-head-main">' +
-                '<div class="sheet-title">' + escapeHtml(devName) + '</div>' +
+                '<div class="sheet-title" id="devSettingsTitle">' + escapeHtml(devName) + '</div>' +
                 '<div class="sheet-sub">SN: ' + escapeHtml(sn) + '</div></div>' +
                 '<button class="sheet-close" type="button" onclick="closeDeviceSettings()" aria-label="关闭">✕</button>' +
                 '</div>';
@@ -5146,6 +5265,8 @@
         // ========== 启动 ==========
         bindRoomControls();
         bindHaControls();
+        // v2.5.3（W10）：document 级 Escape 收口（只在 sheet 打开时生效）。
+        document.addEventListener('keydown', _haEscCloseSheets);
         init();
         // 定时无感刷新：只更新状态值，不重建 DOM，避免页面闪烁。
         // v1.6.3：页面不可见（后台标签/手机锁屏内嵌页）时跳过——

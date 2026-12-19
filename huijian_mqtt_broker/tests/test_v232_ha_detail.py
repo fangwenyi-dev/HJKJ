@@ -252,7 +252,6 @@ def test_detail_panel_styles_exist():
         ".ha-detail-value",
         ".ha-temp-value",
         ".ha-detail-modes",
-        ".ha-chip-row",
         ".ha-info-row",
     ):
         assert token in CSS, "详情面板样式缺失: " + token

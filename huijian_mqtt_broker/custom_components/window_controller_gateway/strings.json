@@ -10,22 +10,6 @@
           "gateway_name": "网关名称（可选）"
         }
       },
-      "replace": {
-        "title": "替换网关",
-        "description": "选择要替换的旧网关，设备将迁移到新网关 {gateway_name}（SN: {new_gateway_sn}）",
-        "data": {
-          "old_gateway_sn": "旧网关",
-          "new_gateway_sn": "新网关序列号"
-        }
-      },
-      "confirm_migration": {
-        "title": "确认设备迁移",
-        "description": "即将将设备从旧网关 {old_gateway} 迁移到新网关 {new_gateway}（共 {device_count} 个设备）",
-        "data": {
-          "confirm": "确认迁移",
-          "remove_old": "迁移后移除旧网关"
-        }
-      },
       "confirm_add": {
         "title": "网关未响应",
         "description": "在测试时间内未收到网关上报（SN: {gateway_sn}）。\n网关可能未上电、未连接 MQTT 或上报间隔较长。\n确认仍要添加吗？添加后网关上线并上报时会自动发现设备。",
@@ -47,10 +31,8 @@
     "abort": {
       "already_configured": "该网关已配置",
       "invalid_input": "输入无效，请返回重新配置",
-      "updated_existing_gateway": "已更新现有网关配置，开始迁移设备",
       "ignored": "已忽略该网关",
-      "invalid_sn_format": "网关SN格式无效（至少10位字母数字）",
-      "migration_not_supported": "迁移功能暂未启用，请手动删除旧网关后重新添加"
+      "invalid_sn_format": "网关SN格式无效（至少10位字母数字）"
     }
   },
   "issues": {
@@ -148,10 +130,6 @@
     "rename_device": {
       "name": "重命名设备",
       "description": "重命名子设备名称，支持自定义房间/位置名称"
-    },
-    "migrate_devices": {
-      "name": "迁移设备",
-      "description": "将子设备从旧网关迁移到新网关（该服务当前暂不可用）"
     },
     "transfer_device": {
       "name": "转移设备",

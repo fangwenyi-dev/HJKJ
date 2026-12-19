@@ -67,7 +67,7 @@ def build_snapshot(hass, now: Optional[float] = None,
     try:
         # 延迟导入：api 模块体里有一批 HA 组件导入，放到函数内既不拖慢
         # 集成装载，也避免与本模块形成 import 顺序耦合。
-        from .api import _build_ha_overview
+        from .ha_overview import _build_ha_overview
 
         data = _build_ha_overview(hass)
     except Exception:  # noqa: BLE001 - 增强面，不许打穿 WS 会话

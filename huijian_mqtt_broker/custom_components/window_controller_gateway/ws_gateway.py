@@ -684,7 +684,15 @@ class WsGatewayServer:
             live = {gw.lower() for gw, _data in self._entries_data()}
             for sn in (self._expected_gateway_sns() or []):
                 if sn.lower() not in live:
-                    gateways.append({"sn": sn, "online": False})
+                    # v2.5.3（审计 L-10）：补齐与正常条目一致的 name 键（旧实现
+                    # 只有 sn/online，三个通道"同形"的约定在这里破了；小程序
+                    # 会显示成 undefined/退回本地拼名）。缺 manager 时
+                    # gateway_display_name 仍能查注册表或退「网关 尾4」。
+                    try:
+                        name = self._gateway_display_name(sn, {})
+                    except Exception:  # noqa: BLE001 - 名字是装饰面，不许拖垮列表
+                        name = "网关 " + (sn[-4:] if isinstance(sn, str) and len(sn) >= 4 else str(sn))
+                    gateways.append({"sn": sn, "online": False, "name": name})
         payload = {"type": "gateway_list", "gateways": gateways}
         if grace == "complete":
             self._last_good_gateways = copy.deepcopy(payload)

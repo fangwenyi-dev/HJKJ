@@ -21,6 +21,7 @@ import asyncio
 from types import SimpleNamespace
 
 from custom_components.window_controller_gateway import api as api_mod
+from custom_components.window_controller_gateway import ha_overview as ho_mod
 from custom_components.window_controller_gateway import ha_bridge
 from custom_components.window_controller_gateway.ws_gateway import (
     BUSINESS_CMDS,
@@ -229,8 +230,6 @@ class TestCacheInvalidation:
         ④ 客户端回拉 get_home。修复前 ④ 拿到的是 ① 那份（灯还是关的）；
         修复后 ④ 必须是新值。
         """
-        from custom_components.window_controller_gateway import api as api_mod
-
         live = {"on": False}
 
         def fake_overview(hass):
@@ -241,7 +240,8 @@ class TestCacheInvalidation:
                 "areas": [],
             }
 
-        monkeypatch.setattr(api_mod, "_build_ha_overview", fake_overview)
+        # v2.5.3（审计 C）：ha_bridge.build_snapshot 现从 ha_overview 取构建器
+        monkeypatch.setattr(ho_mod, "_build_ha_overview", fake_overview)
         monkeypatch.setattr(ha_bridge, "_await_state_settled", _async_return(False))
         ha_bridge.clear_cache()
         hass = _FakeHass()

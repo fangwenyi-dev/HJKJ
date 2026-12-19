@@ -8,7 +8,8 @@
 实测缺陷（本守卫立前）：`unignore_gateway` 在 yaml 有、两语言 strings **零
 条目**（HA 服务页裸显 key，用户无从知道它干什么——而它正是「误点忽略后
 唯一自救出口」）；反向 `migrate_devices` 在两语言 strings 里有，而注册
-代码已整段注释禁用、yaml 也无该项，属孤儿文案。
+代码已整段注释禁用、yaml 也无该项，属孤儿文案。（v2.5.3 审计 B：该孤儿
+文案连同从未注册的迁移流水线已整体删除，白名单清空为 set()。）
 
 判定口径：
 1. 双语键集合必须相等（任一侧漏键即红）；
@@ -26,10 +27,9 @@ PKG = Path(__file__).resolve().parents[1] / "custom_components" / "window_contro
 # 加载项根（www/ 在这里）：PKG 的上两层，不是 parents[0]（那是 custom_components）
 ROOT = PKG.parents[1]
 
-# 显式例外：处理器仍在（test_services_failfast 直接调 handle_migrate_devices），
-# 但注册被注释禁用（services.py「若需重新启用，取消注释即可」）。重新启用时
-# 必须同步 services.yaml，届时把本集合清空即可。
-DISABLED_BUT_DOCUMENTED = {"migrate_devices"}
+# 显式例外：v2.5.3 审计 B 删除 migrate_devices 迁移流水线后已无禁用但留文案的
+# 服务——保持空集（机制仍在：将来若再禁用某服务，须显式登记并说明原因）。
+DISABLED_BUT_DOCUMENTED: set = set()
 
 
 def _locales() -> dict:

@@ -459,7 +459,9 @@ class TestIgnoreFlow:
 
     def test_discovery_branch_sets_unique_id(self):
         src = (PKG / "config_flow.py").read_text(encoding="utf-8")
-        seg = src[src.index("# 没有已配置的网关，进入添加流程"):
+        # v2.5.3（审计 B）：replace_mode 死分支删除后不再有那句 else 注释；
+        # 直接按函数边界切片。
+        seg = src[src.index("async def async_step_discovery"):
                   src.index("async def async_step_ignore")]
         assert "async_set_unique_id(gateway_sn.lower()" in seg
 

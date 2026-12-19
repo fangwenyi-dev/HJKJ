@@ -22,7 +22,6 @@ from .const import (
     GLOBAL_MANUALLY_REMOVED_DEVICES,
     GLOBAL_IGNORED_GATEWAYS,
     DEVICE_SETPOINTS,
-    RESTART_DELAY,
     CONF_AUTO_DISCOVERY,
     CONF_DEBUG_LOGGING,
 )
@@ -32,7 +31,7 @@ from .api import async_setup_api
 from .hub_client import (HUB_DEFAULT_BASE, HUB_DEFAULT_INSTALL_KEY, HubClient,
                          resolve_hub_base)
 from .utils import (is_mqtt_loaded, iter_devices, async_write_instance_uuid_file,
-                    get_device_by_sn, log_throttled)
+                    get_device_by_sn, log_throttled, track_entry_task)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,7 +44,6 @@ DISCOVERY_PLATFORM = "window_controller_gateway"
 # 模块 logger 由多个 entry 共享，直接 setLevel 会互相覆盖且在卸载后不恢复，
 # 因此用引用计数：任一 entry 开启则 DEBUG，全部关闭/卸载后恢复 NOTSET（继承 HA logger 配置）。
 _debug_logging_entries: set = set()
-
 
 
 async def async_setup(hass: HomeAssistant, config: Dict[str, Any]) -> bool:
@@ -411,7 +409,6 @@ async def async_stop_hub_client(hass: HomeAssistant, *, from_stop: bool = False)
             domain_data.pop(HUB_DATA_KEY, None)
 
 
-
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """设置配置条目
 
@@ -772,7 +769,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     _arm_heartbeat_when_mqtt_ready(),
                     name=f"{DOMAIN}_heartbeat_arm_{entry.entry_id}",
                 )
-                hass.data[DOMAIN][entry.entry_id].setdefault("_bg_tasks", []).append(_arm_task)
+                track_entry_task(hass.data[DOMAIN][entry.entry_id], _arm_task)
                 _LOGGER.info("MQTT 尚未就绪，心跳监听器转入后台等待武装")
         except Exception as e:
             _LOGGER.warning("启动心跳监听器失败: %s（不影响手动添加）", e)
@@ -952,18 +949,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             eager_start=True,
             name=f"{DOMAIN}_background_init_{entry.entry_id}",
         )
-        hass.data[DOMAIN][entry.entry_id].setdefault("_bg_tasks", []).append(_bg_task)
-
-        # ============ 自动设备迁移（替换网关流程）暂禁用 ============
-        # 迁移功能先不使用：即使 entry.data 中带 migration_info（替换网关流程
-        # 创建的 entry），也不再自动触发设备迁移。重新启用时取消下面注释。
-        # _LOGGER.info("检查是否需要执行设备迁移，entry.data: %s", entry.data)
-        # migration_info = entry.data.get("migration_info")
-        # if migration_info:
-        #     old_gateway_sn = migration_info.get("old_gateway_sn")
-        #     remove_old_gateway = migration_info.get("remove_old_gateway", False)
-        #     if old_gateway_sn and old_gateway_sn.lower() != gateway_sn.lower():
-        #         hass.async_create_task(_migrate_devices_async(hass, old_gateway_sn, gateway_sn, remove_old_gateway), name=f"{DOMAIN}_migrate_{entry.entry_id}")
+        track_entry_task(hass.data[DOMAIN][entry.entry_id], _bg_task)
 
         # v1.6.15：小程序局域网 WS 网关——任一 entry 选项开启即启动单例，
         # 失败只记日志（不阻断集成其余功能）
@@ -1405,46 +1391,6 @@ async def _background_initialization(hass, entry_id, mqtt_handler):
         _LOGGER.debug("后台任务：初始化完成")
     except Exception as e:
         _LOGGER.warning("后台初始化任务出错: %s", e)
-
-
-async def _migrate_devices_async(hass, old_gateway_sn, gateway_sn, remove_old_gateway):
-    """异步执行设备迁移"""
-    try:
-        _LOGGER.info("开始异步设备迁移，旧网关: %s, 新网关: %s", old_gateway_sn, gateway_sn)
-        await asyncio.sleep(RESTART_DELAY)
-
-        # 执行迁移前清除 migration_info：防止迁移执行中（服务内会 reload）
-        # 再次触发迁移形成循环。注意：async_update_entry 会经 add_update_listener
-        # 触发 async_reload（异步任务），此处不可再显式 async_reload（会与
-        # listener 的 reload 并发竞态），改为轮询等待该 entry 完成 reload。
-        for entry in hass.config_entries.async_entries(DOMAIN):
-            if entry.data.get(CONF_GATEWAY_SN, "").lower() == gateway_sn.lower() and entry.data.get("migration_info"):
-                new_data = {k: v for k, v in entry.data.items() if k != "migration_info"}
-                hass.config_entries.async_update_entry(entry, data=new_data)
-                _LOGGER.info("已清除 migration_info，等待重载完成")
-                # 轮询等待 reload 完成（setup 完成后会写入 _setup_complete），
-                # 避免与 listener 触发的 reload 并发；最多等待 5 秒
-                for _ in range(25):
-                    await asyncio.sleep(0.2)
-                    entry_data = hass.data[DOMAIN].get(entry.entry_id, {})
-                    if entry_data.get("_setup_complete"):
-                        break
-                break
-
-        _LOGGER.info("调用迁移服务...")
-        await hass.services.async_call(
-            DOMAIN,
-            "migrate_devices",
-            {
-                "old_gateway_sn": old_gateway_sn,
-                "new_gateway_sn": gateway_sn,
-                "remove_old_gateway": remove_old_gateway
-            },
-            blocking=True
-        )
-        _LOGGER.info("设备迁移任务已提交并完成")
-    except Exception as e:
-        _LOGGER.error("异步执行设备迁移失败: %s", e, exc_info=True)
 
 
 def _make_shutdown_handler(hass, entry):

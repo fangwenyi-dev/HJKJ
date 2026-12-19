@@ -10,22 +10,6 @@
           "gateway_name": "Gateway name (optional)"
         }
       },
-      "replace": {
-        "title": "Replace gateway",
-        "description": "Pick the gateway to replace. Its devices will be migrated to the new gateway {gateway_name} (SN: {new_gateway_sn})",
-        "data": {
-          "old_gateway_sn": "Old gateway",
-          "new_gateway_sn": "New gateway serial number"
-        }
-      },
-      "confirm_migration": {
-        "title": "Confirm device migration",
-        "description": "Devices are about to move from the old gateway {old_gateway} to the new gateway {new_gateway} ({device_count} devices in total)",
-        "data": {
-          "confirm": "Confirm migration",
-          "remove_old": "Remove the old gateway after migration"
-        }
-      },
       "confirm_add": {
         "title": "Gateway did not respond",
         "description": "No report arrived within the test window (SN: {gateway_sn}).\nThe gateway may be unpowered, not connected to MQTT, or reporting on a longer interval.\nAdd it anyway? Once the gateway comes online and reports, its devices are discovered automatically.",
@@ -47,10 +31,8 @@
     "abort": {
       "already_configured": "This gateway is already configured",
       "invalid_input": "Invalid input, go back and configure again",
-      "updated_existing_gateway": "Existing gateway configuration updated, starting device migration",
       "ignored": "This gateway has been ignored",
-      "invalid_sn_format": "Invalid gateway SN format (at least 10 alphanumeric characters)",
-      "migration_not_supported": "Device migration is not enabled yet: delete the old gateway manually and add it again"
+      "invalid_sn_format": "Invalid gateway SN format (at least 10 alphanumeric characters)"
     }
   },
   "issues": {
@@ -148,10 +130,6 @@
     "rename_device": {
       "name": "Rename device",
       "description": "Rename a sub-device, including custom room/area names"
-    },
-    "migrate_devices": {
-      "name": "Migrate devices",
-      "description": "Move sub-devices from the old gateway to a new one (currently unavailable)"
     },
     "transfer_device": {
       "name": "Transfer device",

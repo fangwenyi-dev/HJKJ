@@ -11,6 +11,7 @@ import asyncio
 from types import SimpleNamespace
 
 from custom_components.window_controller_gateway import api as api_mod
+from custom_components.window_controller_gateway import ha_overview as ho_mod
 from custom_components.window_controller_gateway import ha_bridge, home_sync
 from custom_components.window_controller_gateway.const import DOMAIN
 
@@ -132,7 +133,8 @@ def test_new_device_and_area_reach_the_next_frame(monkeypatch):
     """新区域 + 新设备（未知域）⇒ 下一帧里两条都在，且推送是注册表事件自己触发的。"""
     hass = _FakeHass()
     areas, devices, entities = _AreaReg(), _DeviceReg(), _EntityReg()
-    monkeypatch.setattr(api_mod, "_room_registry", lambda _h: areas)
+    # v2.5.3（审计 C）：构建器搬去 ha_overview
+    monkeypatch.setattr(ho_mod, "_room_registry", lambda _h: areas)
     monkeypatch.setattr(api_mod.dr, "async_get", lambda _h: devices)
     monkeypatch.setattr(api_mod.er, "async_get", lambda _h: entities)
     monkeypatch.setattr(home_sync, "HOME_SYNC_DEBOUNCE_S", 0.02)
@@ -179,7 +181,7 @@ def test_registry_churn_is_coalesced_into_one_frame(monkeypatch):
     """一次"建设备"会连发好几条注册表事件：只该推一帧，别把上行打成流水。"""
     hass = _FakeHass()
     areas, devices, entities = _AreaReg(), _DeviceReg(), _EntityReg()
-    monkeypatch.setattr(api_mod, "_room_registry", lambda _h: areas)
+    monkeypatch.setattr(ho_mod, "_room_registry", lambda _h: areas)
     monkeypatch.setattr(api_mod.dr, "async_get", lambda _h: devices)
     monkeypatch.setattr(api_mod.er, "async_get", lambda _h: entities)
     monkeypatch.setattr(home_sync, "HOME_SYNC_DEBOUNCE_S", 0.05)

@@ -295,7 +295,11 @@ class TestNoDeprecatedDeviceRegistrySurface:
         计数变了说明有人删/加了一处设备查找：删＝功能静默丢失，类面钉看不见。"""
         # v2.2.0（房间同步）：device_manager 新增 get_ha_area_name() 一处
         # get_device_by_sn（读设备 area_id → 区域名），15 → 16。
-        expect = {"device_manager.py": 16, "discovery.py": 1, "utils.py": 1,
+        # v2.5.3（审计 B）：删除死迁移流水线（_transfer_entities_complete/
+        # _recreate_platform_entities/_get_gateway_devices_from_registry/
+        # _cleanup_old_gateway/_rollback_migration 等 8 处 get_device_by_sn
+        # 调用）后，device_manager 16 → 8。
+        expect = {"device_manager.py": 8, "discovery.py": 1, "utils.py": 1,
                   "__init__.py": 1}
         # v1.9.7：device_manager 14→15 —— 新增 get_ha_custom_name()（读注册表
         # name_by_user，供小程序子设备名跟 HA 同步）走同一个双形态出口。

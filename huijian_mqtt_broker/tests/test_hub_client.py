@@ -688,7 +688,9 @@ def test_renew_is_wired_into_keepalive_and_off_the_receive_path():
     # 保活 task 必须真被会话拉起来（否则上面那条"接在保活里"等于没接）
     session_src = inspect.getsource(hc.HubClient._session_once)
     assert "_keepalive_loop()" in session_src, "_session_once 没起保活 task＝补发路径断了"
-    assert "gather(flush, keepalive" in session_src, "保活 task 没被回收＝孤儿 task"
+    # v2.5.3（审计 L-4）：回收改多行写法并检查异常结果；允许换行空白
+    assert re.search(r"gather\(\s*flush,\s*keepalive", session_src), \
+        "保活 task 没被回收＝孤儿 task"
 
 
 # ── 身份被云端拒绝后的自愈（v1.7.42）────────────────────────────────

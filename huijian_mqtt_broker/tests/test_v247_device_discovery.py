@@ -12,6 +12,7 @@
 from types import SimpleNamespace
 
 from custom_components.window_controller_gateway import api as api_mod
+from custom_components.window_controller_gateway import ha_overview as ho_mod
 from custom_components.window_controller_gateway.api import (
     _HA_IGNORE_ONLY_DOMAINS,
     _ha_primary_type,
@@ -131,7 +132,8 @@ def _overview(monkeypatch, entity_ids, *, area=None, device_name="新设备"):
         for eid in entity_ids
     ]
     hass = SimpleNamespace(states=_States(states), data={})
-    monkeypatch.setattr(api_mod, "_room_registry", lambda _h: _AreaReg(areas))
+    # v2.5.3（审计 C）：构建器搬去 ha_overview
+    monkeypatch.setattr(ho_mod, "_room_registry", lambda _h: _AreaReg(areas))
     monkeypatch.setattr(api_mod.dr, "async_get", lambda _h: _DeviceReg([device]))
     monkeypatch.setattr(api_mod.er, "async_get", lambda _h: _EntityReg(entities))
     return api_mod._build_ha_overview(hass)

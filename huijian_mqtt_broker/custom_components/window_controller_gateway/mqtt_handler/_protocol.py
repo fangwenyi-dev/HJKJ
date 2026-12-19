@@ -269,9 +269,14 @@ class _ProtocolMixin:
                                 ctype_handlers[ctype](payload, ctype, data)
                             )
                         else:
+                            # v2.5.3（审计 L-5）：传无参工厂而不是预构造的 handler
+                            # 协程——_schedule_async_task 在 _closing 时只 close
+                            # 外层协程；内层若已构造好就再没人 await，GC 时报
+                            # "coroutine was never awaited"。工厂在外层被丢弃时
+                            # 根本不会创建内层（_dispatch_with_dedup 兼容两者）。
                             self._schedule_async_task(
                                 self._dispatch_with_dedup(
-                                    ctype_handlers[ctype](payload, ctype, data),
+                                    lambda: ctype_handlers[ctype](payload, ctype, data),
                                     msg_key,
                                     current_time,
                                     ack_ctype=ctype,
@@ -583,6 +588,10 @@ class _ProtocolMixin:
         v2.0.10（审计 Q-05）：去重命中时对 001/002/005 补发 ACK——网关只在收到
         ACK 后停止重发，旧实现只丢弃不确认，首条 ACK 一丢就要空转重发满 5s 去重窗
         （固件 app_protocol_bridge.cpp 的 B14 修复已在同一位置补过这一刀）。
+
+        v2.5.3（审计 L-5）：`handler_coro` 可为协程（既有调用/测试）或返回协程的
+        无参工厂。协议层走工厂——外层被 `_schedule_async_task` 在 `_closing`
+        下关闭时，内层 handler 尚未创建，不会留下 never-awaited 协程。
         """
         async with self._msg_lock:
             self._processed_messages = {
@@ -591,7 +600,8 @@ class _ProtocolMixin:
             }
             if msg_key in self._processed_messages:
                 _LOGGER.debug("跳过重复消息: %s", msg_key)
-                handler_coro.close()
+                if asyncio.iscoroutine(handler_coro):
+                    handler_coro.close()
                 if ack_ctype in _GATEWAY_INITIATED_CTYPES:
                     try:
                         await self._send_ack(ack_ctype,
@@ -606,7 +616,7 @@ class _ProtocolMixin:
         # 网关 2s 重发的同一报文被 5s 去重窗吞掉：ack 已承诺的语义没做完、
         # 重发又被丢弃，最长 5s 的更新黑洞。成功才保留记账。
         try:
-            await handler_coro
+            await (handler_coro() if callable(handler_coro) else handler_coro)
         except Exception:
             async with self._msg_lock:
                 if self._processed_messages.get(msg_key) == current_time:

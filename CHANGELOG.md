@@ -3,6 +3,48 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.5.3] - 2026-12-19 · P2/P3 结构清理批：W10 焦点重建 / 死代码清理 / ha_overview 抽取
+
+### Web W10：不再为任一状态变化整片重建
+- **根因**：`_loadHaDevicesNow` 的 `sig` 含全部 device state，任一状态变就
+  `renderHaDevices()+renderHaScenes()` 整片 `innerHTML=html` → 焦点丢到 body、
+  `<img>` 封面重载、动画重播、焦点不在 dialog 内时 Esc 失效。
+- 结构/状态分离：新增 `layoutSig`（分组+顺序）与 `sceneSig`；只有结构变才整片
+  重建，纯状态变化走 `_haReplaceChangedCards()` 按 `data-ha-entity` 只替换
+  payload 真的变了的那张卡（未变卡节点/封面保持同一 DOM 节点）；场景仅
+  `sceneSig` 变才重画。
+- 焦点：`_haFocusSig/_haCaptureGridFocus/_haRestoreGridFocus` 按
+  `data-ha-entity`+控件属性（含值）找回；`renderHaDetail` 重绘前后捕获/恢复；
+  详情/网关 sheet/设置抽屉记录 opener 并在关闭时归还。
+- `_haEscCloseSheets` 文档级 keydown（仅 sheet 打开时生效），Esc 不再依赖焦点
+  在 dialog 内；三个 dialog 补 `aria-labelledby` + 标题 id。
+- 新增 `tests/test_audit_2026_12_19_web_w10.py` 5 条（node 真跑生产函数）。
+- 删除 Web 死代码：`haMediaBody`、`haDeviceCard` 提前 return 后的不可达旧分支、
+  `_haSensorOpen/toggleHaSensorGroup` 与 `[data-ha-sensor-toggle]` 死监听、
+  `data-ha-id`、~30 个无用 CSS 类（保留 legacy `select[data-ha-swing/preset]`
+  兼容与 JS 动态拼的 bento-*/toast-*）；新增 cleanup 测试 5 条。
+
+### 后端 P2/P3
+- 删死迁移/替换流水线（约 980 行）：`services.handle_migrate_devices`、
+  `device_manager` 迁移函数、`config_flow` 的 replace/confirm_migration 步骤、
+  相关 strings/translations/常量与只测死代码的用例；保留活的 `transfer_device`。
+- 抽 `ha_overview.py` 纯模块（`api.py` 1669→425 行；api 保留 re-export；ha_bridge
+  改 import）。行为不变。
+- 低项 L2–L10：`_bg_tasks` done_callback 自摘；hub 停后不建 session + 后台
+  gather 异常留痕；`_closing` 不预构造内层协程；设备编号按已有最大 (#NN)
+  续号；空白 WS 令牌在校验层拒绝（显式空串仍为不认证）；unignore 幂等语义
+  写明；overview 列表属性非 list 容错；expired 分支补 name。
+- 新增 `tests/test_audit_2026_12_19_p2_fixes.py` 18 条。
+
+### 本轮仍未做（下一批）
+- 拆 `async_setup_entry`（约 600 行）/`_ha_device_payload`（约 500 行）与四平台
+  setup 公共 helper —— 既有测试大量源码切片，风险大，本次跳过；
+- 注释考据迁出、版本五处单一真源、`syncRoomUI` 重复清理；
+- 小程序订单 WIP 的四个 bug 已在工作区修好但**未提交**（不纳入 v1.6.6）；
+  小程序本轮只随 v1.6.6 发 `_markHaPending` 全量覆盖 + index onUnload 监听清理。
+- 金标：**2406 passed / 17 failed**（与基线逐条同名）+ `ha_overview.py` 后
+  ruff/compileall/node --check 全绿。
+
 ## [2.5.2] - 2026-12-19 · 全面审计后的 P0/P1 修复批（安全闸 / 云状态 / 媒体与搜索）
 
 三路只读审计（后端 / Web / 小程序）后的修复批，只做已确证的问题，不改变既有 UI 布局。

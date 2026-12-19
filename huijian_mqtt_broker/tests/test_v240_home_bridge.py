@@ -180,8 +180,9 @@ class TestSnapshot:
             calls.append(1)
             return dict(SNAPSHOT)
 
-        import custom_components.window_controller_gateway.api as api_mod
-        monkeypatch.setattr(api_mod, "_build_ha_overview", fake_build)
+        # v2.5.3（审计 C）：build_snapshot 已改从 ha_overview 取构建器
+        import custom_components.window_controller_gateway.ha_overview as ho_mod
+        monkeypatch.setattr(ho_mod, "_build_ha_overview", fake_build)
 
         hass = FakeHass()
         a = ha_bridge.build_snapshot(hass, now=100.0)
@@ -197,8 +198,8 @@ class TestSnapshot:
         def boom(hass):
             raise RuntimeError("registry exploded")
 
-        import custom_components.window_controller_gateway.api as api_mod
-        monkeypatch.setattr(api_mod, "_build_ha_overview", boom)
+        import custom_components.window_controller_gateway.ha_overview as ho_mod
+        monkeypatch.setattr(ho_mod, "_build_ha_overview", boom)
 
         out = ha_bridge.build_snapshot(FakeHass(), now=1.0)
         assert out["devices"] == [] and out["scenes"] == [] and out["areas"] == []
@@ -212,8 +213,8 @@ class TestSnapshot:
                 raise RuntimeError("later failure")
             return dict(SNAPSHOT)
 
-        import custom_components.window_controller_gateway.api as api_mod
-        monkeypatch.setattr(api_mod, "_build_ha_overview", build)
+        import custom_components.window_controller_gateway.ha_overview as ho_mod
+        monkeypatch.setattr(ho_mod, "_build_ha_overview", build)
 
         hass = FakeHass()
         ha_bridge.build_snapshot(hass, now=1.0)

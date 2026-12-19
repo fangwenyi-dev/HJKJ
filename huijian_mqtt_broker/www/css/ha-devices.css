@@ -54,11 +54,6 @@
    ========================================================================== */
 .page { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif; }
 
-.bento-grid {
-    display: grid; grid-auto-flow: dense;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    grid-auto-rows: 128px; gap: 12px;
-}
 .bento-card {
     --accent: #64d2ff; --accent-rgb: 100, 210, 255;
     position: relative; display: flex; flex-direction: column; min-width: 0;
@@ -134,9 +129,7 @@
 
 /* 灯：开关在右上角，亮度滑杆在下方；on 时整张卡带暖色。 */
 .bento-light { --accent: #ffd60a; --accent-rgb: 255, 214, 10; }
-.light-body { align-items: flex-end; gap: 14px; padding-top: 8px; }
 .light-value { flex: 0 0 auto; }
-.light-slider { flex: 1; min-width: 0; padding-bottom: 2px; }
 
 /* 滑杆：细轨道 + 白色圆点，Apple 式 tactile feedback 的 web 近似。 */
 .bento-slider {
@@ -155,9 +148,6 @@
 .bento-slider::-moz-range-track { height: 6px; border-radius: 999px; background: rgba(255, 255, 255, .16); }
 .bento-slider::-moz-range-progress { height: 6px; border-radius: 999px; background: var(--accent); }
 .bento-slider::-moz-range-thumb { width: 22px; height: 22px; border: 0; border-radius: 50%; background: #f5f5f7; box-shadow: 0 2px 8px rgba(0, 0, 0, .35); }
-.light-icons { display: flex; align-items: center; gap: 8px; color: rgba(235, 235, 245, .42); }
-.light-icons svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
-
 /* 空调：2×2 大卡；圆形恒温盘 + 模式/风速，on 时冷蓝色。 */
 .bento-climate { --accent: #64d2ff; --accent-rgb: 100, 210, 255; }
 .climate-body { gap: 10px; padding-top: 8px; align-items: stretch; }
@@ -205,11 +195,9 @@
     font: inherit; font-size: 11.5px; cursor: pointer;
 }
 .bento-select:hover { background: rgba(255, 255, 255, .11); }
-.bento-select .chev { color: rgba(235, 235, 245, .5); font-size: 16px; line-height: 1; }
 
 /* 媒体：Apple Music 式 now-playing 摘要。 */
 .bento-media { --accent: #ff375f; --accent-rgb: 255, 55, 95; }
-.media-body { align-items: center; gap: 10px; padding-top: 7px; }
 .media-art {
     width: 46px; height: 46px; flex: 0 0 auto; border-radius: 11px;
     background:
@@ -217,11 +205,6 @@
         linear-gradient(145deg, #ff375f, #7c3aed 52%, #0a84ff);
     box-shadow: 0 8px 18px rgba(0, 0, 0, .3);
 }
-.media-copy { min-width: 0; flex: 1; }
-.media-track { color: #f5f5f7; font-size: 12px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.media-artist { margin-top: 2px; color: rgba(235, 235, 245, .55); font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.media-progress { height: 3px; margin-top: 8px; border-radius: 999px; background: rgba(255, 255, 255, .16); overflow: hidden; }
-.media-progress span { display: block; height: 100%; border-radius: inherit; background: rgba(255, 255, 255, .78); }
 /* v2.4.3：详情页播放进度可拖动（此前是纯 div，点不动也拖不动）。
    视觉沿用 3px 细条，用 --fill 画已播放段；拇指给 12px 热区 22px。 */
 .media-seek {
@@ -257,17 +240,13 @@
 
 /* v2.3.4 富媒体卡：封面 / 真实进度 / 上一曲-播放-下一曲 / 音量 / 音源。
    之前这里只有标题 + 一条写死 42% 的进度条，等于把播放器退化成一行字。 */
-.bento-media .media-body { gap: 12px; align-items: center; }
 .media-art { width: 64px; height: 64px; border-radius: 14px; overflow: hidden; flex: 0 0 auto;
     background: linear-gradient(135deg, rgba(var(--accent-rgb), .38), rgba(255, 255, 255, .07));
     display: flex; align-items: center; justify-content: center; }
 .media-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .media-art.noart::after { content: '♪'; color: rgba(255, 255, 255, .55); font-size: 24px; line-height: 1; }
-.media-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; }
 .media-time { display: flex; justify-content: space-between; margin-top: 4px;
     color: rgba(235, 235, 245, .5); font-size: 9.5px; font-variant-numeric: tabular-nums; }
-.media-actions { display: flex; align-items: center; gap: 8px; margin-top: 7px; flex-wrap: wrap; }
-.media-ctrl { display: flex; align-items: center; gap: 6px; }
 .media-btn { width: 28px; height: 28px; border: 1px solid rgba(255, 255, 255, .12); border-radius: 10px;
     background: rgba(255, 255, 255, .07); color: rgba(235, 235, 245, .85);
     display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0;
@@ -300,10 +279,6 @@
 
 /* 窗帘：位置读数 + 开/关圆钮，摘要卡保持轻。 */
 .bento-cover { --accent: #64d2ff; --accent-rgb: 100, 210, 255; }
-.cover-body { justify-content: space-between; padding-top: 8px; }
-.cover-copy { min-width: 0; }
-.cover-actions { display: flex; gap: 8px; }
-
 /* 传感器：只读，大读数；不要加一个假开关。 */
 .bento-sensor { --accent: #30d158; --accent-rgb: 48, 209, 88; }
 .bento-binary_sensor { --accent: #64d2ff; --accent-rgb: 100, 210, 255; }
@@ -323,20 +298,6 @@
 }
 .lock-button:hover { background: rgba(255, 255, 255, .13); }
 .lock-button:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 3px; }
-
-/* 场景：整张卡就是一个执行按钮，不做“开关”。 */
-.bento-scene {
-    --accent: #ff9f0a; --accent-rgb: 255, 159, 10;
-    display: flex; align-items: stretch; border: 0; text-align: left; cursor: pointer;
-    background: linear-gradient(145deg, rgba(255, 159, 10, .38), rgba(255, 55, 95, .22) 52%, rgba(19, 21, 34, .9));
-}
-.bento-scene:hover { filter: brightness(1.08); }
-.bento-scene.is-running { filter: brightness(1.2); }
-.scene-body { display: flex; flex-direction: column; justify-content: space-between; padding-top: 4px; }
-.scene-icon { display: inline-flex; width: 34px; height: 34px; color: #fff; }
-.scene-icon svg { width: 32px; height: 32px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.scene-name { color: #fff; font-size: 14px; font-weight: 650; }
-.scene-hint { color: rgba(255, 255, 255, .7); font-size: 10.5px; }
 
 /* 开关 / 插座 / 风扇：大状态 + 右上角电源按钮。 */
 .bento-switch { --accent: #0a84ff; --accent-rgb: 10, 132, 255; }
@@ -365,26 +326,6 @@
     font-size: 10px; line-height: 1.5; white-space: nowrap;
 }
 .ha-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.ha-link {
-    display: inline-flex; align-items: center; gap: 4px; min-height: 32px;
-    padding: 0 10px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, .11);
-    background: rgba(255, 255, 255, .06); color: #f5f5f7;
-    font: inherit; font-size: 10.5px; font-weight: 600; cursor: pointer;
-}
-.ha-link:hover { background: rgba(255, 255, 255, .12); }
-
-/* 开窗器仍是房间主控制：沿用既有大卡与全部控制，只把表面统一到新的圆角材质。 */
-.opener-grid .device-item {
-    border-radius: 28px;
-    background: linear-gradient(155deg, rgba(255, 255, 255, .095), rgba(255, 255, 255, .035));
-    border: 1px solid rgba(255, 255, 255, .12);
-    box-shadow: 0 18px 40px rgba(0, 0, 0, .22);
-}
-
-@media (max-width: 1450px) {
-    .bento-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-
 /* 最终覆盖：类型色在“统一青色收口”之后生效，避免被后面的规则压掉。 */
 .bento-light { --accent: #d9b36c; --accent-rgb: 217, 179, 108; }
 .bento-climate { --accent: #78b7e8; --accent-rgb: 120, 183, 232; }
@@ -409,7 +350,6 @@
     background: rgba(var(--accent-rgb), .22); border-color: rgba(var(--accent-rgb), .42);
     color: #f2f8ff;
 }
-.bento-media .media-progress span { background: rgba(var(--accent-rgb), .75); }
 .bento-media .media-art {
     background:
         radial-gradient(circle at 30% 28%, rgba(255, 255, 255, .38), transparent 27%),
@@ -440,7 +380,6 @@
     background: rgba(var(--accent-rgb), .22); border-color: rgba(var(--accent-rgb), .42);
     color: #f2f8ff;
 }
-.bento-media .media-progress span { background: rgba(var(--accent-rgb), .75); }
 .bento-media .media-art {
     background:
         radial-gradient(circle at 30% 28%, rgba(255, 255, 255, .38), transparent 27%),
@@ -497,20 +436,11 @@
 .ha-group-head { display: flex; align-items: baseline; gap: 7px; padding: 0 2px 8px; }
 .ha-group-name { font-size: 13px; font-weight: 600; color: var(--text-secondary); letter-spacing: .01em; }
 .ha-group-count { font-size: 12px; color: var(--text-muted); }
-.ha-group-toggle {
-    margin-left: auto; font-size: 12px; color: var(--primary-light);
-    background: transparent; border: 0; padding: 4px 6px; border-radius: 8px; cursor: pointer;
-}
-.ha-group-toggle:hover { background: rgba(56, 189, 248, .10); }
 .ha-group-body {
     display: grid; grid-auto-flow: dense; gap: 12px;
     /* 方格卡小（168px 起），旧卡（开关/门锁等）也能落在同一格宽里；
        列数交给 auto-fill，不再按断点写死。 */
     grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-}
-.ha-group-folded {
-    padding: 12px 14px; border-radius: 14px; font-size: 12.5px; color: var(--text-muted);
-    background: rgba(255, 255, 255, .035); border: 1px dashed rgba(255, 255, 255, .12);
 }
 /* 手机宽度：灯/窗帘这类方格一屏三列（用户点报"最好一行三列或四列"） */
 @media (max-width: 600px) {
@@ -835,8 +765,6 @@
 
     /* 手机上媒体卡：封面缩到 48、控制区更紧，避免比旁边的卡高出一截（211 → ~180）。 */
     .ha-device.bento-media .media-art { width: 48px; height: 48px; border-radius: 12px; }
-    .ha-device.bento-media .media-body { gap: 9px; }
-    .ha-device.bento-media .media-actions { gap: 6px; margin-top: 5px; }
     .ha-device.bento-media .media-btn { width: 26px; height: 26px; }
     .ha-device.bento-media .media-btn.primary { width: 30px; height: 30px; }
     .ha-device.bento-media .media-vol { min-width: 84px; }
@@ -852,11 +780,7 @@
 @media (max-width: 360px) {
     .ha-device.bento-climate .mode-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (max-width: 1120px) {
-    .bento-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
 @media (max-width: 720px) {
-    .bento-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
     .thermo-dial { width: 132px; height: 132px; }
     .thermo-value { font-size: 38px; }
     .thermo-step { width: 34px; height: 34px; }
@@ -890,7 +814,6 @@
 .ha-device.bento-climate .ha-select { min-height: 28px; padding: 0 24px 0 8px; font-size: 10.5px; }
 
 @media (max-width: 560px) {
-    .bento-grid { grid-template-columns: 1fr; grid-auto-rows: auto; }
     .bento-card, .bento-wide, .bento-climate { grid-column: auto; grid-row: auto; }
     .bento-climate { min-height: 250px; }
     .bento-light, .bento-media, .bento-cover { min-height: 128px; }
@@ -898,7 +821,7 @@
 }
 @media (prefers-reduced-motion: reduce) {
     .bento-card, .bento-power, .bento-round, .bento-chip, .bento-select,
-    .thermo-ring-progress, .bento-scene, .bento-slider { transition: none !important; }
+    .thermo-ring-progress, .bento-slider { transition: none !important; }
 }
 
 /* ==========================================================================
@@ -922,7 +845,7 @@
     background: linear-gradient(160deg, rgba(255, 255, 255, .085), rgba(255, 255, 255, .038));
 }
 .bento-light, .bento-climate, .bento-media, .bento-cover, .bento-sensor,
-.bento-binary_sensor, .bento-lock, .bento-scene, .bento-switch, .bento-fan,
+.bento-binary_sensor, .bento-lock, .bento-switch, .bento-fan,
 .bento-unknown, .bento-keypad, .bento-voice {
     --accent: #7dd3fc; --accent-rgb: 125, 211, 252;
 }
@@ -935,17 +858,12 @@
     background: rgba(56, 189, 248, .22); border-color: rgba(56, 189, 248, .40);
     color: #e0f2fe; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08);
 }
-.bento-scene {
-    background: linear-gradient(160deg, rgba(56, 189, 248, .16), rgba(255, 255, 255, .04) 55%, rgba(7, 20, 38, .9));
-}
 .bento-media .media-art {
     background:
         radial-gradient(circle at 30% 28%, rgba(255, 255, 255, .42), transparent 27%),
         linear-gradient(145deg, #164e63, #0e2a46 52%, #0b1b31);
     box-shadow: 0 6px 14px rgba(0, 0, 0, .25);
 }
-.bento-media .media-progress span { background: rgba(125, 211, 252, .72); }
-
 .bento-keypad { --accent: #7dd3fc; --accent-rgb: 125, 211, 252; }
 .keypad-body { align-items: stretch; gap: 6px; padding-top: 8px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .keypad-key {
@@ -957,11 +875,6 @@
 }
 
 .bento-voice { --accent: #7dd3fc; --accent-rgb: 125, 211, 252; }
-
-@media (max-width: 1450px) {
-    .bento-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-
 
 /* 类型强调色（最终层）：只给图标、滑杆、温控环和按钮着色，卡片底色保持开窗器深色玻璃。 */
 .bento-light { --accent: #d9b36c; --accent-rgb: 217, 179, 108; }
@@ -988,7 +901,6 @@
     background: rgba(var(--accent-rgb), .22); border-color: rgba(var(--accent-rgb), .42);
     color: #f2f8ff;
 }
-.bento-media .media-progress span { background: rgba(var(--accent-rgb), .75); }
 .bento-media .media-art {
     background:
         radial-gradient(circle at 30% 28%, rgba(255, 255, 255, .38), transparent 27%),
@@ -1412,7 +1324,6 @@
 
 /* ── 模式/预设：复用 .bento-chip，此处只管排布 ── */
 .ha-detail-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin-top: 6px; }
-.ha-chip-row { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 6px; }
 .ha-detail-select { width: 100%; margin-top: 6px; }
 .ha-detail-track { font-size: 15px; font-weight: 650; margin-top: 4px; }
 /* v2.3.6：目标温度改为可直接输入的数字框，样式沿用 .ha-temp-value 的字号与强调色 */

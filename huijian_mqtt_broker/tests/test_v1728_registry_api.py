@@ -54,8 +54,10 @@ class TestRegistryApiCorrectness:
         """设备侧遍历统一走 utils.iter_devices（双形态兼容单一出口）。"""
         api = (PKG / "api.py").read_text(encoding="utf-8")
         assert "iter_devices(registry)" in api, "api.py 设备遍历须走 iter_devices"
-        dm = (PKG / "device_manager.py").read_text(encoding="utf-8")
-        assert "iter_devices(device_registry)" in dm
+        # v2.5.3（审计 C）：全屋目录遍历搬到 ha_overview.py；device_manager 的
+        # 那一份在已删死迁移流水线里（_get_gateway_devices_from_registry）。
+        ho = (PKG / "ha_overview.py").read_text(encoding="utf-8")
+        assert "iter_devices(device_registry)" in ho, "ha_overview 遍历须走 iter_devices"
         init = (PKG / "__init__.py").read_text(encoding="utf-8")
         assert "iter_devices(device_registry)" in init
 

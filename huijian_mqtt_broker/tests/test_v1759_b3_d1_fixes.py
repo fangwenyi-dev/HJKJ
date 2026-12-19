@@ -38,36 +38,6 @@ def test_b3_add_device_keeps_reported_type_but_still_forces_type(tmp_path):
         "上报原值被丢了 ⇒ 迁移校验重新退回恒真"
 
 
-def test_b3_migration_blocks_non_opener_from_real_add_device(tmp_path):
-    """真链路：旧网关缓存里那台非开窗器设备，迁移校验必须拦下来。"""
-    new_mgr, old_mgr = prev._two_managers(tmp_path)
-    asyncio.run(old_mgr.add_device("50051", "窗帘控制器", c.DEVICE_TYPE_CURTAIN_CTR))
-    assert old_mgr.devices["50051"]["type"] == c.DEVICE_TYPE_WINDOW_OPENER, \
-        "前置：读 type 永远拦不到，这条钉必须从 reported_type 走"
-    res = asyncio.run(new_mgr._validate_migration(["50051"], "1001NEW"))
-    assert res["valid"] is False, "非开窗器设备要真的拦下来（此前恒放行）"
-    assert any("仅支持开窗器" in e for e in res["errors"]), res
-
-
-def test_b3_migration_still_allows_real_window_opener(tmp_path):
-    """反向半条：同一入口进来的开窗器不得被新逻辑误拦。"""
-    new_mgr, old_mgr = prev._two_managers(tmp_path)
-    asyncio.run(old_mgr.add_device("50051", "开窗器", c.DEVICE_TYPE_WINDOW_OPENER))
-    res = asyncio.run(new_mgr._validate_migration(["50051"], "1001NEW"))
-    assert all("类型不兼容" not in e for e in res["errors"]), res
-
-
-def test_b3_record_without_reported_type_is_permissive(tmp_path):
-    """反向半条 2：注册表回填的设备没有原值（HA 重启后），必须放行而非误拦。"""
-    new_mgr, old_mgr = prev._two_managers(tmp_path)
-    old_mgr.devices["50052"] = {"sn": "50052", "name": "回填设备",
-                                "type": c.DEVICE_TYPE_WINDOW_OPENER,
-                                "status": "unknown", "attributes": {},
-                                "last_update": 0}
-    res = asyncio.run(new_mgr._validate_migration(["50052"], "1001NEW"))
-    assert all("类型不兼容" not in e for e in res["errors"]), res
-
-
 def test_b3_first_report_wins_on_existing_device(tmp_path):
     """原值以首次上报为准：后续 002/003/迁移路径传的都是常量，覆盖会把真类型洗白。"""
     mgr = prev._mgr(tmp_path)

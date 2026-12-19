@@ -389,7 +389,9 @@ def test_background_sites_keep_their_own_cancel_handle():
     at = init_src.index("_arm_heartbeat_when_mqtt_ready(),")
     window = init_src[at - 400:at + 600]
     assert BACKGROUND_CREATOR in window, "心跳武装任务创建点不是 background 面"
-    assert '"_bg_tasks"' in window and "append" in window, (
+    # v2.5.3（审计 L-2）：登记收口到 utils.track_entry_task（append + 完成自摘）
+    assert ("track_entry_task(" in window or
+            ('"_bg_tasks"' in window and "append" in window)), (
         "武装任务句柄不再进 _bg_tasks＝条目卸载时没人取消它")
 
     mb_src = (INTEGRATION / "mqtt_bootstrap.py").read_text(encoding="utf-8")

@@ -1,6 +1,7 @@
 """设备管理器"""
 import logging
 import asyncio
+import re
 import time
 from typing import Dict, Any, List, Optional, Callable
 from homeassistant.core import HomeAssistant
@@ -32,12 +33,26 @@ from .utils import entry_state_name, get_device_by_sn, get_device_config_entry_i
 
 _LOGGER = logging.getLogger(__name__)
 
+
+_DEVICE_NUMBER_RE = re.compile(r"\(#(\d+)\)\s*$")
+
+
+def _device_number_in_name(name: Any) -> int:
+    """从默认显示名尾部取 "(#NN)" 的 NN；没有/不可解析回 0（v2.5.3 审计 L-6）。"""
+    if not isinstance(name, str):
+        return 0
+    m = _DEVICE_NUMBER_RE.search(name)
+    if not m:
+        return 0
+    try:
+        return int(m.group(1))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 class WindowControllerDeviceManager:
     """设备管理器类"""
-    
-    # 需要重新创建的实体类型和平台映射
-    entity_recreate_platforms = ["button", "sensor", "binary_sensor", "cover"]
-    
+
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry):
         """初始化设备管理器"""
         self.hass = hass
@@ -280,9 +295,29 @@ class WindowControllerDeviceManager:
         else:
             _LOGGER.info("设备到网关映射表不存在")
         
-        # 加载完成后初始化编号计数器：新添加的设备从已有设备数 +1 开始编号。
-        # 必须在所有设备同步加入 self.devices 之后调用（否则编号与已有设备重叠）。
-        self._next_device_number = len(self.devices) + 1
+        # 加载完成后初始化编号计数器。
+        # v2.5.3（审计 L-6）：旧算法只按 len(devices)+1 起算——重启前删过任一
+        # 设备后，这个数会与现存默认名尾部 "(#NN)" 撞号。编号只在显示名里，
+        # 取"内存缓存 + HA 设备注册表原始 name（跨重启保留）"里出现过的最大
+        # 编号 + 1；都取不到时仍按设备数 +1 起算。
+        max_existing_number = 0
+        for _dev in self.devices.values():
+            max_existing_number = max(
+                max_existing_number,
+                _device_number_in_name(_dev.get("name")))
+        try:
+            _registry = await self._get_device_registry()
+            for _dev_sn in list(self.devices):
+                _reg_dev = get_device_by_sn(
+                    _registry, _dev_sn, self.entry.entry_id)
+                if _reg_dev is not None:
+                    max_existing_number = max(
+                        max_existing_number,
+                        _device_number_in_name(getattr(_reg_dev, "name", None)))
+        except Exception as e:  # noqa: BLE001 - 取名兜底失败仍按设备数起算
+            _LOGGER.debug("读取既有设备编号失败（按设备数起算）: %s", e)
+        self._next_device_number = max(len(self.devices) + 1,
+                                       max_existing_number + 1)
         _LOGGER.debug("设备编号计数器初始化: 从 #%d 开始", self._next_device_number)
         
         if processed_count > 0:
@@ -695,10 +730,9 @@ class WindowControllerDeviceManager:
         
         # 强制设备类型为开窗器，忽略传入的其他类型
         # 审计 2026-10-05 B-3 补口：强制本身是产品口径（本集成只支持开窗器，实体
-        # 型号与命令表都按它选），**但上报原值必须留下**——否则 `_validate_migration`
-        # 的"仅支持开窗器"校验拿不到任何可判输入，恒真（v1.7.56 只把跨条目查表管道
-        # 接通了，谓词仍恒不成立）。原值只在内存里：HA 重启后回填路径拿不到上报值，
-        # 那种形态按放行处理（与"旧网关条目已卸载"同一 fail-open 口径）。
+        # 型号与命令表都按它选），**但上报原值必须留下**（reported_type，供诊断与
+        # 未来跨条目校验；消费它的迁移校验随 v2.5.3 审计 B 删除死迁移流水线而移除）。
+        # 原值只在内存里：HA 重启后回填路径拿不到上报值。
         reported_type = (device_type if isinstance(device_type, str) and device_type
                          else DEVICE_TYPE_WINDOW_OPENER)
         device_type = DEVICE_TYPE_WINDOW_OPENER
@@ -1630,525 +1664,3 @@ class WindowControllerDeviceManager:
         self._status_listeners = []
         # 注意：不要清空手动删除设备列表，因为这是持久化的状态
         # 当网关重新添加时，需要知道哪些设备是被手动删除的
-
-    async def _check_gateway_online(self, gateway_sn: str) -> bool:
-        """检查网关是否在线"""
-        try:
-            # 查找网关的MQTT处理器
-            gateway_sn_lower = gateway_sn.lower()
-            for _entry_id, data in self.hass.data[DOMAIN].items():
-                if isinstance(data, dict) and data.get("gateway_sn", "").lower() == gateway_sn_lower:
-                    if "mqtt_handler" in data:
-                        mqtt_handler = data["mqtt_handler"]
-                        # 检查连接状态
-                        if hasattr(mqtt_handler, 'check_connection'):
-                            return await mqtt_handler.check_connection()
-            return False
-        except Exception as e:
-            _LOGGER.error("检查网关在线状态失败: %s", e)
-            return False
-    
-    def _count_gateway_devices(self, gateway_sn: str) -> int:
-        """统计网关下的设备数量"""
-        count = 0
-        
-        # 从设备到网关映射表中统计
-        if DEVICE_TO_GATEWAY_MAPPING in self.hass.data[DOMAIN]:
-            device_to_gateway_mapping = self.hass.data[DOMAIN][DEVICE_TO_GATEWAY_MAPPING]
-            # P1 修复：使用大小写不敏感比较，与 add_device/remove_device 保持一致
-            gateway_sn_lower = gateway_sn.lower()
-            for _device_sn, mapped_gateway_sn in device_to_gateway_mapping.items():
-                if mapped_gateway_sn.lower() == gateway_sn_lower:
-                    count += 1
-        
-        return count
-    
-    async def _create_migration_snapshot(self, old_gateway_sn):
-        """创建迁移快照"""
-        # 创建包含更多信息的迁移快照
-        old_gateway_devices = await self._get_gateway_devices_from_registry(old_gateway_sn)
-        snapshot = {
-            "old_gateway_sn": old_gateway_sn,
-            "timestamp": time.time(),
-            "old_gateway_devices": old_gateway_devices,
-            "current_gateway_sn": self.gateway_sn
-        }
-        _LOGGER.info("创建迁移快照，旧网关: %s，设备数: %d", old_gateway_sn, len(old_gateway_devices))
-        return snapshot
-    
-    async def _transfer_entities_complete(self, old_gateway_sn: str, new_gateway_sn: str):
-        """完整转移实体从旧网关到新网关"""
-        from .utils import call_registry_method as _call_reg
-        device_registry = await self._get_device_registry()
-        entity_registry = await self._get_entity_registry()
-        
-        # 获取旧网关设备
-        old_gateway_device = get_device_by_sn(device_registry, old_gateway_sn)
-        
-        # 获取新网关设备
-        new_gateway_device = get_device_by_sn(device_registry, new_gateway_sn, self.entry.entry_id)
-        
-        if not old_gateway_device or not new_gateway_device:
-            _LOGGER.error("无法获取网关设备信息")
-            return
-        
-        # 获取旧网关的所有子设备
-        old_gateway_devices = await self._get_gateway_devices_from_registry(old_gateway_sn)
-        
-        # 5.1 先转移设备关联（关键修复点）
-        migrated_devices = []
-        
-        for device_sn in old_gateway_devices:
-            # 查找设备在注册表中的记录
-            device = get_device_by_sn(device_registry, device_sn)
-            
-            if not device:
-                _LOGGER.warning("设备在注册表中未找到: %s，跳过", device_sn)
-                continue
-            
-            # 检查设备是否已经关联到新网关
-            # v1.6.12（第五轮审计 #6）：原读恒 None 的 via_device 属性——短路
-            # 从未生效，只是被 get_or_create 幂等性掩盖。按新网关设备 id 比对
-            from .utils import get_via_device_id
-            if get_via_device_id(device) == new_gateway_device.id:
-                _LOGGER.debug("设备 %s 已经关联到新网关，跳过", device_sn)
-                migrated_devices.append(device_sn)
-                continue
-            
-            # 更新设备关联到新网关
-            # 注意：HA 的 async_update_device 没有 config_entry_id 参数，
-            # 必须用 async_get_or_create 重建关联（含新 config_entry_id 与宿主归属）
-            try:
-                # v1.6.3 收口：registry 写操作一律经 call_registry_method
-                # v1.7.31（现场实锤 F-B）：via_device 入参弃用改 via_device_id
-                from .utils import via_device_kwargs
-                await _call_reg(
-                    device_registry.async_get_or_create,
-                    config_entry_id=self.entry.entry_id,
-                    identifiers={(DOMAIN, device_sn)},
-                    name=device.name,
-                    manufacturer=MANUFACTURER,
-                    model=self._get_device_model(DEVICE_TYPE_WINDOW_OPENER),
-                    **via_device_kwargs(device_registry, new_gateway_sn)
-                )
-                _LOGGER.info("已更新设备 %s 的网关关联到 %s，配置条目ID: %s", device_sn, new_gateway_sn, self.entry.entry_id)
-                migrated_devices.append(device_sn)
-                
-                # 将设备添加到新网关的设备管理器中
-                await self.add_device(device_sn, device.name, force=True)
-                _LOGGER.info("已将设备 %s 添加到新网关的设备管理器中", device_sn)
-            except Exception as e:
-                _LOGGER.error("更新设备 %s 的网关关联失败: %s", device_sn, e)
-                continue
-        
-        # 5.2 转移该子设备的所有实体
-        transferred_count = 0
-        skipped_count = 0
-        
-        for device_sn in migrated_devices:
-            # 获取子设备在设备注册表中的设备ID
-            child_device = get_device_by_sn(device_registry, device_sn)
-            
-            if not child_device:
-                _LOGGER.warning("子设备在设备注册表中未找到: %s", device_sn)
-                continue
-            
-            # 转移该子设备的所有实体
-            entity_ids = []
-            for entity_id, entity_entry in list(entity_registry.entities.items()):
-                if entity_entry.device_id == child_device.id:
-                    entity_ids.append(entity_id)
-            
-            for entity_id in entity_ids:
-                try:
-                    # 获取实体当前配置
-                    entity_entry = entity_registry.async_get(entity_id)
-                    if entity_entry:
-                        # 重新注册实体，确保与新网关关联
-                        await _call_reg(
-                            entity_registry.async_update_entity,
-                            entity_id,
-                            device_id=child_device.id
-                        )
-                        _LOGGER.debug("已转移实体: %s (设备: %s)",
-                                     entity_id, child_device.id)
-                        transferred_count += 1
-                except Exception as e:
-                    _LOGGER.error("转移实体失败 %s: %s", entity_id, e)
-                    skipped_count += 1
-        
-        _LOGGER.info("实体转移完成: 成功 %d 个, 跳过 %d 个", transferred_count, skipped_count)
-        
-        # 5.3 更新设备到网关映射表
-        if migrated_devices:
-            if DEVICE_TO_GATEWAY_MAPPING not in self.hass.data[DOMAIN]:
-                self.hass.data[DOMAIN][DEVICE_TO_GATEWAY_MAPPING] = {}
-            
-            device_to_gateway_mapping = self.hass.data[DOMAIN][DEVICE_TO_GATEWAY_MAPPING]
-            for device_sn in migrated_devices:
-                device_to_gateway_mapping[device_sn] = new_gateway_sn  # 更新映射！
-            self._save_device_to_gateway_mapping()
-            
-            _LOGGER.info("已更新 %d 个设备的网关映射", len(migrated_devices))
-        
-        # 5.4 重新创建平台实体，确保按钮实体正确显示
-        if migrated_devices:
-            _LOGGER.info("开始重新创建平台实体...")
-            await self._recreate_platform_entities(old_gateway_sn, new_gateway_sn, migrated_devices)
-            _LOGGER.info("平台实体重新创建完成")
-    
-    async def _recreate_platform_entities(self, old_gateway_sn: str, new_gateway_sn: str, device_sns: List[str]):
-        """重新创建平台实体
-
-        迁移后旧网关前缀的实体（unique_id 为 {old_gw}_{sn}_... 或
-        {old_gw}_remove_{sn}）必须删除，否则新网关 reload 后按新前缀
-        创建实体时会与旧前缀实体并存（同一设备出现两套按钮/Cover/传感器）。
-        删除后 on_device_added 回调按新前缀 unique_id 查重并创建新实体。
-        """
-        from homeassistant.helpers.entity_registry import async_get as async_get_entity_registry
-
-        entity_registry = async_get_entity_registry(self.hass)
-        device_registry = await self._get_device_registry()
-
-        # 删除旧网关前缀的实体（含删除按钮 {old_gw}_remove_{sn}），
-        # 避免迁移后旧前缀与新前缀实体并存
-        from .utils import call_registry_method as _call_reg
-        for entity_id, entity_entry in list(entity_registry.entities.items()):
-            if entity_entry.platform != DOMAIN or not entity_entry.unique_id:
-                continue
-            for device_sn in device_sns:
-                if (entity_entry.unique_id.startswith(f"{old_gateway_sn}_{device_sn}_")
-                        or entity_entry.unique_id == f"{old_gateway_sn}_remove_{device_sn}"):
-                    await _call_reg(entity_registry.async_remove, entity_id)
-                    _LOGGER.info("迁移时删除旧前缀实体: %s", entity_id)
-                    break
-
-        # 兜底：仍在注册表中且配置条目未指向新网关的实体，更新其关联
-        # v1.6.3：list() 快照——循环体内有 await，事件循环让出期间注册表可能并发变更
-        for platform in self.entity_recreate_platforms:
-            for entity_id, entity_entry in list(entity_registry.entities.items()):
-                if entity_entry.platform == DOMAIN and entity_entry.domain == platform:
-                    for device_sn in device_sns:
-                        # 边界匹配（device_sn 前后均有下划线），避免 SN 前缀重叠误关联
-                        if entity_entry.unique_id and f"_{device_sn}_" in entity_entry.unique_id:
-                            new_device = get_device_by_sn(device_registry, device_sn)
-                            if new_device and entity_entry.config_entry_id != self.entry.entry_id:
-                                await _call_reg(
-                                    entity_registry.async_get_or_create,
-                                    domain=entity_entry.domain,
-                                    platform=DOMAIN,
-                                    unique_id=entity_entry.unique_id,
-                                    config_entry=self.entry,
-                                    device_id=new_device.id,
-                                )
-                                _LOGGER.debug(
-                                    "已更新实体 %s 的配置条目关联", entity_id
-                                )
-                            break
-
-        for device_sn in device_sns:
-            device = get_device_by_sn(device_registry, device_sn)
-            if device:
-                await self._notify_device_added_callbacks(
-                    device_sn, device.name, DEVICE_TYPE_WINDOW_OPENER
-                )
-
-    async def _get_gateway_devices_from_registry(self, gateway_sn):
-        """从设备注册表中获取网关的设备信息（即使不在线）"""
-        device_registry = await self._get_device_registry()
-        gateway_devices = []
-        
-        from .utils import iter_devices
-        all_devices = iter_devices(device_registry)  # v1.7.28：双形态兼容遍历
-        _LOGGER.info("开始查找网关 %s 的设备，总设备数: %d", gateway_sn, len(all_devices))
-        # v1.6.12（第五轮审计 #6，本簇影响最大的一处）：原按恒 None 的
-        # getattr(device, <不存在的属性名>) 匹配 (DOMAIN, sn) 元组——该属性/值形态
-        # 均不存在于 DeviceEntry，本函数永远返回空表，迁移快照、转移实体
-        # （_transfer_entities_complete 依赖此清单）、跨网关冲突通知的设备
-        # 获取全部静默落空。改为解析网关设备 id 后按 via_device_id 比对
-        gateway_reg_device = get_device_by_sn(device_registry, gateway_sn)
-        if gateway_reg_device is None:
-            _LOGGER.debug("网关 %s 尚无注册表条目，无子设备可查", gateway_sn)
-            return gateway_devices
-        from .utils import get_via_device_id
-        gateway_device_id = gateway_reg_device.id
-
-        # 使用生成器表达式和内置函数优化查找过程
-        for device in all_devices:
-            # 检查设备是否有此集成的标识符
-            device_sn = next(
-                (identifier[1] for identifier in device.identifiers if identifier[0] == DOMAIN),
-                None
-            )
-
-            # 只有当设备有此集成的标识符且不是网关本身时才处理
-            if device_sn and device_sn != gateway_sn:
-                # 检查设备是否关联到指定网关
-                if get_via_device_id(device) == gateway_device_id:
-                    gateway_devices.append(device_sn)
-                    _LOGGER.info("找到关联到网关 %s 的设备: %s", gateway_sn, device_sn)
-        
-        _LOGGER.info("网关 %s 共找到 %d 个设备", gateway_sn, len(gateway_devices))
-        return gateway_devices
-    
-    def _find_device_record(self, device_sn: str):
-        """跨所有已加载条目的 manager 缓存查一条设备记录（找不到返回 None）。
-
-        审计 2026-09-30 B-3 配套：迁移校验读的是"归属旧网关"的设备，而校验跑在
-        新网关 manager 上——`self.devices` 里没有它们，必须有聚合入口。
-        """
-        for _entry_id, data in list(self.hass.data.get(DOMAIN, {}).items()):
-            if not isinstance(data, dict):
-                continue
-            other = data.get("device_manager")
-            if other is None:
-                continue
-            try:
-                rec = other.devices.get(device_sn)
-            except Exception:  # noqa: BLE001 - 校验绝不因查表抛错
-                continue
-            if rec:
-                return rec
-        return None
-
-    async def _validate_migration(self, old_gateway_devices, new_gateway_sn):
-        """验证设备兼容性和容量"""
-        validation_result = {
-            "valid": True,
-            "errors": [],
-            "warnings": []
-        }
-        
-        # 1. 验证设备类型兼容性
-        # 审计 2026-09-30 B-3（v1.6.12 审计 #6"恒 None 死分支"同族）：本函数跑在
-        # **新**网关的 manager 上（services.py:397 new_manager.safe_migrate_devices），
-        # 而 old_gateway_devices 来自 _get_gateway_devices_from_registry(旧 SN)——
-        # 这些 SN 按定义不在 self.devices 里，`self.devices.get(...)` 恒 None，
-        # ⇒ 整条"仅支持开窗器"校验从未生效（容量/SN 格式两项仍生效，只有这条静默失效）。
-        # 改为跨条目聚合查（谁缓存了这个 SN 就问谁），查不到仍按放行处理——
-        # 旧网关条目可能已卸载，把它升级成硬错误会新拦掉本来能成的迁移。
-        # 审计 2026-10-05 B-3 补口（v1.7.56 只修了一半）：判据不能读 `"type"`——
-        # `add_device` 按产品口径把它强制成开窗器，于是 `!= 开窗器` **恒假**，
-        # 查表管道接通之后校验依然一次都没生效过。改读上报原值 `reported_type`
-        # （只有 legacy `device_discovery` 分支会带来非开窗器值）；缺该键（HA 重启后
-        # 由注册表回填、或上报本来就只给常量）仍按放行处理，与上面同一 fail-open 口径。
-        for device_sn in old_gateway_devices:
-            device_info = self._find_device_record(device_sn)
-            reported = (device_info or {}).get("reported_type") \
-                or (device_info or {}).get("type")
-            if device_info and reported and reported != DEVICE_TYPE_WINDOW_OPENER:
-                error = f"设备 {device_sn} 类型不兼容，仅支持开窗器"
-                _LOGGER.error(error)
-                validation_result["errors"].append(error)
-                validation_result["valid"] = False
-            elif device_info is None:
-                _LOGGER.debug("设备 %s 不在任何网关缓存中，类型校验按放行处理", device_sn)
-            elif not device_info.get("reported_type"):
-                _LOGGER.debug("设备 %s 无上报原值可判（回填/重启后丢失），类型校验按放行处理",
-                              device_sn)
-        
-        # 2. 验证新网关容量
-        new_gateway_devices_count = self._count_gateway_devices(new_gateway_sn)
-        total_devices_after_migration = new_gateway_devices_count + len(old_gateway_devices)
-        
-        from .const import MAX_DEVICES_PER_GATEWAY
-        if total_devices_after_migration > MAX_DEVICES_PER_GATEWAY:
-            error = f"新网关容量不足，迁移后设备数 {total_devices_after_migration} 超过最大限制 {MAX_DEVICES_PER_GATEWAY}"
-            _LOGGER.error(error)
-            validation_result["errors"].append(error)
-            validation_result["valid"] = False
-        
-        # 3. 验证设备SN格式合法性
-        invalid_device_sns = []
-        import re
-        for device_sn in old_gateway_devices:
-            if not re.match(r'^[a-zA-Z0-9]+$', device_sn) or len(device_sn) < 10:
-                invalid_device_sns.append(device_sn)
-        
-        if invalid_device_sns:
-            error = f"发现 {len(invalid_device_sns)} 个设备SN格式无效"
-            _LOGGER.error(error)
-            validation_result["errors"].append(error)
-            validation_result["valid"] = False
-        
-        # 4. 检查设备是否已被手动删除
-        manually_removed_devices = []
-        for device_sn in old_gateway_devices:
-            if device_sn in self._manually_removed_devices:
-                manually_removed_devices.append(device_sn)
-        
-        if manually_removed_devices:
-            warning = f"发现 {len(manually_removed_devices)} 个设备已被手动删除，将被跳过"
-            _LOGGER.warning(warning)
-            validation_result["warnings"].append(warning)
-        
-        return validation_result
-    
-    async def _transfer_all_entities(self, old_gateway_sn, new_gateway_sn):
-        """转移所有实体从旧网关到新网关"""
-        # 使用新的完整实体转移方法
-        await self._transfer_entities_complete(old_gateway_sn, new_gateway_sn)
-    
-    async def _update_config_entries(self, old_gateway_sn, new_gateway_sn):
-        """更新配置条目"""
-        # 更新配置条目的逻辑
-        # 例如：更新设备到网关映射表等
-        _LOGGER.info("更新配置条目，旧网关: %s, 新网关: %s", old_gateway_sn, new_gateway_sn)
-        
-        # 注意：设备到网关映射表的更新已经在 _transfer_entities_complete 方法中完成
-        # 这里不需要重复更新，避免性能问题
-    
-    async def _cleanup_old_gateway(self, old_gateway_sn):
-        """清理旧网关"""
-        _LOGGER.info("开始清理旧网关: %s", old_gateway_sn)
-        
-        # 清理旧网关的逻辑
-        # 例如：清理旧网关的设备关联、实体等
-        
-        # 清理设备到网关映射表中的旧网关映射 - 注意：只清理未迁移的设备
-        if DEVICE_TO_GATEWAY_MAPPING in self.hass.data[DOMAIN]:
-            device_to_gateway_mapping = self.hass.data[DOMAIN][DEVICE_TO_GATEWAY_MAPPING]
-            old_gateway_devices = await self._get_gateway_devices_from_registry(old_gateway_sn)
-            
-            for device_sn in old_gateway_devices:
-                if device_sn in device_to_gateway_mapping and device_to_gateway_mapping[device_sn].lower() == old_gateway_sn.lower():
-                    del device_to_gateway_mapping[device_sn]
-                    _LOGGER.info("已清理设备 %s 的旧网关映射", device_sn)
-            self._save_device_to_gateway_mapping()
-        
-        # 清理旧网关设备本身
-        try:
-            from .utils import call_registry_method as _call_reg
-            device_registry = await self._get_device_registry()
-            old_gateway_device = get_device_by_sn(device_registry, old_gateway_sn)
-            
-            if old_gateway_device:
-                # 从设备注册表中删除旧网关设备（v1.6.3 收口：经 call_registry_method）
-                await _call_reg(device_registry.async_remove_device, old_gateway_device.id)
-                _LOGGER.info("已从设备注册表中删除旧网关: %s", old_gateway_sn)
-        except Exception as e:
-            _LOGGER.error("删除旧网关设备失败: %s", e)
-    
-    async def safe_migrate_devices(self, old_gateway_sn, new_gateway_sn):
-        """安全的设备迁移流程（支持旧网关不在线）"""
-        _LOGGER.info("开始安全迁移流程，旧网关: %s, 新网关: %s", old_gateway_sn, new_gateway_sn)
-        
-        # 1. 验证新网关存在（迁移是零 MQTT 的本地操作：
-        #    仅修改注册表/映射/实体，不依赖网关通信）。
-        #    新网关未收到首次上报（未上线）时也允许迁移，实体在其上线后自动恢复。
-        if not await self._check_gateway_online(new_gateway_sn):
-            _LOGGER.warning(
-                "新网关 %s 当前未上报（可能未上线），仍继续执行本地迁移",
-                new_gateway_sn,
-            )
-        
-        # 2. 获取旧网关的设备信息（即使不在线）
-        old_gateway_devices = await self._get_gateway_devices_from_registry(old_gateway_sn)
-        
-        if not old_gateway_devices:
-            _LOGGER.info("旧网关 %s 没有设备需要迁移", old_gateway_sn)
-            return True, []
-        
-        # 3. 验证设备兼容性和容量
-        validation_result = await self._validate_migration(
-            old_gateway_devices, new_gateway_sn
-        )
-        
-        if not validation_result["valid"]:
-            raise Exception(f"迁移验证失败: {validation_result['errors']}")
-        
-        # 4. 创建迁移快照，用于回滚
-        snapshot = await self._create_migration_snapshot(old_gateway_sn)
-        
-        # 5. 执行迁移（使用数据库事务或回滚机制）
-        try:
-            # 5.1 转移实体（包括更新设备via_device和映射表）
-            await self._transfer_all_entities(old_gateway_sn, new_gateway_sn)
-            
-            # 5.2 更新配置条目
-            await self._update_config_entries(old_gateway_sn, new_gateway_sn)
-            
-            _LOGGER.info("安全迁移流程完成，成功迁移 %d 个设备", len(old_gateway_devices))
-            return True, old_gateway_devices
-            
-        except Exception as e:
-            # 6. 回滚机制
-            _LOGGER.error("迁移失败，执行回滚: %s", e)
-            await self._rollback_migration(snapshot)
-            raise
-    
-    async def _rollback_migration(self, snapshot):
-        """执行迁移回滚"""
-        _LOGGER.info("执行迁移回滚，快照: %s", snapshot)
-        
-        # 这里可以实现真正的回滚逻辑
-        # 例如：恢复设备到网关映射表、恢复设备关联等
-        
-        # 1. 从快照中获取旧网关SN
-        old_gateway_sn = snapshot.get("old_gateway_sn")
-        
-        if not old_gateway_sn:
-            _LOGGER.error("快照中缺少旧网关SN，无法回滚")
-            return False
-        
-        # 2. 查找旧网关的 config_entry_id（回滚时必须使用旧网关的 entry_id，
-        #    而非 self.entry.entry_id 即新网关的 entry_id，否则设备关联不一致）
-        old_gateway_entry_id = None
-        for entry in self.hass.config_entries.async_entries(DOMAIN):
-            if entry.data.get(CONF_GATEWAY_SN, "").lower() == old_gateway_sn.lower():
-                old_gateway_entry_id = entry.entry_id
-                break
-
-        if not old_gateway_entry_id:
-            _LOGGER.warning("旧网关 %s 的配置条目不存在，回滚时无法恢复 config_entry_id，"
-                           "将使用新网关的 entry_id 作为回退", old_gateway_sn)
-            old_gateway_entry_id = self.entry.entry_id
-
-        # 3. 恢复设备到旧网关：只回滚快照中记录的旧网关设备，
-        #    绝不触碰新网关迁移前本来就有的设备（原实现遍历"所有 via 新网关的设备"，
-        #    会把新网关原有设备也改绑到旧网关，导致设备"消失"）
-        old_gateway_devices = snapshot.get("old_gateway_devices", [])
-        if not old_gateway_devices:
-            _LOGGER.warning("快照中无设备记录，跳过设备回滚（映射表仍会尝试恢复）")
-
-        try:
-            device_registry = await self._get_device_registry()
-
-            for device_sn in old_gateway_devices:
-                # 在注册表中定位该设备（identifiers 精确匹配）
-                device = get_device_by_sn(device_registry, device_sn)
-                if not device:
-                    _LOGGER.warning("回滚时未找到设备 %s，跳过", device_sn)
-                    continue
-
-                # 恢复设备关联到旧网关：使用旧网关的 config_entry_id 和宿主归属
-                # v1.6.3 收口：registry 写操作一律经 call_registry_method
-                # v1.7.31（现场实锤 F-B）：via_device 入参弃用改 via_device_id
-                from .utils import call_registry_method as _call_reg, via_device_kwargs
-                await _call_reg(
-                    device_registry.async_get_or_create,
-                    config_entry_id=old_gateway_entry_id,
-                    identifiers={(DOMAIN, device_sn)},
-                    name=device.name,
-                    manufacturer=MANUFACTURER,
-                    model=device.model,
-                    **via_device_kwargs(device_registry, old_gateway_sn)
-                )
-                _LOGGER.info("已回滚设备 %s 到旧网关 %s (entry_id=%s)",
-                             device_sn, old_gateway_sn, old_gateway_entry_id)
-
-            # 4. 恢复设备到网关映射表（只恢复快照中的设备，同样不触碰新网关原有设备）
-            if DEVICE_TO_GATEWAY_MAPPING in self.hass.data[DOMAIN]:
-                device_to_gateway_mapping = self.hass.data[DOMAIN][DEVICE_TO_GATEWAY_MAPPING]
-
-                for device_sn in old_gateway_devices:
-                    device_to_gateway_mapping[device_sn] = old_gateway_sn
-                    _LOGGER.info("已恢复设备 %s 的网关映射到旧网关", device_sn)
-                self._save_device_to_gateway_mapping()
-            
-            _LOGGER.info("迁移回滚完成")
-            return True
-            
-        except Exception as e:
-            _LOGGER.error("回滚失败: %s", e)
-            return False

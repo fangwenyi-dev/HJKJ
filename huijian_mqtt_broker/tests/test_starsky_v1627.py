@@ -47,9 +47,14 @@ class TestDesignTokens:
     def test_purple_confined_to_ambient(self):
         """紫只允许出现在氛围底色层；按钮/图标前景禁紫（标准原话）。"""
         code = _code(CSS)
-        tilt = re.search(r"\.btn-tilt \{[^}]*\}", code).group(0)
-        assert "#8b5cf6" not in tilt and "#6366f1" not in tilt and \
-            "#818cf8" not in tilt, "内倒按钮禁紫（v1.6.26 旧紫渐变回潮）"
+        # v2.5.3：.btn-tilt 是 v2.0.6 之后无人引用的死类（内倒按钮现用 .ctrl-btn.tilt），
+        # 随死 CSS 删除。改为检查当前内倒/主控按钮真正用的 .ctrl-btn 规则禁紫。
+        assert ".btn-tilt" not in code, ".btn-tilt 死样式回潮（当前内倒是 .ctrl-btn）"
+        blocks = re.findall(r"\.ctrl-btn[^{}]*\{[^}]*\}", code)
+        assert blocks, "缺 .ctrl-btn 样式（内倒/开关/暂停按钮的当前样式）"
+        for block in blocks:
+            assert "#8b5cf6" not in block and "#6366f1" not in block and \
+                "#818cf8" not in block, "内倒/主控按钮禁紫（v1.6.26 旧紫渐变回潮）"
 
 
 class TestLayerArchitecture:

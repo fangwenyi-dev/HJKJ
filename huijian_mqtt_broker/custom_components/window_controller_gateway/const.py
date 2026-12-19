@@ -20,7 +20,6 @@ DEFAULT_DEBUG_LOGGING: Final = False
 # ==================== 服务相关 ====================
 SERVICE_START_PAIRING: Final = "start_pairing"
 SERVICE_REFRESH_DEVICES: Final = "refresh_devices"
-SERVICE_MIGRATE_DEVICES: Final = "migrate_devices"
 SERVICE_RENAME_DEVICE: Final = "rename_device"
 SERVICE_TRANSFER_DEVICE: Final = "transfer_device"
 
@@ -159,7 +158,6 @@ SCAN_INTERVAL: Final = 300
 GATEWAY_READY_DELAY: Final = 1
 GATEWAY_CHECK_INTERVAL: Final = 30
 INITIAL_RETRY_DELAY: Final = 5
-RESTART_DELAY: Final = 1
 GATEWAY_PAIRING_TIMEOUT: Final = 60
 GATEWAY_CONNECT_TIMEOUT: Final = 10      # 配置流程中等待网关首次上报的最长时间（秒）
 SLIDER_DEBOUNCE_SECONDS: Final = 1       # 速度/力度滑动条防抖：停止拖动 N 秒后才发送命令

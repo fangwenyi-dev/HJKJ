@@ -370,11 +370,8 @@ body {
 .btn-success:hover { box-shadow: 0 4px 14px rgba(52, 211, 153, .4); }
 .btn-danger { background: linear-gradient(180deg, #f87171, #dc2626); color: #fff; box-shadow: 0 2px 10px rgba(248, 113, 113, .28); }
 .btn-danger:hover { box-shadow: 0 4px 14px rgba(248, 113, 113, .4); }
-.btn-warn { background: linear-gradient(180deg, #fbbf24, #d97706); color: #241703; box-shadow: 0 2px 10px rgba(245, 158, 11, .28); }
-.btn-warn:hover { box-shadow: 0 4px 14px rgba(245, 158, 11, .4); }
 .btn-slate { background: rgba(255, 255, 255, .08); color: var(--text-secondary); border-color: var(--card-border); }
 /* 内倒/平开：青蓝主系（禁紫作前景） */
-.btn-tilt { background: linear-gradient(180deg, var(--accent), var(--primary-dark)); color: #fff; box-shadow: 0 2px 10px rgba(6, 182, 212, .3); }
 .btn-mode-a { background: linear-gradient(180deg, #475569, #334155); color: #fff; }
 .btn-mode-b { background: linear-gradient(180deg, #334155, #1e293b); color: #cbd5e1; }
 .btn-sm { padding: 8px 14px; font-size: 12px; min-height: 36px; border-radius: 9px; }
@@ -510,7 +507,6 @@ body {
 }
 .device-actions { display: flex; gap: 4px; flex-shrink: 0; }
 .device-actions .btn-sm { padding: 0 10px; font-size: 11px; min-height: var(--ctl-sm); }
-.control-section { display: flex; flex-direction: column; gap: 8px; }
 .control-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 /* v2.0.0：主控键并入党标尺（--ctl-md）。旧版 4 键在手机窄屏被压到
    min-width:54px 后仍撑满一行，按钮内文字贴着边；现在靠 padding + 定高
@@ -522,19 +518,14 @@ body {
 /* v1.6.30 用户令：开/关/停/内倒四键换透明——实心渐变色块改 ghost 描线
    （色彩语义由边框+文字色承载，玻璃层级只留瓷砖本体；hover 轻提亮可点感）。
    作用域限 .control-row，网关区配对/状态等按键不受影响 */
-.control-row .btn-success, .control-row .btn-danger,
-.control-row .btn-warn, .control-row .btn-tilt {
+.control-row .btn-success, .control-row .btn-danger {
     background: transparent; border: 1px solid currentColor; box-shadow: none;
 }
 .control-row .btn-success { color: #34d399; }
 .control-row .btn-danger  { color: #f87171; }
-.control-row .btn-warn    { color: #fbbf24; }
-.control-row .btn-tilt    { color: #22d3ee; }
-.control-row .btn-success:hover, .control-row .btn-danger:hover,
-.control-row .btn-warn:hover, .control-row .btn-tilt:hover {
+.control-row .btn-success:hover, .control-row .btn-danger:hover {
     background: rgba(255, 255, 255, .06); filter: none;
 }
-.section-label { font-size: 10px; color: var(--text-secondary); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 2px; }
 
 /* ===== Sliders ===== */
 .slider-group { display: flex; flex-direction: column; gap: 7px; }
@@ -847,8 +838,6 @@ details[open] > summary.card-title::before {
 }
 
 /* ===== v1.7.38 绑定码二维码 + 复制按钮（v1.7.39 用户令：从页头挪进「远程控制」卡右侧）===== */
-.hub-row { display: flex; gap: 16px; align-items: flex-start; }
-.hub-main { flex: 1 1 auto; min-width: 0; }
 .hub-qr {
     flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: 6px;
     padding: 10px; border-radius: 12px; cursor: pointer;
@@ -867,7 +856,6 @@ details[open] > summary.card-title::before {
     letter-spacing: 3px; color: #0f172a; font-variant-numeric: tabular-nums;
 }
 @media (max-width: 720px) {
-    .hub-row { flex-direction: column; align-items: stretch; }
     .hub-qr { align-self: center; }
     .hub-qr-box { width: 160px; height: 160px; }
 }
@@ -1182,7 +1170,6 @@ body.sheet-locked { overflow: hidden; }
 .card-title { font-size: 11px; letter-spacing: .07em; color: var(--text-secondary); margin-bottom: 10px; }
 .card-title::before { width: 3px; height: 12px; box-shadow: none; }
 
-.status-card { background: rgba(12,33,56,.56); border: 1px solid rgba(255,255,255,.11); border-radius: 22px; padding: 17px 18px 15px; box-shadow: var(--shadow); }
 .status-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 13px; }
 .status-top h2 { font-size: 18px; line-height: 1.2; font-weight: 700; letter-spacing: -.03em; }
 .status-top p { font-size: 12px; line-height: 1.45; color: var(--text-secondary); margin-top: 4px; }
@@ -1190,7 +1177,6 @@ body.sheet-locked { overflow: hidden; }
 .pill.ok { color: #6ee7b7; background: rgba(52,211,153,.11); border-color: rgba(52,211,153,.18); }
 .pill.warn { color: #fcd34d; background: rgba(251,191,36,.11); border-color: rgba(251,191,36,.18); }
 .pill.bad { color: #fca5a5; background: rgba(248,113,113,.11); border-color: rgba(248,113,113,.18); }
-.pill.neutral { color: var(--text-secondary); background: rgba(255,255,255,.055); border-color: rgba(255,255,255,.09); }
 .status-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 7px; }
 .status-item { padding: 9px 10px; border-radius: 13px; background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.06); gap: 8px; }
 .status-item:hover { transform: none; box-shadow: none; background: rgba(255,255,255,.045); }
@@ -1291,7 +1277,6 @@ body.sheet-locked { overflow: hidden; }
     .icon-btn { width: 44px; height: 44px; }
     .layout { gap: 14px; }
     .main { gap: 15px; }
-    .status-card { padding: 14px 13px 13px; border-radius: 20px; }
     .status-top { margin-bottom: 10px; }
     .status-top h2 { font-size: 16px; }
     .status-grid { grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -1361,9 +1346,6 @@ body.sheet-locked { overflow: hidden; }
 #gatewayContainer .gateway-count {
     display: inline-block; margin-top: 4px; margin-left: 6px;
     color: rgba(148, 163, 184, .78); font-size: 10px;
-}
-#gatewayContainer .gateway-loading {
-    flex: 1 1 100%; padding: 22px 10px;
 }
 .gw-tile-side { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .gw-tile-side .badge { font-size: 10.5px; padding: 3px 8px; }
@@ -1523,7 +1505,7 @@ body.sheet-locked { overflow: hidden; }
 }
 
 /* v2.0.5：状态卡保留旧 class 契约（测试钉住 card-flush card-dense），
-   用 id 承载新材质；pill-neutral 与 pill.neutral 同款（旧 HTML 用连字符）。 */
+   用 id 承载新材质。 */
 #statusCard {
     background: rgba(12,33,56,.56); border: 1px solid rgba(255,255,255,.11);
     border-radius: 22px; padding: 17px 18px 15px; box-shadow: var(--shadow);
@@ -1690,7 +1672,6 @@ body.sheet-locked { overflow: hidden; }
 .rail > .card, .rail > details { background: linear-gradient(160deg, rgba(12, 33, 56, .94), rgba(10, 26, 48, .92)); }
 .header { background: linear-gradient(180deg, rgba(7, 20, 38, .97), rgba(7, 20, 38, .86) 72%, rgba(7, 20, 38, 0)); }
 .icon-btn { background: rgba(255, 255, 255, .09); }
-.status-card { background: linear-gradient(160deg, rgba(12, 33, 56, .95), rgba(10, 26, 48, .93)); }
 .gateway-header { background: rgba(255, 255, 255, .06); }
 .device-item { background: linear-gradient(160deg, rgba(255, 255, 255, .085), rgba(255, 255, 255, .045)); }
 

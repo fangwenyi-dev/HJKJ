@@ -164,7 +164,9 @@ def test_copy_button_wired_with_fallback():
 def test_css_hidden_rule_and_touchable_size():
     assert re.search(r"\.hub-qr\[hidden\]\s*\{\s*display:\s*none", CSS), \
         ".hub-qr 缺 [hidden] 复位（自带 display:flex 会盖掉 hidden 属性）"
-    assert re.search(r"\.hub-row\s*\{[^}]*display:\s*flex", CSS), "缺 .hub-row 两栏布局（二维码会掉到下一行）"
+    # v2.0.6 起远程控制卡改为单列（统计→绑定码→二维码→说明），.hub-row 已无
+    # HTML/JS 引用；v2.5.3 删掉该死样式后不许再回潮（旧布局会把正文挤成 2~3 字/行）。
+    assert not re.search(r"\.hub-row\b", CSS), ".hub-row 旧两栏死样式回潮"
     m = re.search(r"\.hub-qr-box\s*\{([^}]*)\}", CSS)
     assert m, "缺 .hub-qr-box 样式"
     w = int(re.search(r"width:\s*(\d+)px", m.group(1)).group(1))
