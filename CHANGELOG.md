@@ -3,6 +3,21 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.5.4] - 2026-12-19 · 按用户定案撤销默认令牌闸（全屋含门锁照常允许）
+
+- **用户定案（2026-12-19）**：小程序 WS 令牌就用默认值，否则全屋智能其他用不了；
+  **门锁 lock/unlock 在默认令牌下也必须允许**。
+- 撤销 v2.5.2 整层 `default_token_required` 闸：`_cmd_ha_control`（全屋设备，
+  含 `lock.*` 的 lock/unlock）与 `_cmd_scene_exec`（场景/快捷）在默认/空令牌下
+  照常放行，与 v2.5.1 行为一致；开窗器 `control`、云端 hub 通道不变。
+  删除 `_default_token_home_control_denied` / `_default_token_lock_control_denied`。
+- 测试重写：默认/空令牌允许 ha_control、lock/unlock、scene_exec；缺字段仍
+  missing fields；自定义令牌照常；`test_audit_2026_12_19_backend_fixes.py` 38 passed。
+- 安全说明：默认令牌公开的 LAN 信任模型见 README；不设 token 闸后同网段可控制
+  全屋设备（含门锁），这是用户明确接受的产品取舍；要收紧仍改成自定义令牌。
+- 小程序 v1.6.6 中 `default_token_required` 的专属文案保留为不可达兜底（不再返回该码），
+  本次不改小程序。
+
 ## [2.5.3] - 2026-12-19 · P2/P3 结构清理批：W10 焦点重建 / 死代码清理 / ha_overview 抽取
 
 ### Web W10：不再为任一状态变化整片重建

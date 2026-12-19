@@ -57,10 +57,10 @@ def _entry(handler=None, dm=None):
             "mqtt_handler": handler or _Handler(), "device_manager": dm or _DM()}
 
 
-# ==================== H-1：默认/空令牌禁用全屋控制 ====================
-class TestDefaultTokenBlocksHomeControl:
+# ==================== H-1：默认/空令牌仍可全屋（仅门锁拒绝） ====================
+class TestDefaultTokenHomeControl:
     @pytest.mark.parametrize("token", [DEFAULT_WS_GATEWAY_TOKEN, ""])
-    def test_ha_control_blocked(self, monkeypatch, token):
+    def test_default_token_allows_ha_control(self, monkeypatch, token):
         called = []
 
         async def fake_control(*a, **k):
@@ -70,14 +70,12 @@ class TestDefaultTokenBlocksHomeControl:
         monkeypatch.setattr(ha_bridge, "async_control", fake_control)
         s = _server(token)
         out = asyncio.run(s.handle_json_message(
-            '{"cmd":"ha_control","entityId":"lock.front_door","action":"unlock"}'))
-        assert out == {"type": "ha_ack", "ok": False,
-                       "msg": "default_token_required",
-                       "entityId": "lock.front_door"}
-        assert called == [], "默认令牌下不得进入 ha_bridge 控制面"
+            '{"cmd":"ha_control","entityId":"light.a","action":"on"}'))
+        assert out == {"type": "ha_ack", "ok": True, "entityId": "light.a"}
+        assert called and called[0][1] == "light.a" and called[0][2] == "on"
 
     @pytest.mark.parametrize("token", [DEFAULT_WS_GATEWAY_TOKEN, ""])
-    def test_scene_exec_blocked(self, monkeypatch, token):
+    def test_default_token_allows_scene_exec(self, monkeypatch, token):
         called = []
 
         async def fake_control(*a, **k):
@@ -88,18 +86,45 @@ class TestDefaultTokenBlocksHomeControl:
         s = _server(token)
         out = asyncio.run(s.handle_json_message(
             '{"cmd":"scene_exec","id":"scene.guan_ying"}'))
-        assert out == {"type": "scene_ack", "ok": False,
-                       "msg": "default_token_required", "id": "scene.guan_ying"}
-        assert called == []
+        assert out == {"type": "scene_ack", "ok": True, "id": "scene.guan_ying"}
+        assert called and called[0][1] == "scene.guan_ying"
 
-    def test_gate_is_first_even_when_fields_missing(self):
+    @pytest.mark.parametrize("token", [DEFAULT_WS_GATEWAY_TOKEN, ""])
+    def test_default_token_allows_lock_and_unlock(self, monkeypatch, token):
+        """v2.5.4 用户定案：门锁也在默认令牌下放行，不做任何 token 闸。"""
+        called = []
+
+        async def fake_control(*a, **k):
+            called.append(a)
+            return True, ""
+
+        monkeypatch.setattr(ha_bridge, "async_control", fake_control)
+        s = _server(token)
+        for action in ("lock", "unlock"):
+            out = asyncio.run(s.handle_json_message(
+                '{"cmd":"ha_control","entityId":"lock.front_door","action":"%s"}' % action))
+            assert out == {"type": "ha_ack", "ok": True,
+                           "entityId": "lock.front_door"}
+        assert len(called) == 2, "默认令牌下门锁动作必须进入 ha_bridge 控制面"
+
+    def test_custom_token_allows_lock(self, monkeypatch):
+        async def fake_control(*a, **k):
+            return True, ""
+
+        monkeypatch.setattr(ha_bridge, "async_control", fake_control)
+        s = _server("custom-secret-token-1234567890")
+        out = asyncio.run(s.handle_json_message(
+            '{"cmd":"ha_control","entityId":"lock.front_door","action":"unlock"}'))
+        assert out == {"type": "ha_ack", "ok": True, "entityId": "lock.front_door"}
+
+    def test_missing_fields_still_missing(self):
         s = _server(DEFAULT_WS_GATEWAY_TOKEN)
         out = asyncio.run(s.handle_json_message('{"cmd":"ha_control"}'))
         assert out == {"type": "ha_ack", "ok": False,
-                       "msg": "default_token_required", "entityId": ""}
+                       "msg": "missing fields", "entityId": ""}
         out = asyncio.run(s.handle_json_message('{"cmd":"scene_exec"}'))
         assert out == {"type": "scene_ack", "ok": False,
-                       "msg": "default_token_required", "id": ""}
+                       "msg": "missing fields", "id": ""}
 
     def test_custom_token_allows_ha_and_scene(self, monkeypatch):
         async def fake_control(*a, **k):
@@ -122,7 +147,7 @@ class TestDefaultTokenBlocksHomeControl:
         assert out["type"] == "control_ack" and out["ok"] is True
         assert handler.sent == [("DEV1", "w_travel", "100")]
 
-    def test_default_token_denial_does_not_affect_unknown_cmd(self):
+    def test_unknown_cmd_still_unknown(self):
         s = _server(DEFAULT_WS_GATEWAY_TOKEN)
         out = asyncio.run(s.handle_json_message('{"cmd":"nope"}'))
         assert out == {"type": "error", "msg": "unknown command: nope"}

@@ -888,29 +888,14 @@ class WsGatewayServer:
         """对外入口：HA 侧状态变化（home_sync）也走这条，保证只有一种推法。"""
         self._push_home_snapshot()
 
-    def _default_token_home_control_denied(self) -> bool:
-        """全屋 HA 设备/场景控制是否因「默认令牌」被拒（v2.5.2 审计 H-1）。
-
-        WS 网关默认开启，默认握手令牌公开在仓库——同网段任何主机都能握手。
-        v2.4.0 起 `ha_control`/`scene_exec` 可操作的不止开窗器：全屋灯/空调/
-        窗帘/媒体，`ha_bridge._ACTIONS` 甚至放行 lock.unlock。故默认令牌（或
-        空串 = 不认证）下整面关闭全屋控制（含场景），只保留开窗器 `control`
-        的既有协议面（MQTT 2022 本就公开）；用户把令牌改成自定义值后自动放开。
-
-        云端 hub 通道（hub_client._handle_ha_cmd）走绑定成员鉴权，不套本闸。
-        """
-        token = self._token
-        return (not token) or token == DEFAULT_WS_GATEWAY_TOKEN
-
     async def _cmd_ha_control(self, msg: Dict[str, Any]) -> Dict[str, Any]:
-        """控制一台 HA 设备。
+        """控制一台 HA 设备。准入 = 本轮快照里出现过该 entity。
 
-        准入 = 令牌已自定义（非默认/非空，见上）+ 本轮快照里出现过该 entity。
+        v2.5.4 用户定案：默认/空 WS 令牌下照常允许全屋控制（含门锁
+        lock/unlock）——v2.5.2 的 default_token_required 闸全部撤销，
+        否则全屋智能（灯/空调/窗帘/媒体/场景/门锁）日常用不了。
+        LAN 信任模型仍是「家庭局域网」，默认令牌公开的既有披露见 README。
         """
-        if self._default_token_home_control_denied():
-            entity_id = msg.get("entityId")
-            return {"type": "ha_ack", "ok": False, "msg": "default_token_required",
-                    "entityId": entity_id if isinstance(entity_id, str) else ""}
         from . import ha_bridge
 
         entity_id = msg.get("entityId")
@@ -936,13 +921,8 @@ class WsGatewayServer:
     async def _cmd_scene_exec(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         """执行场景/快捷按钮：scene → scene.turn_on，input_button → press。
 
-        与 ha_control 同受「默认/空令牌禁用全屋控制」闸约束（v2.5.2 审计 H-1）：
-        场景会改一批实体状态，其爆炸半径不小于单台设备控制。
+        默认令牌下可用（v2.5.4 用户定案恢复全屋控制）。
         """
-        if self._default_token_home_control_denied():
-            scene_id = msg.get("id")
-            return {"type": "scene_ack", "ok": False, "msg": "default_token_required",
-                    "id": scene_id if isinstance(scene_id, str) else ""}
         from . import ha_bridge
 
         scene_id = msg.get("id")

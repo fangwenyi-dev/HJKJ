@@ -1,6 +1,6 @@
 # 慧尖 LoRa 网关一体化插件
 
-[![version](https://img.shields.io/badge/version-v2.5.3-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.5.3)
+[![version](https://img.shields.io/badge/version-v2.5.4-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.5.4)
 
 慧尖开窗器 LoRa 网关的 Home Assistant 一体化插件：**内置 Mosquitto Broker（端口 2022）+ mDNS 广播 + 网关集成 + 管理 Web UI + 小程序局域网直连**，装一个插件即可获得全部能力，无需再装官方 MQTT 加载项。
 
@@ -165,10 +165,10 @@ broker，单 broker 即全家桶，**无需共存桥**。
   或在小程序内改令牌（需先用当前令牌认证）。多台网关时直连监听只取第一个已启用条目的端口/令牌。
   改掉默认值后，同网段设备不再能
   用公开值握手；端口须保持 9001（小程序与固件恒拨该口）。
-  **v2.5.2 起：默认/空令牌只允许开窗器 `control`；全屋 HA 设备控制
-  （`ha_control`）与场景/快捷（`scene_exec`）会被拒并回
-  `default_token_required`。要恢复小程序 LAN 的全屋控制，必须在上面
-  「配置」里设一个非默认令牌，并在小程序内把令牌同步为同一个值。**
+  **v2.5.4 按用户定案：撤销 v2.5.2 的默认令牌闸——默认/空令牌下
+  `ha_control`（全屋设备，**含门锁 lock/unlock**）与 `scene_exec`（场景/快捷）
+  照常允许（否则全屋智能日常用不了）。安全边界仍是上面的局域网信任模型；
+  要收紧就在「配置」里换自定义令牌并两侧同步。**
 - **MQTT 凭据那一侧不可收紧**（固件内置，改了自家网关会被挡在门外）。要隔离
   请从网络层做：把网关与用户设备放在同一 VLAN/专用 SSID，禁止访客网段访问
   2022 与 9001。
