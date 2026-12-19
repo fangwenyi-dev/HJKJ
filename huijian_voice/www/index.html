@@ -16,8 +16,8 @@
      v1.0.42 的 #1d1750「过紫」与更早 #030712「过黑」均已作废，勿回潮 -->
 <meta name="theme-color" content="#071426">
 <title>慧尖HA语音插件</title>
-<link rel="stylesheet" href="css/huijian.css?v=1.7.7">
-<link rel="stylesheet" href="css/voice.css?v=1.7.7">
+<link rel="stylesheet" href="css/huijian.css?v=1.7.8">
+<link rel="stylesheet" href="css/voice.css?v=1.7.8">
 </head>
 <body>
 <!-- 「星辰大海」背景层（与网关加载项同一设计标准/同一固定种子＝同一片天）：
@@ -85,6 +85,7 @@
           <option value="sensevoice">SenseVoice-Small · 中英粤（小体积可选，离线整句）</option>
         </select></div>
     </div>
+    <div id="sttEnvHint" class="hint" style="display:none;color:#e6a23c;margin-top:6px"></div>
     <div id="sttCloudBox" style="display:none">
       <div class="hj-row"><div style="flex:1 1 100%"><label class="hj-field">平台预设（选完只需粘贴 API Key）</label><select id="stt_preset"></select></div></div>
       <div id="stt_preset_hint" class="hint" style="display:none"></div>
@@ -195,6 +196,7 @@
       <div><label><input id="req_token" type="checkbox" style="width:auto"> 设备连接强制校验 token（默认关=局域网免配直连）</label></div>
       <div style="flex:0 1 180px"><label class="hj-field">空闲 N 分钟卸载模型（0=常驻）</label><input id="unload" type="number" min="0"></div>
     </div>
+    <div id="unloadEnvHint" class="hint" style="display:none;color:#e6a23c;margin-top:6px"></div>
     <label class="hj-field">兜底话术（未理解时播报）</label><input id="fallback">
     <div class="hint" style="margin-top:10px">
       <button class="act" id="saveBtn">保存设置</button>
@@ -320,7 +322,7 @@
 
 <script>
 "use strict";
-const CURRENT_VERSION = "1.7.7";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
+const CURRENT_VERSION = "1.7.8";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
 // 音色表 = kokoro-multi-lang-v1_1 官方 103 sid 全表（k2-fsa docs sid 表实证；
 // 标注=对用户上传试听样本的 CAM++ 声纹溯源榜：v1_1 不含晓晓/云扬，
 // sid18=zf_026 女声最似晓晓(0.454 全场最近)，sid81=zm_055 最似云扬）
@@ -518,9 +520,39 @@ function wirePresets(){
   });
 }
 let S = null;
+let _envOverrideKeys = [];
+/* v1.7.8（V-11）：后端 Settings.masked() 的 `_env_override_keys`（dotted key 数组）说明
+   哪些项当前被 Supervisor options（run.sh 导出的环境变量）覆盖；masked 里对应的值
+   已是运行期覆盖值。这些键只读展示，不参与保存（保存体是显式字段，不展开 S）。 */
+const ENV_OVERRIDE_FIELDS = {
+  "stt.provider": { el: "#sttEnvHint", label: "STT 引擎" },
+  "power.unload_when_idle_min": { el: "#unloadEnvHint", label: "空闲卸载分钟" },
+};
+function envOverrideNames(){
+  return (Array.isArray(_envOverrideKeys) ? _envOverrideKeys : [])
+    .map(k => ENV_OVERRIDE_FIELDS[k] ? ENV_OVERRIDE_FIELDS[k].label : String(k));
+}
+function renderEnvOverrideHints(){
+  const keys = Array.isArray(_envOverrideKeys) ? _envOverrideKeys : [];
+  Object.keys(ENV_OVERRIDE_FIELDS).forEach(function(k){
+    const cfg = ENV_OVERRIDE_FIELDS[k], el = $(cfg.el);
+    if (!el) return;
+    if (keys.indexOf(k) < 0) { el.style.display = "none"; el.textContent = ""; return; }
+    let cur = "";
+    if (k === "stt.provider" && S && S.stt) {
+      cur = String(S.stt.provider || "").startsWith("cloud") ? "云端" : "本地";
+    } else if (k === "power.unload_when_idle_min" && S && S.power) {
+      cur = String(S.power.unload_when_idle_min ?? 0) + " 分钟";
+    }
+    el.textContent = "⚠ " + cfg.label + "该值由加载项配置覆盖，面板显示为当前生效值"
+      + (cur ? "（当前：" + cur + "）" : "") + "；在此保存不会改变 Supervisor 配置。";
+    el.style.display = "";
+  });
+}
 async function loadSettings(){
   try { S = await api("/api/settings"); } catch(e){ toast("读取设置失败："+e.message); return; }
-  _kokoroSid = String(S.tts.sid ?? KOKORO_DEFAULT_SID);   // Kokoro 档的选择；音色表由 syncBoxes() 按引擎重建
+  // v1.7.8（V-11）：旧后端没有该字段 → 正常隐藏提示。
+  _envOverrideKeys = Array.isArray(S._env_override_keys) ? S._env_override_keys.map(String) : [];
   $("#tts_speed").value = S.tts.speed ?? 1.25;
   $("#stt_provider").value = String(S.stt.provider||"").startsWith("cloud") ? "cloud" : "local_paraformer";
   // v1.0.99+ 本地模型切换（stt.local_model：firered_ctc|firered_aed|sensevoice）：
@@ -540,6 +572,16 @@ async function loadSettings(){
     : ["local_kokoro","local_matcha","local_melo"].includes(S.tts.provider) ? S.tts.provider : "local_melo";
   if (S.tts.provider && !["local_kokoro","local_matcha","local_melo","cloud","cloud_openai_compat"].includes(S.tts.provider))
     toast("tts.provider 值 "+S.tts.provider+" 未知，已按默认档 local_melo 显示（与后端回落一致）；保存将写入下拉框选项");
+  // v1.7.8（V-5）：只有载入时已是 Kokoro 档，存盘的 tts.sid 才是 Kokoro 的选择。
+  // Melo/Matcha/云档的 sid（默认 0，恰是 Kokoro 的英文 af_maple）不得污染 _kokoroSid；
+  // 非 Kokoro 档载入一律回到后台默认嗓 zf_044。Kokoro→别的档→切回的保留由
+  // renderVoiceTable 的 was===TTS_SID_OWNER 分支负责（同一设置页会话内的切换）。
+  const _savedSid = S.tts.sid == null ? "" : String(S.tts.sid);
+  _kokoroSid = ($("#tts_provider").value === TTS_SID_OWNER && _savedSid !== "")
+    ? _savedSid : String(KOKORO_DEFAULT_SID);
+  // 上一次渲染可能停在 Kokoro（未保存的切档）：清掉引擎标记，避免 renderVoiceTable 把
+  // 旧 DOM 选择当成"离开 Kokoro 时的选择"写回 _kokoroSid，盖掉刚载入的后台值。
+  $("#tts_sid").dataset.eng = "";
   $("#stt_cloud_base").value = S.stt.cloud?.base_url||""; $("#stt_cloud_model").value = S.stt.cloud?.model||"";
   // v1.2.9：0/未配置＝后端按模型表自动带率（表唯一源，面板不抄第二份）
   $("#stt_cloud_rate").value = S.stt.cloud?.sample_rate||0;
@@ -568,6 +610,7 @@ async function loadSettings(){
   $("#unload").value = S.power?.unload_when_idle_min ?? 0;
   $("#fallback").value = S.dialog?.fallback_text||"";
   syncBoxes(); syncNluWarn();
+  renderEnvOverrideHints();
 }
 function syncBoxes(){
   $("#sttCloudBox").style.display = $("#stt_provider").value==="cloud"?"":"none";
@@ -625,6 +668,8 @@ async function refreshVoicesPanel() {      // 只服务 Kokoro 档（其余档�
   [...sid.options].forEach(o => { if (o.dataset.custom) o.remove(); });
   try {
     const v = _tvmeta = await api("/api/tts/voices");
+    // await 期间用户可能已切到别的引擎档：旧刷新不得把自定义项/选中值塞进别档的表。
+    if (sid.dataset.eng !== TTS_SID_OWNER) return;
     const bad = (v.preview || []).filter(p => !p.valid);
     (v.preview || []).filter(p => p.valid).forEach(p => {
       const o = new Option(`\u{1F3A4} ${p.name}（自定义 sid${p.sid}）`, p.name);
@@ -785,7 +830,11 @@ $("#saveBtn").onclick = async ()=>{
   if(!$("#nlu_creation").checked && !llmReady()){
     if(!confirm("大模型未启用，关掉本地承接后「当我说X就Y」将无法创建任何场景/自动化。确定保存？")) return;
   }
-  try { await post("/api/settings", body); toast("已保存并即时生效"); $("#saveMsg").textContent="✓ "+new Date().toLocaleTimeString(); }
+  try { await post("/api/settings", body);
+    const _ovr = envOverrideNames();
+    toast(_ovr.length ? `已保存；${_ovr.join("、")}仍由加载项配置覆盖（Supervisor），以覆盖值为准`
+                      : "已保存并即时生效");
+    $("#saveMsg").textContent="✓ "+new Date().toLocaleTimeString(); }
   catch(e){ toast("保存失败："+e.message); }
 };
 function safeJson(t, d){ if(!t||!t.trim()) return d; try{ return JSON.parse(t);}catch(e){ return undefined; } }  // H6：解析失败必须与合法值可区分——旧版返回 null，而 typeof null==="object" 恒真，下方守卫全为死代码，脏输入 POST null 后端静默清空已存数据还报「已保存」
@@ -804,7 +853,12 @@ async function loadModels(){
   for (const [k,v] of Object.entries(snap)) {
     const tr = document.createElement("tr");
     const o = (v && typeof v === "object") ? v : {};
-    const s = String(o.state || "");
+    // v1.7.8（V-10）：状态页早已 ready 优先；模型页却先查 state 表 ⇒ 重启后
+    // {state:"pending", ready:true} 绿色 pill 里写「排队」。这里与状态页同判据：
+    // ready（且非 failed）即就绪，并让进度/pill class/下载钮都吃同一个结果。
+    const raw = String(o.state || "");
+    if (o.ready && raw === "failed") o.ready = false;   // failed 不得被 ready 洗绿
+    const s = o.ready ? "ready" : raw;
     const cls = (o.ready || s==="ready") ? "ok" : (s==="failed" ? "bad" : "warn");
     const cn = MODEL_STATE_CN[s] || (o.ready ? "就绪" : "未下载");
     const prog = (o.pct != null && s === "downloading") ? o.pct+"%" : "";
@@ -1086,9 +1140,39 @@ function autoRowOps(a,i,esc){
   const t=a.trigger_raw||{};
   let ops = `<span class="copy" data-op="auTest:${i}">测试</span> `+
             `<span class="copy" data-op="auDel:${i}">删除</span>`;
-  if(t.entity_id && t.at==null && t.to==null)
+  // v1.7.8（V-7）：只有带数值阈值（above/below 至少一个）的行才给改阈值入口；
+  // 两者皆空＝任意变化触发（设计语义），"改阈值"不碰它（空则不改）。
+  if(t.entity_id && t.at==null && t.to==null && (t.above!=null || t.below!=null))
     ops += ` <span class="copy" data-op="auEdit:${i}">改阈值</span>`;
   return ops;
+}
+/* v1.7.8（V-7）：按 trigger 现有形态构造阈值编辑结果（纯函数，便于 node 行为钉）：
+   above-only 只改 above；below-only 只改 below（旧实现会把它写成区间或触发 400）；
+   区间必须按「高于,低于」给满两个数；空阈值＝任意变化触发，不改。 */
+function thresholdEditPlan(t, inp){
+  const hasA = t.above != null, hasB = t.below != null;
+  if(!hasA && !hasB) return {error:"该自动化没有数值阈值可改（任意变化触发）"};
+  const ps = String(inp).split(/[,，]/).map(x=>x.trim()).filter(x=>x!=="");
+  if(!ps.length) return {};               // 空输入＝取消不改
+  const nt = {entity_id:t.entity_id};
+  if(hasA && hasB){
+    if(ps.length!==2) return {error:"区间阈值需按「高于,低于」填两个数（如 20,28）"};
+    const av=Number(ps[0]), bv=Number(ps[1]);
+    if(!Number.isFinite(av) || !Number.isFinite(bv)) return {error:"阈值需为有效数值"};
+    if(av>=bv) return {error:"高于值必须小于低于值（如 20,28）"};
+    nt.above=av; nt.below=bv;
+  } else if(hasA){
+    if(ps.length!==1) return {error:"该自动化只有高于阈值，请只输入一个数（如 28）"};
+    const av=Number(ps[0]);
+    if(!Number.isFinite(av)) return {error:"阈值需为有效数值"};
+    nt.above=av;
+  } else {
+    if(ps.length!==1) return {error:"该自动化只有低于阈值，请只输入一个数（如 20）"};
+    const bv=Number(ps[0]);
+    if(!Number.isFinite(bv)) return {error:"阈值需为有效数值"};
+    nt.below=bv;
+  }
+  return {trigger:nt};
 }
 async function loadAutomations(){
   const esc = s => String(s??"").replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -1113,15 +1197,19 @@ $("#autoBody").addEventListener("click", ev=>{
     opGuard(op, ev.target, ()=>autoOp("/api/automations/delete",{automation_id:a.id}));
   if(k==="auEdit"){
     const t=a.trigger_raw||{};
-    const inp = prompt(`改「${a.alias}」阈值：输入高于值（如 28），或 高于,低于（如 20,28 表示区间）`,
-                       t.above!=null?String(t.above):"");
+    const hasA=t.above!=null, hasB=t.below!=null;
+    if(!hasA && !hasB) return;             // 空阈值＝任意变化触发：不改
+    // v1.7.8（V-7）：按当前 trigger 形态编辑，避免把 below-only 的单数误写成区间/400。
+    let tip, cur;
+    if(hasA && hasB){ tip=`改「${a.alias}」区间阈值：输入 高于,低于（如 20,28，须高于<低于）`; cur=`${t.above},${t.below}`; }
+    else if(hasA){ tip=`改「${a.alias}」阈值：输入高于值（如 28）`; cur=String(t.above); }
+    else { tip=`改「${a.alias}」阈值：输入低于值（如 20）`; cur=String(t.below); }
+    const inp = prompt(tip, cur);
     if(inp==null) return;
-    const ps = String(inp).split(/[,，]/).map(x=>x.trim()).filter(x=>x!=="");
-    if(!ps.length) return;
-    const nt = {entity_id:t.entity_id};
-    if(ps.length===1){ nt.above=ps[0]; if(t.below!=null) nt.below=t.below; }
-    else { nt.above=ps[0]; nt.below=ps[1]; }
-    opGuard(op, ev.target, ()=>autoOp("/api/automations/edit",{automation_id:a.id, trigger:nt}));
+    const plan = thresholdEditPlan(t, inp);
+    if(plan.error){ toast(plan.error); return; }
+    if(!plan.trigger) return;
+    opGuard(op, ev.target, ()=>autoOp("/api/automations/edit",{automation_id:a.id, trigger:plan.trigger}));
   }
 });
 async function autoOp(path, body, msg){
@@ -1156,6 +1244,6 @@ $("#regenBtn").onclick = async ()=>{
   try { await post("/api/token/regenerate",{}); toast("已重置"); loadEndpoints(); } catch(e){ toast(e.message); }
 };
 </script>
-<script src="js/starsky.js?v=1.7.7"></script>
+<script src="js/starsky.js?v=1.7.8"></script>
 </body>
 </html>

@@ -335,11 +335,15 @@ class TestWsFrames:
         assert "error" not in out
 
     def test_get_home_degrades_with_error_flag(self, monkeypatch):
+        # v2.5.5（审计 G-1）：unavailable 快照不得包成空 home_snapshot 下发
+        # （客户端会按整份目录替换→清空全屋面板）；改为明确错误帧，客户端保留
+        # 现有目录。真·空房子（无 error）仍走 home_snapshot 空目录。
         monkeypatch.setattr(ha_bridge, "build_snapshot",
                             lambda hass, now=None: ha_bridge.empty_snapshot("unavailable"))
         s = make_server(entries={"GW1": (FakeHandler("GW1"), FakeDM(gateway_sn="GW1"))})
         out = asyncio.run(s.handle_json_message('{"cmd":"get_home"}'))
-        assert out["devices"] == [] and out["error"] == "unavailable"
+        assert out == {"type": "error", "msg": "home unavailable"}
+        assert "devices" not in out, "unavailable 不得再包装成空 home_snapshot"
 
     def test_ha_control_ok(self, monkeypatch):
         async def fake_control(hass, entity_id, action, value=None):

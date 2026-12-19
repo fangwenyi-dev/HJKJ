@@ -847,15 +847,26 @@ class WsGatewayServer:
 
         帧形 = Web 端 `/api/window_controller_gateway/ha_overview` 的响应体
         + `type`/`ts` 两个信封键，两处字段因此天然不会漂。
+
+        v2.5.5（审计 G-1）：`build_snapshot` 异常且无缓存时**不抛错**，而是回
+        `empty_snapshot("unavailable")`（空 devices + error）。旧实现把它包成
+        `type:"home_snapshot"` 的帧回给客户端，小程序按 home_snapshot 整份替换
+        目录 ⇒ 全屋面板瞬间清空。这里遇到带 error 的快照改回明确错误帧
+        （`type:"error"`，小程序侧已有通用 error 事件处理，不会清目录）；
+        真·空房子（无 error）照常回空 home_snapshot。
         """
         from . import ha_bridge
 
-        payload: Dict[str, Any] = {"type": "home_snapshot"}
         data = ha_bridge.build_snapshot(self.hass)
+        if not isinstance(data, dict) or data.get("error"):
+            reason = data.get("error") if isinstance(data, dict) else "unavailable"
+            _LOGGER.warning(
+                "全屋目录不可用（%s），get_home 回错误帧（保留客户端现有目录）",
+                reason or "unavailable")
+            return {"type": "error", "msg": "home unavailable"}
+        payload: Dict[str, Any] = {"type": "home_snapshot"}
         for key in ("devices", "scenes", "areas"):
             payload[key] = list(data.get(key) or [])
-        if data.get("error"):
-            payload["error"] = data["error"]
         payload["ts"] = int(time.time())
         return payload
 
@@ -871,9 +882,11 @@ class WsGatewayServer:
             return
         payload = self._home_snapshot_payload()
         # v2.4.1：构建失败（error=unavailable）时**不广播**。
+        # v2.5.5（审计 G-1）：构建失败现在已由 _home_snapshot_payload 折成
+        # type:"error" 帧，这里同样拦住，绝不把错误帧/空目录推给所有客户端。
         # 客户端收到 devices: [] 会把面板整份替换成空，比"这一帧没推"糟得多；
         # 真·空房子（还没有 HA 设备）不带 error，照常推空目录。
-        if payload.get("error") == "unavailable":
+        if payload.get("type") != "home_snapshot" or payload.get("error") == "unavailable":
             _LOGGER.warning("全屋目录不可用，跳过这一帧广播（保留客户端现有目录）")
             return
         task = self.hass.async_create_task(self._broadcast(payload))
@@ -1024,6 +1037,10 @@ class WsGatewayServer:
     async def _cmd_pair(self, msg: Dict[str, Any]) -> Dict[str, Any]:
         """固件 pair：gwSn 指定时须已注册且在线（L5/M6 如实 ack）；
         不带 gwSn 广播给全部已注册网关后恒 ok。"""
+        # v2.5.5（审计 G-8）：start_pairing 走与 HA service / 按钮同一个状态机，
+        # 让 pairing_active / gateway_status 实体属性与超时恢复对三条入口一致。
+        from .pairing import begin_pairing
+
         gw_sn = msg.get("gwSn")
         if isinstance(gw_sn, str) and gw_sn:
             data = self._find_entry(gw_sn)
@@ -1031,7 +1048,17 @@ class WsGatewayServer:
             if handler is None or not handler.connected:
                 return {"type": "pair_ack", "ok": False,
                         "msg": "gateway offline or not registered"}
-            ok = await handler.send_command(handler.gateway_sn, "start_pairing")
+            try:
+                ok = await begin_pairing(
+                    self.hass,
+                    handler,
+                    getattr(handler, "gateway_sn", "") or gw_sn,
+                    device_manager=(data or {}).get("device_manager"),
+                    entry_data=data,
+                )
+            except Exception as e:  # noqa: BLE001 - 单条配对失败如实 ack，不得断会话
+                _LOGGER.warning("pair 下发失败（gw=%s）: %s", gw_sn, e)
+                ok = False
             if ok:
                 return {"type": "pair_ack", "ok": True}
             return {"type": "pair_ack", "ok": False,
@@ -1050,7 +1077,13 @@ class WsGatewayServer:
         for _gw, edata in entries:
             handler = edata["mqtt_handler"]
             try:
-                if await handler.send_command(handler.gateway_sn, "start_pairing"):
+                if await begin_pairing(
+                    self.hass,
+                    handler,
+                    getattr(handler, "gateway_sn", "") or _gw,
+                    device_manager=edata.get("device_manager"),
+                    entry_data=edata,
+                ):
                     published = True
             except Exception as e:  # noqa: BLE001
                 _LOGGER.warning("pair 广播下发失败（gw=%s）: %s", _gw, e)

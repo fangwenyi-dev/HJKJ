@@ -10,6 +10,7 @@ LLM 输出仅进 TTS/屏显文本，不再生成音频（协议 §1.4：LLM 通�
 from __future__ import annotations
 
 import asyncio
+import codecs
 import json
 import logging
 import re
@@ -285,6 +286,11 @@ class Agent:
         buf = ""
         flushed = 0                          # content 中已 emit 的字符数
         done = False
+        # V-3（2026-12-19 审计）：SSE 字节块不保证切在 UTF-8 码点边界。
+        # 旧形每块独立 decode("utf-8","ignore") 会把跨块的汉字残字节各自丢掉
+        # （正文与 tool_calls.arguments 里的中文都会静默缺字，JSON 仍合法）。
+        # 现用增量解码器跨块持有残字节，EOF 时 final=True 冲尽。
+        decoder = codecs.getincrementaldecoder("utf-8")("ignore")
         async with sess.post(url, json=body, headers=headers) as r:
             ctype = r.headers.get("Content-Type", "")
             if r.status != 200:
@@ -294,8 +300,9 @@ class Agent:
             while not done:
                 raw = await r.content.read(4096)
                 if not raw:
+                    buf += decoder.decode(b"", final=True)
                     break
-                buf += raw.decode("utf-8", "ignore")
+                buf += decoder.decode(raw)
                 while "\n" in buf:
                     line, buf = buf.split("\n", 1)
                     line = line.strip()

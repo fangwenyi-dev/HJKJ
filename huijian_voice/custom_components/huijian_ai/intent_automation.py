@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import logging
 import re
 from datetime import datetime, timezone
@@ -337,12 +338,17 @@ class AutomationStore:
         if self._data is None:
             store = await self._get_store()
             self._data = await store.async_load() or {"version": 1, "automations": {}}
-        return self._data
+        # V-9（2026-12-19 审计）：调用方在返回值的副本上修改；落盘成功后才由
+        # _save_data 提交为内存态。写盘失败 ⇒ self._data 仍是上一份已落盘数据，
+        # 列表/触发面不会出现未保存条目。
+        return copy.deepcopy(self._data)
 
     async def _save_data(self, data: dict[str, Any]) -> None:
-        self._data = data
         store = await self._get_store()
         await store.async_save(data)
+        # 落盘成功后才提交内存（旧形先赋值：failed save 时列表已可见/可触发，
+        # 重启后回退成幽灵条目）。
+        self._data = data
 
     async def get_all_automations(self) -> list[dict[str, Any]]:
         data = await self._load_data()
@@ -446,9 +452,20 @@ class AutomationManager:
 
     @property
     def _debounce_seconds(self) -> float:
+        # V-6（2026-12-19 审计）：防抖选项可保存在任一 entry 的 options。assist
+        # 条目是所有卫星共用的语音引擎条目，是域级运行选项的权威落点；优先读
+        # 它。没有 assist 条目（旧装/仅设备）时保持旧口径 entries[0] 回退。
         entries = self._hass.config_entries.async_entries(DOMAIN)
-        if entries:
-            debounce_minutes = entries[0].options.get(
+        entry = next(
+            (e for e in entries
+             if str((getattr(e, "data", None) or {}).get("config_type", ""))
+             == "assist"),
+            None,
+        )
+        if entry is None and entries:
+            entry = entries[0]
+        if entry is not None:
+            debounce_minutes = entry.options.get(
                 CONF_DEBOUNCE_MINUTES, DEFAULT_DEBOUNCE_MINUTES
             )
         else:

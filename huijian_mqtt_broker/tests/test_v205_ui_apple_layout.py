@@ -106,6 +106,9 @@ def test_render_device_5005_tilt_is_conditional_and_reachable():
 def test_render_device_node_5005_has_tilt_and_non5005_does_not():
     script = """
 const DEVICE_CTX = {};
+function rememberDeviceCtx(entryId, dev, states, name) {
+  DEVICE_CTX[dev.id] = { entryId: entryId, dev: dev, states: states, name: name };
+}
 function deviceSnOf(dev) { return dev.sn; }
 function findEntityState(dev, domain, suffix) { return (dev.ents || {})[suffix] || null; }
 function batteryTextOf() { return ''; }

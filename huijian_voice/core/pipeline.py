@@ -1189,6 +1189,9 @@ class Pipeline:
         text = (text or "").strip()
         if not text:
             return Reply("", "fallback", ok=False)
+        # V-4：每轮入口统一治理（过期确认环 + origin 表硬上限）；纯查询/确认
+        # 问句即便不经过 _remember_turn 也不会让随机 origin 的无界状态留存。
+        self._gc_origins()
         self._sync_vocab()
         dup = await self._dedup_gate(text, origin)
         if dup is not None:
@@ -3131,22 +3134,50 @@ class Pipeline:
 
         v1.1.29 复核 A2：`_last_list` 也并入本表；getattr 容忍——手工装配的管线
         替身（`Pipeline.__new__`）只补它关心的属性，不该因本表多一项就炸。
+        V-4（2026-12-19 审计）：`_confirm` 的 TTL 到期项也在这里主动清——旧形只在
+        `_note_target/_remember_turn` 触发 GC，而风险/歧义问句直接 return ⇒
+        随机 origin 可无界堆 Plan，过期条目也永不回收。
         """
+        ts = getattr(self, "_origin_ts", None)
+        if not isinstance(ts, dict):
+            ts = {}
+        # 过期确认环：与 _resolve_pending 同一判据（条目自带 ttl 优先，缺省回落
+        # settings.dialog.confirm_ttl_s / CONFIRM_TTL_S）。只删已过期项，正常
+        # 等待中的确认不受影响。
+        confirm = getattr(self, "_confirm", None)
+        if isinstance(confirm, dict) and confirm:
+            now = time.time()
+            try:
+                default_ttl = float(
+                    self.settings.get("dialog.confirm_ttl_s", CONFIRM_TTL_S))
+            except Exception:  # noqa: BLE001 无 settings/坏值按常量
+                default_ttl = CONFIRM_TTL_S
+            for key, entry in list(confirm.items()):
+                if not isinstance(entry, dict):
+                    continue
+                try:
+                    ttl = float(entry.get("ttl") or default_ttl)
+                    ts0 = float(entry.get("ts") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                if now - ts0 > ttl:
+                    confirm.pop(key, None)
         for name in ("_turns", "_last_target", "_confirm", "_last_list"):
             table = getattr(self, name, None)
             if not isinstance(table, dict):
                 continue
             if len(table) <= 64:
                 continue
-            victims = sorted(self._origin_ts.items(), key=lambda kv: kv[1])
-            for k, _ in victims[:max(1, len(table) - 64)]:
+            # 键源表里可能缺时间戳（不同表的写入路径/旧状态）——缺的按最旧处理，
+            # 否则它们永远排不进 victims，表会长在 64 以上。
+            victims = sorted(table.keys(), key=lambda k: ts.get(k, 0.0))
+            for k in victims[:max(1, len(table) - 64)]:
                 table.pop(k, None)
         # 2026-10-08 P2：`_origin_ts` **自己**也必须有界。上面这张循环只裁
         # `_turns/_last_target/_confirm/_last_list` 四张表，键源表一条不删：
         # origin 来自客户端每帧可自报的 `device` 串（且 :8000 默认 require_token=False），
         # 每见新串加一键、永不回收 ⇒ docstring 里"origin 桶有界（64 台封顶）"是假的；
         # 更实际的是任一表超 64 后每轮都拿**整表**排序，排序成本随污染一起涨。
-        ts = getattr(self, "_origin_ts", None)
         if isinstance(ts, dict) and len(ts) > 64:
             for k, _v in sorted(ts.items(), key=lambda kv: kv[1])[:len(ts) - 64]:
                 ts.pop(k, None)
@@ -3569,6 +3600,9 @@ class Pipeline:
         self._confirm[origin] = {"plan": plan, "ts": time.time(),
                                  "ttl": self._confirm_ttl(text)}
         self._origin_ts[origin] = time.time()
+        # V-4：确认环写入后立即治理——旧形只在 _note_target/_remember_turn 触发
+        # GC，而风险问句直接 return ⇒ 随机 origin 可无界堆 Plan、过期项不回收。
+        self._gc_origins()
         return Reply(text, "confirm",
                      ok=True, trace=list(getattr(plan, "trace", [])) + ["确认环:挂起"])
 
@@ -3988,6 +4022,8 @@ class Pipeline:
             self._confirm[origin] = {"plan": plan, "ts": time.time(),
                                      "ttl": self._confirm_ttl(text)}
             self._origin_ts[origin] = time.time()
+            # V-4：歧义确认环同风险确认——写入即治理（见 _confirm_ask 同款注释）。
+            self._gc_origins()
             logger.info("[级联] 歧义目标 全池%d台/主域池%d台（%s）→ 收窄到「%s」并挂确认环",
                         len(cands), len(conf_names), others, pick)
             return Reply(

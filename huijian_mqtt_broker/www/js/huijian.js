@@ -66,7 +66,11 @@
             devices: [],
             scenes: [],
             areaOrder: [],
+            // loaded＝本进程至少成功载入过一次全屋目录（失败时 devices/scenes
+            // 原样保留，不回退成空数组）；failed＝最近一次加载尝试失败。
+            // 空态文案按这两态区分"还在加载/加载失败"与"真的没有设备"。
             loaded: false,
+            failed: false,
             sig: '',
             // v2.5.3（W10）：DOM 级 diff 的内存账本。
             // layoutSig = 分组/顺序（设备增删、换组、顺序变才整片重建）；
@@ -120,18 +124,24 @@
         // 两边都清空并重填 GATEWAY_SN_BY_ENTRY / DISABLED_ENTRIES / ENTRY_SIG，
         // 另一轮可能观察到半清空映射（重复重建/闪烁）。
         let _refreshRoundBusy = false;
-        async function refreshAll() {
+        async function refreshAll(manual) {
             if (_refreshRoundBusy) return;
             _refreshRoundBusy = true;
             try {
                 // v2.0.4（C）：手动/初始化刷新同样把三个互不依赖的探针并行；
                 // 首屏不再被状态探针的慢请求串行拖住。
-                const [, , loaded] = await Promise.all([
+                const [, , loaded, haLoadedOk] = await Promise.all([
                 checkServiceStatus(),
                 loadRemoteControl(),
                 loadGateways(),
                 (typeof loadHaDevices === 'function' ? loadHaDevices() : Promise.resolve(false)),
                 ]);
+                // 只有手动刷新才弹失败 toast：初始化与 30s 周期轮询同样会走到这里，
+                // 在那些路径上弹＝每隔半分钟刷一条用户无法消除的红条。全屋目录的
+                // 持久失败由空态文案承担（syncRoomUI），这里只负责即时回执。
+                if (manual === true && haLoadedOk === false) {
+                    showToast('全屋设备目录刷新失败，请稍后重试', 'err');
+                }
                 // 2026-12-12（P2）：手动/初始化刷新成功后同样推进新鲜度。
                 // 旧实现只在 silentRefresh 末尾 mark ⇒ 刚点完「更新」的面板
                 // 仍挂着上一次的时间戳（超过 120s 还显示「已过期」），
@@ -155,18 +165,37 @@
         // 面板先截一次、加载项再截一次：两侧口径不一致时用户会看到"存进去的名字比填的短"。
         const MEMBER_ALIAS_MAX = 12;
         let _bindCode = '';
+        // v2.5.4 后修：最近一次成功读到的巡查面视图。GET /hub 与三个写路由
+        //（换码/改名/移除）都会带该字段；若遇到老回包缺字段，保留上次已知值
+        // 而不是把 !cv 当成"未巡查"（那是"刚重启还没跑"的意思，会误报）。
+        let _hubChannelVerify = null;
         let _copyTimer = null;
-        // v1.9.9：设置抽屉的设备上下文登记表（id → {entryId, dev, states, name}）。
-        // renderDevice 每次重渲染时刷新；打开抽屉即从这里取，不必再打一次 /devices，
-        // 既省一次往返，也不会出现"抽屉刚弹出时参数空白、一两秒后才填上"的空窗。
+        // v1.9.9：设置抽屉的设备上下文登记表
+        // （id → {entryId, dev, states, name, rev}）。
+        // renderDevice 整建时与 loadDeviceState 每轮无感刷新时都会写回最新
+        // dev/states（rev 随快照变化递增）；打开抽屉即从这里取，不必再打一次
+        // /devices，既省一次往返，也不会出现"抽屉刚弹出时参数空白、一两秒后才
+        // 填上"的空窗。旧实现只在 renderDevice 写，抽屉读到的是冻结的旧快照
+        // （wind_lock_mode 真值永远停在打开前）。
         const DEVICE_CTX = {};
-        // v1.9.9：开窗模式的"本机最后下发"记忆（id → 'tilt' | 'flat'）。
-        // 存在的理由：wind_lock_tilt / wind_lock_flat 是无状态 button 实体，且
-        // cover.extra_state_attributes 不暴露 wind_lock_mode（该属性只走小程序
-        // 通道），Web 面板读不到真值。用户定案「默认内倒高亮，按过谁就高亮谁」，
-        // 故只能记在本机。**不写 localStorage**：它只是"这次页面会话里我按过
-        // 什么"，跨刷新保留会让用户在另一台窗上看到别台的旧选择。
+        // v1.9.9：开窗模式的"本机最后成功下发"记忆（id → 'tilt' | 'flat'）。
+        // wind_lock_tilt / wind_lock_flat 是无状态 button 实体；但 cover 的
+        // attributes.wind_lock_mode 自集成 v2.1.1 起真实下发（0=内倒 1=平开），
+        // 所以它只是真值缺失时的兜底，以及刚点完时在 ACK TTL 内压住旧真值的乐观显示。
+        // 用户定案「默认内倒高亮，按过谁就高亮谁」仍保留为没有真值时的口径。
+        // **不写 localStorage**：它只是"这次页面会话里我按过什么"，跨刷新保留
+        // 会让用户在另一台窗上看到别台的旧选择。
         const WIND_LOCK_MEMO = {};
+        // 成功下发的乐观覆盖必须有时限：设备未在时限内把 wind_lock_mode 真值
+        // 改成新档（命令失败/设备没动），自动回落最新真值，不能永久高亮错档。
+        // 12s 覆盖 2s 落定轮询的若干拍，又不会拖到 30s 常规轮询之后很久。
+        const WIND_LOCK_ACK_TTL_MS = 12000;
+        // 记下发成功那一刻的真值版本（DEVICE_CTX[id].truthRev）与时刻。
+        // 真值版本只在 wind_lock_mode 真值实际改变时递增，不随 /devices
+        // 每轮的新对象/新数组身份变化——否则点完平开后下一轮轮询就把 ACK
+        // 当成"旧快照"而回退旧模式（本轮修掉的时序缺口）。
+        const WIND_LOCK_ACK_REV = {};
+        const WIND_LOCK_ACK_AT = {};
         // v2.0.2 ①（用户 2026-11-20 令：修「运动过程中刷新明显跟不上」）：
         // 命令下发后的"落定期"快刷。唯一的轮询是 30s 一圈，而物理行程只有
         // 10~15s ⇒ 命令后那一次 +2s 采样过去之后，用户最多要等 30s 才看见
@@ -659,11 +688,20 @@
             // 留空与"功能没做"在用户眼里同形。
             const verifyEl = document.getElementById('hubVerifyTip');
             if (verifyEl) {
-                const cv = (info && info.channelVerify) || null;
+                const hasFreshVerify = !!(info && typeof info === 'object'
+                    && Object.prototype.hasOwnProperty.call(info, 'channelVerify')
+                    && info.channelVerify && typeof info.channelVerify === 'object');
+                if (hasFreshVerify) _hubChannelVerify = info.channelVerify;
+                const cv = hasFreshVerify ? info.channelVerify : _hubChannelVerify;
                 if (failed || !info) {
                     verifyEl.textContent = '巡查状态：未取得（读 /hub 视图失败）';
                     verifyEl.className = 'hub-code-exp';
-                } else if (!cv || !cv.ran) {
+                } else if (!cv) {
+                    // 两种"不知道"分开说：失败/没字段 ≠ ran=False（未巡查）。
+                    // 缺字段时不改写已缓存视图；从未拿到过也只说"未提供"。
+                    verifyEl.textContent = '巡查状态：未提供（当前回包不含巡查状态）';
+                    verifyEl.className = 'hub-code-exp';
+                } else if (!cv.ran) {
                     verifyEl.textContent = '巡查状态：未巡查（本进程内 MQTT 通道巡查还没跑过——'
                         + '刚重启过会在条目加载时跑第一圈）';
                     verifyEl.className = 'hub-code-exp expired';
@@ -1569,7 +1607,7 @@
             // 设备上下文登记：抽屉按 id 反查 entryId/名称/最近一次 states，
             // 打开即渲染，不必再打一次 /devices（省一次往返，也不会有"刚
             // 打开时参数是空的、等两秒才出现"的空窗）。
-            DEVICE_CTX[devId] = { entryId: entryId, dev: dev, states: states, name: devName };
+            rememberDeviceCtx(entryId, dev, states, devName);
 
             // === 顶部行：设备信息 + 管理按钮（设置/改名） ===
             // v2.0.5：Apple HIG 风格设备瓦片。设置/改名仍然是两个真实入口
@@ -1922,12 +1960,23 @@
         function haTileCard(d) {
             var domain = d.domain || 'unknown';
             var online = !!d.online;
-            var on = domain === 'light' || domain === 'fan'
-                ? !!d.on : (Number(d.position) > 0);
             var room = typeof d.room === 'string' ? d.room.trim() : '';
-            var raw = domain === 'cover' ? Number(d.position)
-                : Number(d.level != null ? d.level : d.percentage);
-            var level = Math.max(0, Math.min(100, isFinite(raw) ? raw : 0));
+            // 无位置能力的窗帘（后端固定下发 on=true、position=None）：
+            // Number(null)===0，旧判只读 position 会把开着说成"已关"。
+            // cover 的开合以 d.on === true 为准，位置只作为有值时的补充证据；
+            // 位置缺失/非法时进度条落 0，但文案不得拼出"已开 0%"。
+            var coverPosEmpty = domain === 'cover'
+                && (d.position === null || d.position === undefined
+                    || (typeof d.position === 'string' && d.position.trim() === ''));
+            var raw = coverPosEmpty ? NaN
+                : (domain === 'cover' ? Number(d.position)
+                    : Number(d.level != null ? d.level : d.percentage));
+            var hasRaw = isFinite(raw);
+            var level = Math.max(0, Math.min(100, hasRaw ? raw : 0));
+            var on;
+            if (domain === 'light' || domain === 'fan') on = !!d.on;
+            else if (domain === 'cover') on = d.on === true || (hasRaw && raw > 0);
+            else on = Number(d.position) > 0;
             var attrs = ' data-room="' + escapeHtml(room) + '"' +
                 ' data-ha-type="' + escapeHtml(domain) + '"' +
                 ' data-ha-entity="' + escapeHtml(String(d.entity_id || '')) + '"' +
@@ -1941,7 +1990,9 @@
                 : '<button class="ha-tile-power" type="button" aria-label="开合' + escapeHtml(d.name || '') + '"' +
                   ' data-ha-cmd="toggle"' + (online ? '' : ' disabled') + '>' + HA_TOGGLE_SVG + '</button>';
             var stateText;
-            if (domain === 'cover') stateText = on ? '已开 ' + Math.round(level) + '%' : '已关';
+            if (domain === 'cover') {
+                stateText = on ? ('已开' + (hasRaw ? ' ' + Math.round(level) + '%' : '')) : '已关';
+            }
             else stateText = !online ? '不可用' : (on ? (level > 0 ? '已开 ' + Math.round(level) + '%' : '已开') : '已关');
             return '<article class="device-item ha-device bento-card ha-tile' +
                 (on ? ' is-on' : '') + (online ? '' : ' is-unavailable') + '"' + attrs + '>' +
@@ -2401,9 +2452,17 @@
             _haForceTarget = null;
             try {
                 var resp = await haApi('/window_controller_gateway/ha_overview');
-                if (!resp.ok) return false;
+                if (!resp.ok) {
+                    HA_STATE.failed = true;
+                    syncRoomUI();
+                    return false;
+                }
                 var data = await resp.json();
-                if (!data || typeof data !== 'object') return false;
+                if (!data || typeof data !== 'object' || Array.isArray(data)) {
+                    HA_STATE.failed = true;
+                    syncRoomUI();
+                    return false;
+                }
                 var devices = Array.isArray(data.devices) ? data.devices : [];
                 var scenes = Array.isArray(data.scenes) ? data.scenes : [];
                 var areas = Array.isArray(data.areas) ? data.areas.filter(function (x) {
@@ -2418,8 +2477,15 @@
                     var tagAfter = String(activeAfter.tagName || '').toUpperCase();
                     if (tagAfter === 'INPUT' || tagAfter === 'SELECT') return true;
                 }
+                var wasFailed = HA_STATE.failed;
                 HA_STATE.loaded = true;
-                if (sig === HA_STATE.sig) return true;
+                HA_STATE.failed = false;
+                if (sig === HA_STATE.sig) {
+                    // 失败→成功但数据没变（如上次成功为空目录）：仍要重画空态，
+                    // 把"加载失败"改回"真的为空"。
+                    if (wasFailed) syncRoomUI();
+                    return true;
+                }
                 // v2.5.3（W10）：把"结构"与"状态"分开——
                 //  · layoutSig（分组/顺序）变了 → 整片重建（含首次渲染）；
                 //  · 否则只替换 payload 变了的卡（按 data-ha-entity），未变的卡节点原样保留；
@@ -2460,7 +2526,13 @@
                 if (!rebuilt && _haDetailId) refreshHaDetail();
                 syncRoomUI();
                 return true;
-            } catch (e) { return false; }
+            } catch (e) {
+                // 保留上一轮 devices/scenes/areaOrder，只把本轮标成失败；
+                // 冷加载（从未成功）时由 syncRoomUI 显示可重试的错误空态。
+                HA_STATE.failed = true;
+                syncRoomUI();
+                return false;
+            }
         }
 
         async function loadHaDevices() {
@@ -3986,12 +4058,31 @@
                 const emptyDesc = document.getElementById('roomEmptyDesc');
                 if (visible === 0) {
                     emptyEl.hidden = false;
-                    if (emptyTitle) setTextIfChanged(emptyTitle,
-                        cards.length === 0 ? '暂无子设备' : '没有符合条件的设备');
-                    if (emptyDesc) setTextIfChanged(emptyDesc,
-                        cards.length === 0
-                            ? '网关连接后，在 HA 里添加开窗器会自动出现在这里。'
-                            : '调整搜索或筛选条件试试。');
+                    if (cards.length === 0) {
+                        // v2.5.4 后修（G-6）：没有任何卡片时，"真的为空"必须等
+                        // /ha_overview 至少成功载入过一次才敢说。之前把加载失败/
+                        // 尚未返回都显示成"暂无子设备"，用户会误以为设备丢了。
+                        const haKnown = typeof HA_STATE !== 'undefined' && !!HA_STATE;
+                        const haFailed = haKnown && HA_STATE.failed === true;
+                        const haLoaded = haKnown && HA_STATE.loaded === true;
+                        if (haFailed) {
+                            if (emptyTitle) setTextIfChanged(emptyTitle, '全屋设备加载失败');
+                            if (emptyDesc) setTextIfChanged(emptyDesc,
+                                haLoaded ? '上一轮数据已保留；点击右上角刷新重试。'
+                                    : '点击右上角刷新重试。');
+                        } else if (!haLoaded) {
+                            if (emptyTitle) setTextIfChanged(emptyTitle, '正在加载全屋设备…');
+                            if (emptyDesc) setTextIfChanged(emptyDesc,
+                                '稍候片刻，加载完成后会自动显示。');
+                        } else {
+                            if (emptyTitle) setTextIfChanged(emptyTitle, '暂无子设备');
+                            if (emptyDesc) setTextIfChanged(emptyDesc,
+                                '网关连接后，在 HA 里添加开窗器会自动出现在这里。');
+                        }
+                    } else {
+                        if (emptyTitle) setTextIfChanged(emptyTitle, '没有符合条件的设备');
+                        if (emptyDesc) setTextIfChanged(emptyDesc, '调整搜索或筛选条件试试。');
+                    }
                 } else {
                     emptyEl.hidden = true;
                 }
@@ -4060,7 +4151,46 @@
             }
         }
 
+        /** 登记/刷新设置抽屉的设备上下文；truthRev 只在 wind_lock_mode 的**有效
+         *  真值**（'tilt'/'flat'/null）实际改变时递增，不随 dev/states 每轮
+         *  新对象/新数组的身份变化（旧实现按对象身份判 changed，导致每轮轮询
+         *  rev+1、点完后的乐观高亮一轮就被旧真值翻掉）。
+         *  renderDevice（整建）与 loadDeviceState（每轮无感刷新）共用这一个出口，
+         *  避免两份登记逻辑各自漏更（loadDeviceState 必须写回最新 dev/states）。 */
+        function rememberDeviceCtx(entryId, dev, states, name) {
+            if (!dev || !dev.id) return null;
+            const prev = DEVICE_CTX[dev.id];
+            const prevTruth = prev ? windLockTruthOf(dev.id) : null;
+            const nextStates = Array.isArray(states) ? states : [];
+            const next = {
+                entryId: entryId || (prev && prev.entryId) || '',
+                dev: dev,
+                states: nextStates,
+                name: name || (prev && prev.name)
+                    || dev.name_by_user || dev.name || '未命名设备',
+            };
+            DEVICE_CTX[dev.id] = next;
+            const nextTruth = windLockTruthOf(dev.id);
+            next.truthRev = ((prev && prev.truthRev) || 0)
+                + (nextTruth !== prevTruth ? 1 : 0);
+            return next;
+        }
+
         function loadDeviceState(dev, states) {
+            if (!dev || !dev.id) return;
+            const prevCtx = DEVICE_CTX[dev.id];
+            rememberDeviceCtx(prevCtx ? prevCtx.entryId : '', dev, states,
+                (prevCtx && prevCtx.name) || '');
+            // 抽屉打开时跟着最新真值走：真值变了，或刚下发时的乐观高亮已因
+            // ACK TTL 到期/版本不匹配而失效。拖动/原生弹窗期间不换 DOM（_maybe... 内判忙），
+            // 挂起后由后续轮询补画。
+            if (typeof _drawerDevId !== 'undefined' && _drawerDevId === dev.id) {
+                if (!prevCtx || windLockTruthOf(dev.id) !== _drawerRenderedTruth
+                        || windLockModeOf(dev.id) !== _drawerRenderedMode) {
+                    _drawerRefreshPending = true;
+                }
+                _maybeRefreshDeviceDrawer(dev.id);
+            }
             const stateEl = document.getElementById('dev-state-' + dev.id);
             if (!stateEl) return;
             try {
@@ -4506,6 +4636,13 @@
                         // 也改掉高亮——用户看到"已切换"却发现窗没动，比没有高亮更坏。
                         // 也只记这一台（deviceId 为键），别台的窗不受影响。
                         WIND_LOCK_MEMO[deviceId] = command === 'wind_lock_tilt' ? 'tilt' : 'flat';
+                        // 记下"这笔下发针对的是哪一版真值"与成功时刻：真值版本
+                        // 没变且未超过 WIND_LOCK_ACK_TTL_MS 时本次高亮压过旧
+                        // 真值；真值一变或超时则最新真值优先，旧记忆不会永久盖住它。
+                        const _ctxAtCmd = DEVICE_CTX[deviceId];
+                        WIND_LOCK_ACK_REV[deviceId] = _ctxAtCmd
+                            && typeof _ctxAtCmd.truthRev === 'number' ? _ctxAtCmd.truthRev : null;
+                        WIND_LOCK_ACK_AT[deviceId] = Date.now();
                         // v2.0.10（审计 Q-11）：抽屉开着时按钮就在眼前——不重渲染
                         // 会出现"toast 说已切到平开、内倒仍高亮"的同屏矛盾。
                         if (_drawerDevId === deviceId) renderDeviceSettings();
@@ -4632,6 +4769,11 @@
         let _drawerDevId = null;
         // v2.5.3（W10）：打开抽屉时的焦点来源（关闭时优先还给它）。
         let _deviceSettingsOpener = null;
+        // 上次抽屉渲染时的 wind_lock 真值/有效高亮，以及因用户正在拖动而
+        // 挂起、等下一次轮询补画的重画请求（单例抽屉，只跟当前 _drawerDevId）。
+        let _drawerRenderedTruth = null;
+        let _drawerRenderedMode = null;
+        let _drawerRefreshPending = false;
 
         // 抽屉骨架建一次复用：反复开关不重排整棵子树，也避免多个残留遮罩
         // 叠着（toast 那边踩过同款，见 showToast 的先清后追加）。
@@ -4668,6 +4810,7 @@
                 if (activeCard && activeCard.id === 'dev-' + devId) _deviceSettingsOpener = activeNow;
             }
             _drawerDevId = devId;
+            _drawerRefreshPending = false;
             ensureDeviceDrawer();
             renderDeviceSettings();
             const root = document.getElementById('devSettingsRoot');
@@ -4690,6 +4833,7 @@
             // 键盘用户就得从头 Tab 一遍才能回到刚才那台设备。
             const cameFrom = _drawerDevId;
             _drawerDevId = null;
+            _drawerRefreshPending = false;
             const opener = _deviceSettingsOpener;
             _deviceSettingsOpener = null;
             if (opener && opener.isConnected && opener.focus) {
@@ -4741,13 +4885,10 @@
             return document.querySelector('#devSettingsPanel .' + cls);
         }
 
-        /** v1.9.9：取该设备"本机最后下发过的模式"。
-         *  无记录（含从未按过、页面刚刷新）返回 null —— 调用方按"默认内倒"处理，
-         *  并在文案里标明是默认而非实测，绝不把默认值伪装成读回来的真值。
-         *  先查实体真值（cover.attributes.wind_lock_mode，0=内倒 1=平开）：当前
-         *  集成的 extra_state_attributes 不写它，但**将来若补上**，这里自动优先
-         *  采用真值，不必再改一次渲染层。 */
-        function windLockModeOf(devId) {
+        /** v2.5.4 后修（G-4）：当前快照里的开窗模式真值（'tilt' | 'flat' | null）。
+         *  cover 的 attributes.wind_lock_mode 自集成 v2.1.1 起真实下发，
+         *  0=内倒、1=平开；缺失或 -1/其它值一律 null（不把未知硬说成某一档）。 */
+        function windLockTruthOf(devId) {
             const ctx = DEVICE_CTX[devId];
             const states = (ctx && ctx.states) || [];
             const dev = ctx && ctx.dev;
@@ -4756,6 +4897,67 @@
                 ? coverEntity.attributes.wind_lock_mode : undefined;
             if (raw === 0) return 'tilt';
             if (raw === 1) return 'flat';
+            return null;
+        }
+
+        /** 抽屉是否正被用户操作（输入控件有焦点 / 仍在交互保持窗内）。
+         *  prompt/confirm 是原生同步阻塞，轮询回调不可能在弹窗期间执行；
+         *  因此不需要（也没有机会）用标志去"保护"弹窗。 */
+        function _deviceSettingsDrawerBusy() {
+            const panel = document.getElementById('devSettingsPanel');
+            if (!panel) return false;
+            const active = document.activeElement;
+            if (active && panel.contains && panel.contains(active)) {
+                const tag = String(active.tagName || '').toUpperCase();
+                if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return true;
+            }
+            if (panel.querySelector) {
+                const speed = panel.querySelector('.speed-slider');
+                const strength = panel.querySelector('.strength-slider');
+                if ((speed && userInteracting(speed))
+                        || (strength && userInteracting(strength))) return true;
+            }
+            return false;
+        }
+
+        function _maybeRefreshDeviceDrawer(devId) {
+            if (!_drawerDevId || devId !== _drawerDevId || !_drawerRefreshPending) return;
+            if (_deviceSettingsDrawerBusy()) return;   // 挂起，下一次轮询再试
+            renderDeviceSettings();
+        }
+
+        /** v1.9.9：取该设备当前应高亮的模式（'tilt' | 'flat' | null）。
+         *  无真值也无记录（从未按过、页面刚刷新）返回 null —— 调用方按"默认内倒"
+         *  处理，并在文案里标明是默认而非实测。
+         *  取值顺序：实体真值优先；唯一例外是"本机刚成功下发 + 真值版本没变
+         *  + 未超过 ACK TTL"——此时本次记账压过尚未更新的旧真值，避免点完
+         *  立刻被旧值翻回去。真值实际改变或超过 WIND_LOCK_ACK_TTL_MS 后，
+         *  最新真值无条件胜出；真值缺失/未知时回落到本机最后下发的记忆
+         *  （同样受 TTL 约束，过期后回 null 走默认内倒）。 */
+        function windLockModeOf(devId) {
+            const ctx = DEVICE_CTX[devId];
+            // 实体真值源 cover.attributes.wind_lock_mode（0=内倒 1=平开）。
+            const truth = windLockTruthOf(devId);
+            const memo = WIND_LOCK_MEMO[devId] || null;
+            const ackRev = typeof WIND_LOCK_ACK_REV !== 'undefined'
+                ? WIND_LOCK_ACK_REV[devId] : undefined;
+            const ackAt = typeof WIND_LOCK_ACK_AT !== 'undefined'
+                ? WIND_LOCK_ACK_AT[devId] : undefined;
+            const ackFresh = typeof ackAt === 'number'
+                && (Date.now() - ackAt) < WIND_LOCK_ACK_TTL_MS;
+            const optimistic = !!memo && !!ctx && typeof ctx.truthRev === 'number'
+                && ackRev === ctx.truthRev && ackFresh;
+            if (truth === 'tilt') {
+                if (optimistic && memo === 'flat') return memo;
+                return 'tilt';
+            }
+            if (truth === 'flat') {
+                if (optimistic && memo === 'tilt') return memo;
+                return 'flat';
+            }
+            // 真值缺失/未知：刚成功下发的记忆同样只在 TTL 内有效；过期后
+            // 不再坚持已过期的乐观口径（回 null，由调用方按默认内倒处理）。
+            if (memo && typeof ackAt === 'number' && !ackFresh) return null;
             return WIND_LOCK_MEMO[devId] || null;
         }
 
@@ -4764,6 +4966,11 @@
             const devId = _drawerDevId;
             const ctx = devId ? DEVICE_CTX[devId] : null;
             if (!panel || !ctx) return;
+            // 记录本次真正画进 DOM 的真值/有效模式：loadDeviceState 每轮拿来
+            // 比对，只有不一致才重画（不因无关字段刷新而打断用户）。
+            _drawerRenderedTruth = null;
+            _drawerRenderedMode = null;
+            _drawerRefreshPending = false;
             const dev = ctx.dev;
             const entryId = ctx.entryId;
             const states = ctx.states || [];
@@ -4823,18 +5030,17 @@
             // v1.9.9 用户定案：「只做默认为内开内倒模式，所以默认是内开内倒模式
             // 高亮，后面按下其他的按钮后，对应的模式为高亮」。
             //
-            // 为什么是"本地记忆 + 默认内倒"而不是"读实体真实模式"：wind_lock_tilt /
-            // wind_lock_flat 在 HA 侧是无状态 button 实体（点一次发一帧），且
-            // `cover.extra_state_attributes` 并未暴露 wind_lock_mode——该属性只走
-            // 小程序通道（ws_gateway / hub_client 的 rwp_wind_lock_mode）。故 Web 面板
-            // 在**打开抽屉那一刻**拿不到真值，只能：默认内倒（设备上电默认口径），
-            // 之后按本机下发过的最后一次记录高亮。
+            // 模式真值来自 cover.attributes.wind_lock_mode（集成 v2.1.1 起真实
+            // 下发），loadDeviceState 每轮写回 DEVICE_CTX；真值变化且抽屉打开时
+            // 会重画。wind_lock_tilt / wind_lock_flat 自身是无状态 button，
+            // WIND_LOCK_MEMO 只在真值缺失、或刚成功下发而 ctx 还是旧快照时兜底。
             //
-            // 这仍是"可信的近似"而非真值，所以必须**如实标注来源**：按过才显示
-            // "已记录"，否则显示"默认"。用户不会把默认值当成实测值——这正是不做
-            // 无声假高亮的分界线。
+            // 没有真值也没有记录时按设备上电默认口径高亮内倒，并**如实标注来源**
+            // （"默认" vs "已记录"），不把默认值伪装成读回来的真值。
             if (supportsWindLock) {
                 const mode = windLockModeOf(devId);   // 'tilt' | 'flat' | null
+                _drawerRenderedTruth = windLockTruthOf(devId);
+                _drawerRenderedMode = mode;
                 // 无记录 ⇒ 默认内倒（用户定案：设备上电默认内开内倒，故默认高亮内倒）。
                 // 注意 null 必须在这里落成 'tilt' 再比高亮——否则「没记录」会渲染成
                 // "两颗都不亮"，那是第三种状态，用户读不出当前是哪个。
@@ -4854,6 +5060,10 @@
                     '<div class="sheet-tip">' + (mode ? '已记录的最近一次下发' : '默认内倒（尚未下发过切换）') +
                     '；真实模式以窗体动作为准。</div>' +
                     '</div>';
+            } else {
+                // 非 5005 不画模式段；仍记录当前取值，避免轮询误判成"需要重画"。
+                _drawerRenderedTruth = windLockTruthOf(devId);
+                _drawerRenderedMode = windLockModeOf(devId);
             }
 
             // ── 设备管理：改名 / 移除 ──

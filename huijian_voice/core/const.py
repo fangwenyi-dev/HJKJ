@@ -7,7 +7,7 @@ from pathlib import Path
 APP_NAME = "huijian_voice"
 # 裸 docker build 会把 ENV 烘成占位值 0.0.0：毒值不得穿透成对外版本
 _env_ver = os.environ.get("HUIJIAN_VERSION", "")
-APP_VERSION = _env_ver if _env_ver and _env_ver != "0.0.0" else "1.7.7"
+APP_VERSION = _env_ver if _env_ver and _env_ver != "0.0.0" else "1.7.8"
 
 
 def addon_version() -> str:
@@ -75,6 +75,13 @@ TTS_PROTO_VERSION = 2
 # 误认成本轮转写（现场：STT 30s 交付判死换连、张冠李戴转写的根修）。
 # 缺失/0 = 旧协议：回执逐字节不变（旧集成零暴露）。
 STT_PROTO_VERSION = 2
+
+# v1.7.8 LLM 轮次身份（与 TTS/STT 同族，2026-12-19 审计 V-2）：llm 通道建连
+# 欢迎帧申报本值，集成见 >=2 才在 listen detect 携带 rid（客户端 mint），
+# 服务端把同一 rid 回显进 start / sentence_end / end 三类帧。客户端据此把
+# **上一轮迟到帧**按身份丢弃而不是认成本轮句/收口；缺失/0=旧协议，帧形逐字节
+# 不变（旧集成零暴露）。整轮仍由集成侧 _request_lock 串行（rid 是第二道身份闸）。
+LLM_PROTO_VERSION = 2
 
 # 超时预算（服务器侧收尾必须早于客户端预算，防滞留帧污染下一请求，契约 §6-5）
 # v1.0.70（深审⑧算术钉死）：预算不是单数字，是「整流 + 在飞帧发送 + 收口

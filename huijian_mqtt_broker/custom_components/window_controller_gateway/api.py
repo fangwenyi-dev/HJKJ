@@ -39,16 +39,21 @@ def async_setup_api(hass: HomeAssistant) -> None:
     hass.http.register_view(WindowGatewayHubMemberRenameView())
 
 
-def _member_op_view(client, **flags) -> dict:
-    """成员写操作（踢人/改名）的回包＝完整状态视图 + 操作结果位。
+def _hub_view(hass, client, **flags) -> dict:
+    """GET /hub 与三个 POST 的统一回包＝完整状态视图 + 巡查面 + 操作结果位。
 
     为什么不给一个窄包（只回 members）：面板唯一的渲染出口 applyHubStatus 吃的是
     完整视图，喂窄包会让它把 `connected`/`bindCode`/`memberCode` 当成缺失——
     用户点完「移除」，面板就在一张刚还在倒计时的有效码旁边显示"未连接 / ------"，
     直到下次手动刷新。
+
+    channelVerify 也必须与状态同一个包：三个 POST 成功后前端会用回包重画整张
+    hub 卡；旧实现只有 GET 带这个键，短包一到就把正常的巡查行改写成"未巡查"
+    （缺字段被当成 ran=False），直到下一轮 30s 轮询才恢复。
     """
     view = client.status_view()
     view["enabled"] = True
+    view["channelVerify"] = _channel_verify_view(hass)
     view.update(flags)
     return view
 
@@ -269,10 +274,7 @@ class WindowGatewayHubView(http.HomeAssistantView):
             return self.json({"enabled": False,
                               "channelVerify": _channel_verify_view(hass)})
         await client.maybe_refresh_members()
-        view = client.status_view()
-        view["enabled"] = True
-        view["channelVerify"] = _channel_verify_view(hass)
-        return self.json(view)
+        return self.json(_hub_view(hass, client))
 
 
 class WindowGatewayHubBindCodeView(http.HomeAssistantView):
@@ -295,7 +297,8 @@ class WindowGatewayHubBindCodeView(http.HomeAssistantView):
         hass = request.app["hass"]
         client = _hub_client(hass)
         if client is None:
-            return self.json({"enabled": False, "refreshOk": False})
+            return self.json({"enabled": False, "refreshOk": False,
+                              "channelVerify": _channel_verify_view(hass)})
         try:
             payload = await request.json()
         except Exception:  # noqa: BLE001 - 无体/坏体一律按 owner 码处理
@@ -308,10 +311,7 @@ class WindowGatewayHubBindCodeView(http.HomeAssistantView):
         # no_owner、members_full…）被后写覆写掉。顺带省下一次注定失败的云端调用。
         if kind == "member" and ok:
             await client.list_members()      # 点「添加家人」后顺手刷新成员列表，省一次往返
-        view = client.status_view()
-        view["enabled"] = True
-        view["refreshOk"] = bool(ok)
-        return self.json(view)
+        return self.json(_hub_view(hass, client, refreshOk=bool(ok)))
 
 
 class WindowGatewayHubMembersView(http.HomeAssistantView):
@@ -359,7 +359,8 @@ class WindowGatewayHubMemberRemoveView(http.HomeAssistantView):
         hass = request.app["hass"]
         client = _hub_client(hass)
         if client is None:
-            return self.json({"enabled": False, "removedOk": False})
+            return self.json({"enabled": False, "removedOk": False,
+                              "channelVerify": _channel_verify_view(hass)})
         try:
             payload = await request.json()
         except Exception:  # noqa: BLE001
@@ -373,7 +374,7 @@ class WindowGatewayHubMemberRemoveView(http.HomeAssistantView):
         removed = bool(mid) and await client.remove_member(mid)
         if mid:
             await client.list_members()      # 踢完刷新，否则面板还显示被踢的人
-        return self.json(_member_op_view(client, removedOk=bool(removed)))
+        return self.json(_hub_view(hass, client, removedOk=bool(removed)))
 
 
 class WindowGatewayHubMemberRenameView(http.HomeAssistantView):
@@ -392,7 +393,8 @@ class WindowGatewayHubMemberRenameView(http.HomeAssistantView):
         hass = request.app["hass"]
         client = _hub_client(hass)
         if client is None:
-            return self.json({"enabled": False, "renameOk": False})
+            return self.json({"enabled": False, "renameOk": False,
+                              "channelVerify": _channel_verify_view(hass)})
         try:
             payload = await request.json()
         except Exception:  # noqa: BLE001
@@ -402,7 +404,7 @@ class WindowGatewayHubMemberRenameView(http.HomeAssistantView):
         mid = str(body.get("mid") or "")
         name = body.get("name")
         ok = await client.set_member_alias(mid, name)
-        return self.json(_member_op_view(client, renameOk=bool(ok)))
+        return self.json(_hub_view(hass, client, renameOk=bool(ok)))
 
 
 

@@ -150,8 +150,29 @@ class HomeSyncCoordinator:
         self._followup = None
 
     # ── 事件入口 ─────────────────────────────────────────────
+    def _on_loop_thread(self) -> bool:
+        """当前是否在 HA 的事件循环线程（回调可能由 executor 同步 fire）。"""
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        return running is getattr(self._hass, "loop", None)
+
+    def _forward_to_loop(self, callback, *args) -> None:
+        """从 worker 线程把整个回调转发回 loop；loop 已关闭就丢弃这一帧。"""
+        try:
+            self._hass.loop.call_soon_threadsafe(callback, *args)
+        except (RuntimeError, AttributeError):
+            pass
+
     def _on_registry_changed(self, event) -> None:
         """设备/区域/实体注册表变化 → 推一帧（新建与删除没有 state_changed）。"""
+        # v2.5.5（审计 G-3）：v2.5.0 只把 _schedule 搬回 loop，前面读 event、
+        # 判字段、改 _structural_pending 仍在 worker 线程跑。现在 worker 侧
+        # 只做"把回调本身转发回 loop"，所有解析/记账/调度都在 loop 线程执行。
+        if not self._on_loop_thread():
+            self._forward_to_loop(self._on_registry_changed, event)
+            return
         if self._stopping:
             return
         # HA 启动期会连发几百条 create，而首帧本来就是全量构建的；
@@ -172,6 +193,13 @@ class HomeSyncCoordinator:
         self._schedule()
 
     def _on_state_changed(self, event) -> None:
+        # v2.5.5（审计 G-3）：同 _on_registry_changed。旧实现在这里（可能在
+        # executor 线程）调用 _snapshot_entities→build_snapshot 写 HA 缓存，
+        # 并改 _events/_batch_domains，与 loop 线程并发会丢事件/丢计数。
+        # worker 侧现在不碰 event 的内容、不访问快照、不改任何集合。
+        if not self._on_loop_thread():
+            self._forward_to_loop(self._on_state_changed, event)
+            return
         if self._stopping:
             return
         data: Any = getattr(event, "data", None) or {}
@@ -275,7 +303,7 @@ class HomeSyncCoordinator:
             fresh = build_snapshot(self._hass, force=True)
         except Exception:  # noqa: BLE001 - build_snapshot 自己会兜，这层防它本体重写
             fresh = None
-        if not isinstance(fresh, dict) or fresh.get("error") == "unavailable":
+        if not isinstance(fresh, dict) or fresh.get("error"):
             _LOGGER.warning("全屋目录重建失败，跳过这一帧推送（保留客户端现有目录）")
             return False
         pushed = False

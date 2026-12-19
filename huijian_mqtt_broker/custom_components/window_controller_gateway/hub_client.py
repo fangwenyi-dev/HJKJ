@@ -447,6 +447,9 @@ class HubClient:
         self._home_rev_sent: str = ""
         self._home_sent_at: Optional[float] = None
         self._home_force: bool = False
+        # 选帧与提交之间可能有新的“立刻推”请求到达（用户刚操作完一台 HA 设备）。
+        # 用代际号只为让提交时别把新请求的 force 清掉（v2.5.5 G-2 配套）。
+        self._home_force_seq: int = 0
         self._snapshot_degraded = False   # 残缺快照只告警一次（恢复前不再刷屏）
         # v2.0.12（审计 P1-1）：残缺从哪一刻开始（monotonic）+ 降级告警位。
         # 超过 HUB_SNAPSHOT_INCOMPLETE_GRACE_S 仍残缺 ⇒ 部分快照也要上行，
@@ -1481,6 +1484,15 @@ class HubClient:
             return None
         if not isinstance(data, dict):
             return None
+        # v2.5.5（审计 G-1）：build_snapshot 在异常且无缓存时**不抛错**，而是回
+        # empty_snapshot("unavailable")（devices/scenes/areas 全空 + error）。
+        # 旧实现把这份空目录当正常目录装进 payload，云端一收就把用户的全屋面板
+        # 清空。这里直接丢帧（不带 home 键），云端保留上一份目录；真·空房子
+        # 不带 error，照常上行。
+        if data.get("error"):
+            self._logger.debug(
+                "全屋设备目录不可用（%s），本帧不带目录", data.get("error"))
+            return None
         payload: Dict[str, Any] = {
             "devices": list(data.get("devices") or []),
             "scenes": list(data.get("scenes") or []),
@@ -1491,8 +1503,6 @@ class HubClient:
             "gateways": self.build_gateway_names(),
             "ts": int(time.time()),
         }
-        if data.get("error"):
-            payload["error"] = data["error"]
         try:
             raw = json.dumps(
                 {k: payload[k] for k in ("devices", "scenes", "areas", "gateways")},
@@ -1534,7 +1544,12 @@ class HubClient:
         return out
 
     def _home_for_push(self) -> Optional[Dict[str, Any]]:
-        """这一帧要不要带全屋目录：内容变了且过了合并窗，或到了定期整发窗口。"""
+        """**无副作用地**选出这一帧要不要带全屋目录（v2.5.5 审计 G-2）。
+
+        只做判定与构造：不写 `_home_rev_sent/_home_sent_at/_home_force`，也不
+        `note_home_pushed`。调用方真正 `_send_json` 成功后再 `_commit_home_pushed`；
+        发送失败时这些记账保持原样，重连后的下一帧才会再次选中同一份目录。
+        """
         payload = self.build_home_payload()
         if payload is None:
             return None
@@ -1547,9 +1562,19 @@ class HubClient:
         stale = first or elapsed >= HUB_HOME_REFRESH_S
         if not ((changed and (due or self._home_force)) or stale):
             return None
+        return payload
+
+    def _commit_home_pushed(self, payload: Dict[str, Any],
+                            *, force_seq: Optional[int] = None) -> None:
+        """在含这份 home 的 state 帧**发送成功后**提交已发记账（审计 G-2）。"""
+        rev = payload.get("rev") or ""
+        now = time.monotonic()
         self._home_rev_sent = rev
         self._home_sent_at = now
-        self._home_force = False
+        # 发送期间若又来了新的强制推送请求（代际变了），保留 force 给下一帧；
+        # 直接调用（force_seq=None）维持旧语义：提交即清。
+        if force_seq is None or force_seq == self._home_force_seq:
+            self._home_force = False
         # v2.4.0：记一笔"刚推过"，让 home_sync 的合并窗不要重复推同一批变化
         try:
             from .home_sync import note_home_pushed
@@ -1557,7 +1582,6 @@ class HubClient:
             note_home_pushed(self._home_hass())
         except Exception:  # noqa: BLE001 - 记账失败不影响本帧
             pass
-        return payload
 
     def request_home_push(self) -> None:
         """下一帧既有 state 上行带上最新全屋目录（v2.4.0）。
@@ -1568,6 +1592,7 @@ class HubClient:
         if self._stopping:
             return
         self._home_force = True
+        self._home_force_seq += 1
         self.mark_state_dirty()
 
     async def _flush_loop(self, ws: aiohttp.ClientWebSocketResponse) -> None:
@@ -1589,14 +1614,31 @@ class HubClient:
             payload: Dict[str, Any] = {"t": "state", "items": items}
             # v2.4.0：全屋设备目录搭这一帧走——小程序按 /state 调用次数计费，
             # 另起一条上行就是把它翻倍。稳态下这里返回 None，帧与升级前逐字节同形。
+            force_seq = self._home_force_seq
             home = self._home_for_push()
             if home is not None:
                 payload["home"] = home
             try:
                 await self._send_json(ws, payload)
             except Exception as e:  # noqa: BLE001 - 发送失败交给外层重连
-                self._logger.debug("hub 状态上行失败：%s", type(e).__name__)
-                return
+                # v2.5.5（审计 G-2）：旧实现只 debug + return，`_flush_loop` 静默退出而
+                # 接收循环还活着——连接显示 connected、状态上行永久停摆。发送失败
+                # 说明这条 ws 已坏：关掉它让 `_session_once` 的接收循环结束、外层
+                # 按连接异常重连，重连后 `_state_dirty` 会再次置位并补发（未提交的
+                # `_home_*` 记账保证 home 也会被重新选中）。没有 close 可调用的
+                # 测试替身则把异常上抛，同样按失败处理，绝不假装已发送。
+                self._logger.warning(
+                    "hub 状态上行失败（%s），关闭连接以触发重连", type(e).__name__)
+                close = getattr(ws, "close", None)
+                if callable(close):
+                    try:
+                        await close()
+                    except Exception as ce:  # noqa: BLE001
+                        self._logger.debug("关闭 hub 连接失败：%s", type(ce).__name__)
+                    return
+                raise
+            if home is not None:
+                self._commit_home_pushed(home, force_seq=force_seq)
 
     # ── 命令下行 ──────────────────────────────────────────────────
     async def _handle_cmd(self, msg: Dict[str, Any]) -> Dict[str, Any]:
@@ -1662,6 +1704,7 @@ class HubClient:
             return {"ok": False, "err": err or "control_failed"}
         # 用户刚操作过：下一帧立刻把新目录顶上去（否则要等合并窗 / 5 分钟保活）。
         self._home_force = True
+        self._home_force_seq += 1
         self.mark_state_dirty()
         return {"ok": True, "data": {"published": True}}
 

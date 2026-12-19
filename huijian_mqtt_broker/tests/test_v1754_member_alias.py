@@ -340,7 +340,9 @@ def test_rename_view_reports_rejection():
 def test_rename_view_without_client_or_body():
     out = {}
     asyncio.run(_view(api.WindowGatewayHubMemberRenameView, out).post(_FakeRequest(_FakeHass())))
-    assert out == {"enabled": False, "renameOk": False}, out
+    # 后修（G-7）：POST 回包与 GET /hub 同契约，必须一并带巡查面。
+    assert out == {"enabled": False, "renameOk": False,
+                   "channelVerify": {"ran": False}}, out
     client = _FakeClient()
     out = {}
     asyncio.run(_view(api.WindowGatewayHubMemberRenameView, out).post(_FakeRequest(_FakeHass(client))))

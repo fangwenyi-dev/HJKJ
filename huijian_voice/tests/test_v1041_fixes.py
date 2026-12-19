@@ -89,7 +89,7 @@ def test_f1_manage_handlers_take_event():
 # ── F2：PUT trigger 形态闸 ──────────────────────────────────────────
 def test_f2_validate_trigger_accepts():
     for ok in ({"entity_id": "sensor.a1_b2", "above": 28},
-               {"entity_id": "sensor.t", "above": 28.5, "below": 10},
+               {"entity_id": "sensor.t", "above": 10, "below": 28.5},   # 区间须 above<below（v1.7.7 V-7 修正；旧断言把恒假区间当合法）
                {"at": "07:00"},                              # 时间形态不带 entity_id
                {"platform": "time", "at": "07:00"},
                {"entity_id": "light.x", "to": "on"},

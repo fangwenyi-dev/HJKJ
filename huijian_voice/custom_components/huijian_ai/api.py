@@ -194,7 +194,10 @@ def _validate_trigger(trigger) -> str:
     trigger_eval 误判恒不触发。规则（与仓内既有 trigger 形态兼容）：
       · trigger 必须是 dict；
       · entity_id（若给）必须是标准小写 HA id：``[a-z0-9_]{1,64}\\.[a-z0-9_]{1,64}``；
-      · above/below（若给）必须 int/float 且不得是 bool（JSON true 不是阈值）；
+      · above/below（若给）必须 int/float 且不得是 bool（JSON true 不是阈值），
+        且须为有限数（NaN/Infinity 永不触发）；
+      · above 与 below 同时给出时必须 above < below（否则区间恒假、自动化永不触发）；
+        两者只给一个或都不给（任意变化触发）仍合法；
       · to/attribute/platform（若给）只许 str(≤128)/bool/int/float；
       · 未知键：标量放行（at/for 等合法形态要过），dict/list 拒。
     """
@@ -205,7 +208,8 @@ def _validate_trigger(trigger) -> str:
             if not isinstance(val, str) or not _TRIGGER_ENTITY_RE.fullmatch(val):
                 return "entity_id"
         elif key in ("above", "below"):
-            if isinstance(val, bool) or not isinstance(val, (int, float)):
+            if (isinstance(val, bool) or not isinstance(val, (int, float))
+                    or val != val or val in (float("inf"), float("-inf"))):
                 return key
         elif key in ("to", "attribute", "platform"):
             if isinstance(val, (dict, list)):
@@ -214,6 +218,16 @@ def _validate_trigger(trigger) -> str:
                 return key
         elif isinstance(val, (dict, list)):
             return key
+    # v1.7.8（V-7）：区间形态 above>=below 时条件恒假（>A 且 <B 无解），
+    # 存进去只会得到"保存成功但永不触发"的静默失效自动化，必须在写端拒绝。
+    # 两边都有时才比较；单边阈值与全空（任意变化触发）是设计，照常放行。
+    above = trigger.get("above")
+    below = trigger.get("below")
+    if (above is not None and below is not None
+            and isinstance(above, (int, float)) and not isinstance(above, bool)
+            and isinstance(below, (int, float)) and not isinstance(below, bool)
+            and above >= below):
+        return "above 必须小于 below（高于值必须小于低于值，否则自动化永不触发）"
     return ""
 
 

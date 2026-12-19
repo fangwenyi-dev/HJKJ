@@ -39,6 +39,14 @@ def make_client(monkeypatch, catalog=None, hass=True):
     return c
 
 
+def commit_selected(client):
+    """模拟一次真实成功发送：无副作用选帧 + 发送成功后提交记账（v2.5.5 G-2）。"""
+    payload = client._home_for_push()
+    if payload is not None:
+        client._commit_home_pushed(payload)
+    return payload
+
+
 class TestHomePayload:
     def test_shape_and_rev(self, monkeypatch):
         c = make_client(monkeypatch)
@@ -125,12 +133,12 @@ class TestCloudGatewayNames:
 class TestHomeThrottle:
     def test_first_push_then_silent(self, monkeypatch):
         c = make_client(monkeypatch)
-        assert c._home_for_push() is not None, "首帧必须带目录（云端可能还没有）"
+        assert commit_selected(c) is not None, "首帧必须带目录（云端可能还没有）"
         assert c._home_for_push() is None, "内容没变就不该带（稳态零额外字节）"
 
     def test_changed_within_window_is_held(self, monkeypatch):
         c = make_client(monkeypatch)
-        c._home_for_push()                      # 第一帧带上去
+        commit_selected(c)                      # 第一帧带上去
         changed = dict(CATALOG)
         changed["devices"] = [dict(CATALOG["devices"][0], on=True, level=80)]
         monkeypatch.setattr(ha_bridge, "build_snapshot", lambda _h: changed)
@@ -138,7 +146,7 @@ class TestHomeThrottle:
 
     def test_changed_after_window_is_pushed(self, monkeypatch):
         c = make_client(monkeypatch)
-        c._home_for_push()
+        commit_selected(c)
         changed = dict(CATALOG)
         changed["devices"] = [dict(CATALOG["devices"][0], on=True, level=80)]
         monkeypatch.setattr(ha_bridge, "build_snapshot", lambda _h: changed)
@@ -148,17 +156,17 @@ class TestHomeThrottle:
 
     def test_forced_push_ignores_window(self, monkeypatch):
         c = make_client(monkeypatch)
-        c._home_for_push()
+        commit_selected(c)
         changed = dict(CATALOG)
         changed["devices"] = [dict(CATALOG["devices"][0], on=True, level=80)]
         monkeypatch.setattr(ha_bridge, "build_snapshot", lambda _h: changed)
         c._home_force = True
-        assert c._home_for_push() is not None, "用户刚操作过，新状态要立刻顶上去"
+        assert commit_selected(c) is not None, "用户刚操作过，新状态要立刻顶上去"
         assert c._home_force is False, "强制位用一次就要清掉"
 
     def test_periodic_refresh_self_heals(self, monkeypatch):
         c = make_client(monkeypatch)
-        c._home_for_push()
+        commit_selected(c)
         # 内容没变，但到了定期整发窗口：必须再发一次（防上一次发送失败后云端永远停在旧目录）
         c._home_sent_at = c._home_sent_at - hub_client.HUB_HOME_REFRESH_S - 1
         assert c._home_for_push() is not None
@@ -268,7 +276,7 @@ class TestStateFrameCarriesHome:
         monkeypatch.setattr(c, "_send_json", fake_send)
         monkeypatch.setattr(c, "build_state_snapshot", lambda: ([{"sn": "5005A"}], True))
         # 先消耗掉首帧额度（不改内容）
-        c._home_for_push()
+        commit_selected(c)
 
         async def one_round():
             c._state_dirty.set()

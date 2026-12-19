@@ -13,6 +13,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.http import KEY_HASS, HomeAssistantView
 
 from ..const import CONF_STT_ENTITY_ID, CONF_TTS_ENTITY_ID, DOMAIN
+from . import deliver_setup_data, is_pending_setup_uuid, take_pending_setup_uuid
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -74,13 +75,22 @@ class HuijianSetupView(HuijianHttpView):
 
     async def post(self, request: web.Request):
         hass = request.app[KEY_HASS]
-        this_data = hass.data.setdefault(DOMAIN, {})
         if not (uuid := request.query.get("uuid")):
             return self.json_message("uuid missing", 400)
-        if uuid not in this_data:
+        # V-1（2026-12-19 审计）：只认 config_flow 在**专用登记表**里写入的
+        # 一次性随机 uuid。旧形 `uuid not in hass.data[DOMAIN]` 把 `https_setup`、
+        # `satellite_ledger_by_speakid` 等固定业务键当合法槽 ⇒ 匿名 POST 可覆盖
+        # 域字典（重复注册视图/清空 OTA 台账）。业务键永不入登记表。
+        # 先校验格式合法且仍在册，**验签通过后才取走**（无效签名不烧 uuid）。
+        if not is_pending_setup_uuid(hass, uuid):
             return self.json_message("uuid invalid", 400)
 
-        setup_data = await request.json() or {}
+        try:
+            setup_data = await request.json() or {}
+        except Exception:
+            return self.json_message("invalid json", 400)
+        if not isinstance(setup_data, dict):
+            return self.json_message("invalid json", 400)
 
         # Verify signature using UUID as shared secret
         # If no signature is provided, fall back to UUID-only check
@@ -109,7 +119,12 @@ class HuijianSetupView(HuijianHttpView):
         _LOGGER.info("Setup qrcode from miniprogram: %s",
                      _redact_setup_for_log(setup_data))
 
-        this_data[uuid] = setup_data
+        # 一次性消费：验签通过后才注销待处理 uuid；再次 POST 同 uuid 即 400。
+        if not take_pending_setup_uuid(hass, uuid):
+            return self.json_message("uuid invalid", 400)
+        # 投递到 config_flow 的专用收件箱（不再写 domain 顶层业务命名空间）。
+        deliver_setup_data(hass, uuid, setup_data)
+        this_data = hass.data.setdefault(DOMAIN, {})
         # OTA 设备台账（v1.0.65 审查批·契约 F-02 断链修复）：固件 CMD20 入驻 POST
         # （ble_manager.cc:761）是现网**唯一**携带 fw_version 的设备上报，落点就在
         # 本口——旧实现的台账写入挂在 speakname 口（设备 body 只有 speak_name/

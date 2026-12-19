@@ -183,47 +183,29 @@ class GatewayPairingButton(ButtonEntity):
     async def async_press(self) -> None:
         """按下按键，触发配对模式"""
         try:
-            # P1 修复：使用 mqtt_handler.pairing_timeout_handle 统一管理配对超时，
-            # 与 __init__.py 的 handle_start_pairing 服务共享同一个句柄。
-            if self.mqtt_handler.pairing_timeout_handle:
-                self.mqtt_handler.pairing_timeout_handle.cancel()
-                self.mqtt_handler.pairing_timeout_handle = None
+            # v2.5.5（审计 G-8）：与 service / WS 共用同一个开始配对状态机
+            # （取消旧定时器→发命令→置位/通知/状态/超时恢复/_bg_tasks 追踪）。
+            from .pairing import begin_pairing
 
-            # 使用命令管理器发送，统一处理命令ID、连接检查等
-            success = await self.mqtt_handler.send_command(self.gateway_sn, "start_pairing")
+            success = await begin_pairing(
+                self.hass,
+                self.mqtt_handler,
+                self.gateway_sn,
+                device_manager=self.device_manager,
+                entry_id=self._entry_id,
+                duration=GATEWAY_PAIRING_TIMEOUT,
+            )
             if not success:
                 # v1.6.9：配对按钮失败如实上抛（此前 error+return=假成功，
                 # 与 services.start_pairing 同族——HA 卡片点击报"启动配对失败"）
-                # v1.6.10（审计 B2）：抛前先清上次配对残留（旧定时器已在
-                # 本 try 开头被 cancel，不清则永久卡「配对中」）
+                # v1.6.10（审计 B2）：抛前先清上次配对残留（begin_pairing 已在
+                # 失败路径清理；这里再幂等兜一道）
                 _LOGGER.error("发送配对命令失败")
                 self.mqtt_handler.abort_pairing_if_active()
                 raise HomeAssistantError("启动配对失败：命令未送达（网关离线）")
-            
-            # 更新配对状态
-            self.mqtt_handler.pairing_active = True
-            self.mqtt_handler._notify_status_change()
-            
-            # 更新网关状态
-            self.hass.async_create_task(
-                self.device_manager.update_gateway_status("pairing")
-            )
-            
+
             _LOGGER.info("配对命令已发送，持续时间: %d秒", GATEWAY_PAIRING_TIMEOUT)
             _LOGGER.info("已触发网关 %s 的配对模式", self.gateway_sn)
-            
-            # 设置定时器，在配对超时后恢复状态
-            def pairing_timeout():
-                self.mqtt_handler.pairing_timeout_handle = None
-                self.mqtt_handler.pairing_active = False
-                self.mqtt_handler._notify_status_change()
-                self.hass.async_create_task(
-                    self.device_manager.update_gateway_status("online" if self.mqtt_handler.connected else "offline")
-                )
-                _LOGGER.info("配对模式已超时，恢复正常状态")
-            
-            # 延迟执行超时回调
-            self.mqtt_handler.pairing_timeout_handle = self.hass.loop.call_later(GATEWAY_PAIRING_TIMEOUT, pairing_timeout)
         except HomeAssistantError:
             # v1.6.9：命令未送达的假成功根治——不链式穿透下面的兜底 except
             raise

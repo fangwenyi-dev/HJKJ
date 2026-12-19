@@ -614,6 +614,9 @@ class LlmSession(BaseSession):
     def __init__(self, ws, ctx):
         super().__init__(ws, ctx)
         self._gen = 0
+        # V-2（2026-12-19 审计）：本轮线上身份 rid（集成 mint、服务端回显）。
+        # 0 = 旧客户端未带（legacy）⇒ 帧形与旧版逐字节一致。
+        self._rid = 0
         self._task: Optional[asyncio.Task] = None
 
     async def on_text(self, raw: str) -> None:
@@ -633,6 +636,8 @@ class LlmSession(BaseSession):
             # on_close 不 bump gen——断连路径保持「cancel 也收 end」旧行为。
             self._gen += 1
             gen = self._gen
+            rid = self._parse_rid(obj)
+            self._rid = rid
             if self._task and not self._task.done():
                 self._task.cancel()
             origin = self._turn_origin(obj)
@@ -641,7 +646,7 @@ class LlmSession(BaseSession):
                 # 所有卫星；卫星身份只能随每轮 detect 帧带进来。留痕便于台上直接核。
                 logger.info("[LLM] 本轮 origin=%s（连接默认 %s）", origin,
                             self.device_hint or "?")
-            self._task = asyncio.create_task(self._turn(text, gen, origin))
+            self._task = asyncio.create_task(self._turn(text, gen, origin, rid))
 
     def _turn_origin(self, obj: dict) -> str:
         """本轮 origin：帧自带 `device`（卫星身份，集成每轮注入）优先；
@@ -657,8 +662,28 @@ class LlmSession(BaseSession):
     async def on_binary(self, data: bytes) -> None:
         pass    # llm 通道禁 binary（契约 §4）
 
-    async def _turn(self, text: str, gen: int, origin: str = "") -> None:
-        await self.send_json({"type": "text", "state": "start"})
+    async def _turn(self, text: str, gen: int, origin: str = "",
+                    rid: int = 0) -> None:
+        # V-2：本回合的归属守卫——发送与真实入栈同持 BaseSession._send_lock，
+        # 新 detect 到达（self._gen 递增）后，旧回合任何尚未入栈的帧都会被
+        # 当场拦下（返回 None），不再靠"发前 check 一下"的竞态窗。
+        mine = lambda: gen == self._gen    # noqa: E731（同块内联，勿提函数）
+
+        def _frame(obj: dict) -> dict:
+            # rid>0 才带键：legacy 客户端帧形逐字节不变（旧集成零暴露）。
+            if rid:
+                obj["rid"] = rid
+            return obj
+
+        rc = await self.send_json(_frame({"type": "text", "state": "start"}), mine)
+        if rc is None:
+            logger.warning("[LLM] 旧回合在 start 前即被新 detect 顶替 / %r",
+                           text[:30])
+            return
+        if not rc:
+            logger.warning("[LLM] start 帧发送失败（对端已断/积压），本回合放弃: %r",
+                           text[:30])
+            return
         reply_text = const.FALLBACK_TEXT
         streamed = False
         end_dlg = False
@@ -672,8 +697,13 @@ class LlmSession(BaseSession):
             # v1.1.21：只要**发出动作没抛异常**就算已流式——旧式只有 send 返回真才置位，
             # 3s drain 超时（帧其实已入栈）会被判成"没流式" ⇒ 收尾把整段重发一遍
             try:
-                await self.send_json({"type": "text", "state": "sentence_end", "data": sent})
-                streamed = True
+                # V-2：守卫必须在 send_json 锁内判定。被顶替 → None（退回整段
+                # 重发的那条路径也不许复活旧句），发送失败才按旧语义降级。
+                rc = await self.send_json(
+                    _frame({"type": "text", "state": "sentence_end",
+                            "data": sent}), mine)
+                if rc is not None:
+                    streamed = True
             except Exception:  # noqa: BLE001 真没发出去才退回整段重发
                 logger.exception("[LLM] 句帧发送失败（退回整段重发）")
 
@@ -693,7 +723,7 @@ class LlmSession(BaseSession):
             # 被新 detect 顶替时 end 归新回合发，旧回合静默退场并留痕
             # （TtsSession v1.0.45「顶替必须点名」同款纪律）。
             if gen == self._gen:
-                await self.send_json({"type": "text", "state": "end"})
+                await self.send_json(_frame({"type": "text", "state": "end"}), mine)
             else:
                 logger.warning("[LLM] 旧回合被新 detect 顶替，孤儿 end 已抑制 / %r",
                                text[:30])
@@ -710,15 +740,20 @@ class LlmSession(BaseSession):
             for sent in _sentences(reply_text):
                 if gen != self._gen:
                     break
-                if not await self.send_json({"type": "text", "state": "sentence_end", "data": sent}):
+                rc = await self.send_json(
+                    _frame({"type": "text", "state": "sentence_end",
+                            "data": sent}), mine)
+                if rc is None:
+                    return
+                if not rc:
                     break
         # v1.0.93 退下旗：只挂 end 帧、只在 True 时加键（False/缺席=逐字节旧
         # 帧形，旧集成 Dict(dict) 读不到该键即维持现状）。契约链：加载项 end
         # 帧 → 集成 conversation/assist_satellite → INTENT_END kv → 固件。
-        end_msg: dict = {"type": "text", "state": "end"}
+        end_msg: dict = _frame({"type": "text", "state": "end"})
         if end_dlg:
             end_msg["end_dialogue"] = 1
-        await self.send_json(end_msg)
+        await self.send_json(end_msg, mine)
 
     async def on_close(self) -> None:
         if self._task:

@@ -3,6 +3,33 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.5.5] - 2026-12-19 · 复核修复批：全屋目录错误闸 / home 上行记账 / 线程收口 / Web 状态
+
+- **全屋目录错误快照不再当空目录下发**：`build_snapshot()` 异常且无缓存时返回
+  `error:"unavailable"` 的空目录不再经云端 `home` 或 LAN `get_home` 发出，云端
+  `build_home_payload()` 直接丢帧，LAN 回明确 `error` 帧，主动推送同步拦截；真·空
+  房子（无 error）仍正常下发。避免 HA 启动/reload 窗口把小程序全屋面板整份清空。
+- **云端 home 改发送成功后记账**：`_home_for_push()` 无副作用选帧，新增
+  `_commit_home_pushed()` 在 `_send_json` 成功后才提交 rev/时间/force 与
+  `note_home_pushed`；发送失败关闭连接触发重连并保留待发状态，不会 600s 内静默
+  不补；发送期间的新强制推送请求有代际号保护，不被旧提交清掉。
+- **home_sync 线程收口完整**：state/registry 回调在非 loop 线程只做
+  `call_soon_threadsafe` 转发，`_snapshot_entities()`/快照缓存/计数/集合修改/
+  `_schedule` 全部回到 HA loop，修掉 v2.5.0 只搬 `_schedule` 的半截修复。
+- **配对状态机统一**：新增 `pairing.begin_pairing()`，HA 服务、配对按钮与 LAN WS
+  `pair` 共用同一条“取消旧 timer → 发命令 → 置 pairing_active/通知/更新
+  gateway_status/挂超时恢复”流程；WS 发起的配对不再在 HA 实体属性里仍显示未配对。
+- **Web 设备抽屉实时快照**：`loadDeviceState` 每轮写回 `DEVICE_CTX`，开窗模式
+  `wind_lock_mode` 真值实际变化才使真值版本递增；成功下发有 12s ACK TTL，旧真值
+  多轮轮询不再压掉刚点的高亮，真值变化/超时后以最新真值为准；输入控件聚焦/拖动
+  期间挂起重画，后续轮询补画。
+- **Web 其他修复**：无位置能力 cover（`on=true, position=None`）卡片不再显示
+  “已关”；`/ha_overview` 冷加载失败区分“加载失败/加载中/真的为空”，只有手动刷新
+  失败才 toast；hub bindcode/members 写路由统一回包 `channelVerify`，操作后不再
+  短暂误报“未巡查”。
+- **测试**：新增后端/Web r2 回归；网关全量 2435 passed / 17 条既有 Windows
+  Git-Bash 环境失败（与基线逐条同名，非本次回归），ruff/compileall/node check 通过。
+
 ## [2.5.4] - 2026-12-19 · 按用户定案撤销默认令牌闸（全屋含门锁照常允许）
 
 - **用户定案（2026-12-19）**：小程序 WS 令牌就用默认值，否则全屋智能其他用不了；
@@ -6092,6 +6119,36 @@ config flow 在 `ensure_mqtt_connection` 之后**立即同步**检查 `hass.data
      ═══════════════════════════════════════════════════════════════════════ -->
 
 # 慧尖HA语音插件 变更日志（版本号线 1.2.x 起，现 1.7.x）
+## [1.7.8] - 2026-12-19 · 复核修复批：配网 uuid 隔离 / LLM 轮次身份 / SSE UTF-8 / 状态与配置事务
+
+- **配网 uuid 与业务键隔离**：待处理 uuid/已投递配网数据移入 `hass.data[DOMAIN]`
+  下的专用子字典；`/api/huijian-ai/setup/qrcode` 只认一次性随机登记 uuid，验签
+  通过后消费并投递收件箱，拒绝 `https_setup`、`satellite_ledger_by_speakid` 等
+  固定业务键；修复匿名请求覆盖域字典、重复注册路由与固件台账被清/伪造。
+- **LLM 通道轮次身份**：新增 `llm_proto=2` 协商与 rid 回显（旧客户端/旧集成
+  保持原帧形）；服务端发送锁内按代次拦旧回合帧，集成侧整轮锁 + 轮次认领 +
+  未认领丢弃 + rid 过滤 + 非正常收口换连清算，修复两颗卫星并发/单卫星
+  barge-in 时旧答案、超时与串台。
+- **SSE 增量 UTF-8 解码**：`read(4096)` 跨字节块不再丢跨块汉字/工具参数中文，
+  EOF 用 final 解码冲尽。
+- **确认环状态治理**：风险确认/歧义表写入后及每轮入口调用 `_gc_origins()`，
+  清理 TTL 过期项并按时间戳裁剪，默认可匿名 LLM WS 不能再以随机 origin 无界
+  撑大 `_confirm/_origin_ts`。
+- **配置写入事务**：Settings/场景/自动化改为副本合并、写盘成功后才提交内存并
+  通知 listeners；写盘失败恢复旧值并上抛，不再出现“页面报错但内存已生效/重启丢失”。
+- **自动化与健康口径**：防抖优先读取 `config_type=assist` 权威条目（无则旧
+  `entries[0]` 回退）；`/healthz.ok` 与 `/readyz` 的 fatal 只统计当前所需模型
+  （ASR 主档/未就绪时的回落档、TTS 当前档），已切走/备用模型的 failed 降为
+  `models_warnings`，watchdog 仍只看恒 200 的 `/healthz`。
+- **Web**：默认 Melo(sid=0) 首次切 Kokoro 不再继承英文 sid 0，改为默认 zf_044；
+  自动化阈值按当前形态编辑（below-only 不被改成区间），集成侧拒绝 `above>=below`
+  （全空仍合法）；模型页优先 `ready` 不再把盘上就绪模型显示“排队”；Supervisor
+  env 覆盖在 `/api/settings` 回显生效值并带 `_env_override_keys` 提示来源，保存
+  toast 不再谎称全部即时生效。
+- **验证**：语音全量 3533 passed / 9 skipped（本机配 opus.dll），离线金标集含在
+  全量内通过；合并仓后“语音 CSS 与网关母本逐字比对”和共享 CHANGELOG 私有 IP
+  登记两处测试门禁同步修正。
+
 ## [1.7.7] - 2026-10-27 · 外部报告逐条复现批：两处 F821 出厂面 / 两处同类未修壳 / 一条被自己注释喂绿的旧钉
 
 对外判决一句：**本版不改变任何客户可见行为**——它修的是"形状能出厂"的那道闸（语音线此前

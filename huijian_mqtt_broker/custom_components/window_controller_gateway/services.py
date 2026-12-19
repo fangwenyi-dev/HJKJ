@@ -36,8 +36,7 @@ from .const import (
 )
 
 # 导入辅助函数
-from .utils import (find_gateway_by_device_id, find_device_by_device_id,
-                    track_entry_task)
+from .utils import find_gateway_by_device_id, find_device_by_device_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -75,44 +74,26 @@ async def handle_start_pairing(hass: HomeAssistant, call: ServiceCall) -> None:
         raise ServiceValidationError("未找到该网关的 MQTT 处理器")
 
     try:
-        # P1 修复：使用 mqtt_handler.pairing_timeout_handle 统一管理配对超时，
-        # 确保服务调用和按钮按下共享同一个超时句柄，避免重复超时回调。
-        if mqtt_handler.pairing_timeout_handle:
-            mqtt_handler.pairing_timeout_handle.cancel()
-            mqtt_handler.pairing_timeout_handle = None
+        # v2.5.5（审计 G-8）：开始配对的完整状态机（取消旧定时器→发命令→置位/
+        # 通知/状态/pairing 超时恢复，_bg_tasks 追踪）已抽到 pairing.begin_pairing，
+        # 服务/按钮/WS 三入口共用，避免各自漏掉状态更新。
+        from .pairing import begin_pairing
 
-        success = await mqtt_handler.send_command(mqtt_handler.gateway_sn, "start_pairing")
+        success = await begin_pairing(
+            hass,
+            mqtt_handler,
+            mqtt_handler.gateway_sn,
+            device_manager=gateway_data.get("device_manager"),
+            entry_data=gateway_data,
+            duration=duration,
+        )
         if not success:
             # v1.6.4：网关离线导致命令未送达——以前静默 return，前端 200
             # 弹「配对模式已启动（60秒）」假成功并停留在"配对中"徽标
             _LOGGER.error("发送配对命令失败")
             raise ServiceValidationError("发送配对命令失败：网关可能离线")
 
-        mqtt_handler.pairing_active = True
-        mqtt_handler._notify_status_change()
-
-        _pairing_status_task = hass.async_create_task(
-            gateway_data["device_manager"].update_gateway_status("pairing")
-        )
-        # 任务引用存入条目 _bg_tasks，供卸载时统一取消（完成自摘，L-2）
-        track_entry_task(gateway_data, _pairing_status_task)
-
         _LOGGER.info("已为网关 %s 发起配对，持续时间: %d秒", gateway_sn, duration)
-
-        def pairing_timeout():
-            mqtt_handler.pairing_timeout_handle = None
-            mqtt_handler.pairing_active = False
-            mqtt_handler._notify_status_change()
-            _status_restore_task = hass.async_create_task(
-                gateway_data["device_manager"].update_gateway_status(
-                    "online" if mqtt_handler.connected else "offline"
-                )
-            )
-            # 任务引用存入条目 _bg_tasks，供卸载时统一取消（完成自摘，L-2）
-            track_entry_task(gateway_data, _status_restore_task)
-            _LOGGER.info("配对模式已超时，恢复正常状态")
-
-        mqtt_handler.pairing_timeout_handle = hass.loop.call_later(duration, pairing_timeout)
     except ServiceValidationError:
         # v1.6.9（外部审计确认，高严重度）：:88 的 raise 位于 try 内，此前被
         # 末尾 except Exception 捕获仅记日志 → REST 200 → Web 弹「配对模式已

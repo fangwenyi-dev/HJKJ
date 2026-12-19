@@ -401,7 +401,13 @@ function renameDeviceFromSheet() {}
 
 var DEVICE_CTX = {};
 var WIND_LOCK_MEMO = {};
+var WIND_LOCK_ACK_REV = {};
+var WIND_LOCK_ACK_AT = {};
+var WIND_LOCK_ACK_TTL_MS = 12000;
 var _drawerDevId = null;
+var _drawerRenderedTruth = null;
+var _drawerRenderedMode = null;
+var _drawerRefreshPending = false;
 var _panel = { innerHTML: '' };
 var document = {
     getElementById: function (id) {
@@ -563,7 +569,8 @@ console.log('OK');
 
 def _build_node_script():
     """真代码只有一份：从 JS 抽函数体拼进 harness，测试里不重写实现。"""
-    real = "\n".join(_js_body(n) for n in ("paramTextOf", "clampSliderValue", "windLockModeOf"))
+    real = "\n".join(_js_body(n) for n in (
+        "paramTextOf", "clampSliderValue", "windLockTruthOf", "windLockModeOf"))
     return _JS_PRELUDE + "\n" + real + "\n" + _js_body("renderDeviceSettings") + "\n" + _JS_CHECKS
 
 

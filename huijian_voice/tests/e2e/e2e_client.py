@@ -86,6 +86,10 @@ async def ch_llm():
         while True:
             msg = await ws.receive(timeout=60)
             obj = json.loads(msg.data)
+            # v1.7.8（V-2）：LLM 通道新增 settings 协议欢迎帧（同 stt/tts 族），
+            # 裸客户端须跳过控制面帧再数业务帧。
+            if obj.get("type") == "settings":
+                continue
             seq.append(obj.get("state"))
             if obj.get("state") == "end":
                 break

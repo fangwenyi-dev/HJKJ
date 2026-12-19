@@ -342,6 +342,10 @@ def test_readyz_503_when_model_assets_fatal(server):
             return {"tts_kokoro_multilang": {"state": "incomplete", "ready": False}}
 
     ctx.store = _Store()
+    # V-8：fatal 只算当前配置实际需要的模型——本用例要测"当前 TTS 引擎判负"，
+    # 必须把 tts_kokoro_multilang 声明为当前生效档（默认 ctx 的 FakeTts 没有
+    # model_key；旧断言把任何 failed 都当 fatal，正是被修正的语义）。
+    ctx.tts.model_key = lambda: "tts_kokoro_multilang"
 
     async def go():
         async with ClientSession() as sess:
@@ -515,16 +519,23 @@ def test_llm_frame_sequence(server):
             ws = await _connect(sess, port, "llm")
             await ws.send_str('{"type":"listen","state":"detect","mode":"prompt","text":"打开客厅的灯"}')
             frames = []
+            saw_proto = False
             while True:
                 msg = await asyncio.wait_for(ws.receive(), 6)
                 if msg.type == WSMsgType.TEXT:
                     obj = json.loads(msg.data)
+                    # v1.7.8（V-2）：LLM 通道也发 settings 协议欢迎帧（与 stt/tts
+                    # 同族，客户端基类旁路不进业务流）；本契约只数业务帧。
+                    if obj.get("type") == "settings":
+                        saw_proto = obj.get("llm_proto") == 2
+                        continue
                     frames.append(obj)
                     if obj.get("state") == "end":
                         break
                 if len(frames) > 20:
                     raise AssertionError("帧数失控")
             await ws.close()
+            assert saw_proto, "LLM 建连欢迎帧未申报 llm_proto=2"
             assert frames[0] == {"type": "text", "state": "start"}
             assert frames[-1] == {"type": "text", "state": "end"}
             mids = frames[1:-1]

@@ -144,6 +144,16 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
                                      "stt_proto": const.STT_PROTO_VERSION})
         except Exception:
             logger.exception("[WS] stt 协议欢迎发送失败（不影响识别）")
+    elif channel == "llm":
+        # V-2（2026-12-19 审计）：LLM 轮次身份协商（与 tts/stt 同族）。集成见
+        # llm_proto>=2 才在 listen detect 携带 rid，并在消费端据此丢弃上一轮
+        # 迟到帧；旧集成把 settings 帧当控制面旁路（ws_transport 既有路径）、
+        # 零暴露，旧加载项不发此帧 → 新集成 fail-open 旧语义。
+        try:
+            await session.send_json({"type": "settings",
+                                     "llm_proto": const.LLM_PROTO_VERSION})
+        except Exception:
+            logger.exception("[WS] llm 协议欢迎发送失败（不影响对话）")
     try:
         async for msg in ws:
             if msg.type == web.WSMsgType.TEXT:
@@ -202,6 +212,64 @@ async def _discover(request: web.Request) -> web.Response:
 _FATAL_MODEL_STATES = ("failed", "incomplete", "manual")
 
 
+def _cfg_value(ctx, dotted: str, default):
+    """读运行期设置（替身/缺字段一律回默认，探针绝不因读配置炸 500）。"""
+    settings = getattr(ctx, "settings", None)
+    if settings is None:
+        return default
+    try:
+        value = settings.get(dotted, default)
+    except Exception:  # noqa: BLE001
+        return default
+    return default if value is None else value
+
+
+def _model_key_of(obj, attr: str) -> str:
+    """引擎替身上 model_key 可能是属性也可能是方法（TTS 是方法）。"""
+    try:
+        value = getattr(obj, attr, "")
+    except Exception:  # noqa: BLE001
+        return ""
+    if callable(value):
+        try:
+            value = value()
+        except Exception:  # noqa: BLE001
+            return ""
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _needed_model_keys(ctx, snap: dict) -> set[str]:
+    """当前配置真正需要的模型键（V-8，2026-12-19 审计）。
+
+    旧形把快照里一切 failed/incomplete/manual 都算 fatal：用户试过 Kokoro 失败
+    后切回 Melo、或可选回落 CTC 失败而主档 AED 正常，/readyz 仍 503。现只统计：
+      · 本地档主模型（stt.provider / tts.provider 以 local 开头）；
+      · ASR 的回落档**仅在主档未就绪时**计入——主档健康时回落链只是备胎，
+        其失败不伤当前服务；主档不可用后回落链成为实际路径，它失败才是真故障。
+    云档/已切走/未启用的模型不在 need 集，健康面降级为 models_warnings。
+    """
+    needed: set[str] = set()
+    asr = getattr(ctx, "asr", None)
+    tts = getattr(ctx, "tts", None)
+    asr_provider = str(_cfg_value(ctx, "stt.provider", "local_paraformer") or "")
+    if asr is not None and asr_provider.startswith("local"):
+        primary = _model_key_of(asr, "model_key")
+        if primary:
+            needed.add(primary)
+            row = snap.get(primary) if isinstance(snap, dict) else None
+            primary_ready = bool(row.get("ready")) if isinstance(row, dict) else False
+            if not primary_ready:
+                fallback = _model_key_of(asr, "fallback_key")
+                if fallback:
+                    needed.add(fallback)
+    tts_provider = str(_cfg_value(ctx, "tts.provider", "local_melo") or "")
+    if tts is not None and tts_provider.startswith("local"):
+        key = _model_key_of(tts, "model_key")
+        if key:
+            needed.add(key)
+    return needed
+
+
 def _readiness(ctx) -> dict:
     """就绪判定 + 分因。
 
@@ -218,8 +286,16 @@ def _readiness(ctx) -> dict:
         except Exception:  # noqa: BLE001 探针不得把自己弄成 500
             logger.exception("[WS] 模型状态快照读取失败（healthz 降级为无资产信息）")
             snap = {}
-    fatal = sorted(k for k, v in snap.items()
-                   if v.get("state") in _FATAL_MODEL_STATES and not v.get("ready"))
+    # V-8：fatal 只认当前配置所需模型；其余判负模型降级 warning（ok 不被它们置 false）。
+    needed = _needed_model_keys(ctx, snap)
+    unhealthy = {
+        k for k, v in snap.items()
+        if isinstance(v, dict)
+        and v.get("state") in _FATAL_MODEL_STATES
+        and not v.get("ready")
+    }
+    fatal = sorted(k for k in unhealthy if k in needed)
+    warnings = sorted(k for k in unhealthy if k not in needed)
     # ── 所选引擎真相（2026-09-26 补）───────────────────────────────
     # asr_ready 只回答"有没有 recognizer 在载"，回落档在载也是 true。家网那次实测
     # 就是这个形状骗过了所有人：asr_ready:true / tts_ready:true / models_fatal:[]，
@@ -241,6 +317,9 @@ def _readiness(ctx) -> dict:
         "tts_ready": bool(ctx.tts and ctx.tts.ready()),
         "sessions": len(ctx.sessions),
         "models_fatal": fatal,
+        # 未使用/已切走/备胎回落档的判负：只作告警，不置 ok=false（V-8）。
+        "models_warnings": warnings,
+        "models_needed": sorted(needed),
         # v1.1.17 复审（线上实锤）：台账 `state` 只有后台循环真 ensure() 过才会写 ready，
         # 已在盘的键永远停在构造初值 "pending" ⇒ 引擎好好载着、这里五个键全报 pending
         # （办公 .91 实测：asr_loaded_model=sensevoice / tts_ready=true 而 models 全 pending）。

@@ -1,3 +1,4 @@
+import contextlib
 import json
 import logging
 import time
@@ -21,6 +22,12 @@ from . import end_dialogue
 from .huijian import get_entry_data, llm_transport
 
 _LOGGER = logging.getLogger(__name__)
+
+
+@contextlib.asynccontextmanager
+async def _legacy_llm_turn():
+    """兼容壳：不含 turn() 的第三方/旧测试 transport 走无锁旧语义（rid=0）。"""
+    yield 0
 
 
 async def async_setup_entry(
@@ -136,22 +143,32 @@ class HuijianConversationEntity(BaseEntity):
         device_id = getattr(user_input, "device_id", None)
         if isinstance(device_id, str) and device_id.strip():
             frame["device"] = device_id.strip()
-        await transport.send_message(json.dumps(frame))
+        # V-2（2026-12-19 审计）：整轮事务（锁 + 轮次认领 + rid）覆盖
+        # 「发 detect → 收全部帧」——两个卫星并发 conversation 时后到者等前一轮
+        # 结束，不再共用唯一 _recv_reader 互抢帧。turn() 在协商成功时 mint rid，
+        # 挂上 detect 让服务端把它回显进 start/sentence_end/end；旧加载项
+        # (proto=0) rid=0 → 帧形与旧版逐字节相同（fail-open 旧语义）。
+        turn_ctx = (transport.turn() if hasattr(transport, "turn")
+                    else _legacy_llm_turn())
+        async with turn_ctx as rid:
+            if rid:
+                frame["rid"] = rid
+            await transport.send_message(json.dumps(frame))
 
-        # v1.0.93 退下旗（信号线第一段）：应答流里出现 end_dialogue → 按
-        # chat_log.conversation_id 记账。键必须**剥掉再交给 chat_log**：
-        # core 的 delta 消费面按已知字段 .get()，多键今天无害，但那是 core 的
-        # 自由裁量面——不赌它，原样只传它认识的 role/content。
-        async def _capturing():
-            async for msg in self._await_message_with_timeout(transport):
-                if isinstance(msg, dict) and msg.get("end_dialogue"):
-                    end_dialogue.mark(chat_log.conversation_id)
-                    msg = {k: v for k, v in msg.items() if k != "end_dialogue"}
-                yield msg
+            # v1.0.93 退下旗（信号线第一段）：应答流里出现 end_dialogue → 按
+            # chat_log.conversation_id 记账。键必须**剥掉再交给 chat_log**：
+            # core 的 delta 消费面按已知字段 .get()，多键今天无害，但那是 core 的
+            # 自由裁量面——不赌它，原样只传它认识的 role/content。
+            async def _capturing():
+                async for msg in self._await_message_with_timeout(transport):
+                    if isinstance(msg, dict) and msg.get("end_dialogue"):
+                        end_dialogue.mark(chat_log.conversation_id)
+                        msg = {k: v for k, v in msg.items() if k != "end_dialogue"}
+                    yield msg
 
-        async for content in chat_log.async_add_delta_content_stream(
-            self.entity_id, _capturing()
-        ):
-            # v1.1.27（隐私文本纪律）：应答全文属家居隐私，INFO 会随 HA 日志落盘
-            # ——只留长度，全文降 DEBUG（对齐 ws_transport:411 同款纪律）。
-            _LOGGER.debug("LLM response: %s", content)
+            async for content in chat_log.async_add_delta_content_stream(
+                self.entity_id, _capturing()
+            ):
+                # v1.1.27（隐私文本纪律）：应答全文属家居隐私，INFO 会随 HA 日志落盘
+                # ——只留长度，全文降 DEBUG（对齐 ws_transport:411 同款纪律）。
+                _LOGGER.debug("LLM response: %s", content)

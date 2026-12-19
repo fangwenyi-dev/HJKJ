@@ -67,9 +67,18 @@ class TestTrackEntryTask:
     def test_services_and_init_use_tracker(self):
         src = (services.__file__ and
                __import__("pathlib").Path(services.__file__).read_text(encoding="utf-8"))
-        assert "track_entry_task(gateway_data" in src
+        # v2.5.5（审计 G-8）：配对状态机抽到共享 pairing.begin_pairing 后，
+        # services 不再直接持有 track_entry_task 调用；追踪收敛到共享 helper，
+        # 三个入口（service/button/WS）统一由它登记 _bg_tasks。
+        assert "from .pairing import begin_pairing" in src
+        assert "begin_pairing(" in src
+        pairing_src = (__import__("pathlib").Path(services.__file__).with_name(
+            "pairing.py").read_text(encoding="utf-8"))
+        assert "track_entry_task(entry_data" in pairing_src
         assert 'setdefault("_bg_tasks", []).append' not in src, (
             "services.py 仍在裸 append _bg_tasks（L-2 回潮）")
+        assert 'setdefault("_bg_tasks", []).append' not in pairing_src, (
+            "pairing.py 裸 append _bg_tasks（L-2 回潮）")
 
 
 # ==================== L3：停机后的 HubClient 不得新建会话 ====================

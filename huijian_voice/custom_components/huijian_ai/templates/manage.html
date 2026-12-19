@@ -218,11 +218,25 @@
             const autoId = document.getElementById('editAutoId').value;
             const entity = document.getElementById('editAutoEntity').value.trim();
             if (!entity) { showToast('请输入传感器实体ID', 'error'); return; }
-            const above = document.getElementById('editAutoAbove').value;
-            const below = document.getElementById('editAutoBelow').value;
+            const aboveRaw = document.getElementById('editAutoAbove').value.trim();
+            const belowRaw = document.getElementById('editAutoBelow').value.trim();
             const trigger = { entity_id: entity };
-            if (above) trigger.above = parseFloat(above);
-            if (below) trigger.below = parseFloat(below);
+            // v1.7.7（V-7）：客户端先挡非有限数与 above>=below（服务端仍为准）；
+            // 两边都留空＝任意变化触发，保持合法。
+            if (aboveRaw !== '') {
+                const above = Number(aboveRaw);
+                if (!Number.isFinite(above)) { showToast('高于值必须是有效数值', 'error'); return; }
+                trigger.above = above;
+            }
+            if (belowRaw !== '') {
+                const below = Number(belowRaw);
+                if (!Number.isFinite(below)) { showToast('低于值必须是有效数值', 'error'); return; }
+                trigger.below = below;
+            }
+            if ('above' in trigger && 'below' in trigger && trigger.above >= trigger.below) {
+                showToast('高于值必须小于低于值（否则永不触发）', 'error');
+                return;
+            }
             const btn = document.getElementById('autoEditSaveBtn');
             btn.disabled = true; btn.textContent = '保存中...';
             try {

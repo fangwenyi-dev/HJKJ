@@ -266,6 +266,22 @@ class Settings:
     def masked(self) -> dict:
         """给 Web UI 的视图：api_key/token 脱敏（网关「密码不回显」同款纪律）。"""
         d = self.data
+        # V-11（2026-12-19 审计）：options 的 env 覆盖只作用于运行期，但 GET 面
+        # 旧形只读存储 _data → 面板看不到真实生效值。这里在**返回副本**上应用
+        # 覆盖（mock 显示 runtime 值），并给出非秘密的覆盖键列表供前端标注；
+        # 不触碰 self._data / 落盘文件。
+        env = getattr(self, "_env_overrides", None) or {}
+        for dotted, value in env.items():
+            parts = str(dotted).split(".")
+            cur: Any = d
+            for part in parts[:-1]:
+                nxt = cur.get(part)
+                if not isinstance(nxt, dict):
+                    nxt = {}
+                    cur[part] = nxt
+                cur = nxt
+            cur[parts[-1]] = copy.deepcopy(value)
+        d["_env_override_keys"] = sorted(env)
         for prov in ("stt", "tts"):
             c = d[prov].get("cloud") or {}
             # C3 读侧纵深：脏 cloud 节点（str/None/int）不得让脱敏崩成 500——
@@ -303,6 +319,9 @@ class Settings:
             # 覆盖后会被 _repair_nodes 重置默认 → _ensure_secrets 静默重生成
             # ws_token/pairing_token → **全部已配对卫星/小程序握手失效且零提示**。
             # 写入侧直接丢弃脏节点（保住既有值并大声告警）；读侧 repair 兜底不变。
+            # V-11：masked() 顶层的合成键只用于展示，若客户端原样回传不得落盘。
+            if "_env_override_keys" in patch:
+                patch = {k: v for k, v in patch.items() if k != "_env_override_keys"}
             dirty = [k for k, v in list(patch.items())
                      if isinstance(DEFAULTS.get(k), dict) and not isinstance(v, dict)]
             if dirty:
@@ -311,13 +330,22 @@ class Settings:
                 patch = {k: v for k, v in patch.items() if k not in dirty}
             self._scrub_masked(patch)
             self._drop_nonfinite(patch)
+            # V-9（2026-12-19 审计）：副本上合并 + 落盘成功后才提交内存。旧形先
+            # 替换 self._data 再写盘：磁盘满/只读/权限失败时 REST 返回 500 而内存
+            # 已是新配置（listeners 未通知），热路径读到未保存值、重启后回退。
+            old_data = self._data
             self._data = _deep_merge(self._data, patch)
-            self._repair_nodes()          # v1.0.40：patch 也可能把节点写成非 dict
-            self._ensure_secrets()
-            self._write_locked()
+            try:
+                self._repair_nodes()      # v1.0.40：patch 也可能把节点写成非 dict
+                self._ensure_secrets()
+                self._write_locked()
+            except Exception:
+                self._data = old_data
+                raise
+            committed = self._data
         for cb in list(self._listeners):
             try:
-                cb(self._data)
+                cb(committed)
             except Exception:  # 订阅者炸不影响写入方
                 logger.exception("[配置] 热应用回调异常")
         return self.data

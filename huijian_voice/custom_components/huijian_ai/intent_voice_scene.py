@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import logging
 from datetime import datetime, timezone
 from typing import Any
@@ -44,13 +45,17 @@ class VoiceSceneStore:
                 "scenes": {},
                 "trigger_index": {},
             }
-        return self._data
+        # V-9（2026-12-19 审计）：返回副本供调用方修改；落盘成功后才提交内存。
+        # 写盘失败 ⇒ self._data 仍是上一份已落盘数据，触发词索引也不会提前生效。
+        return copy.deepcopy(self._data)
 
     async def _save_data(self, data: dict[str, Any]) -> None:
         """Save data to storage."""
-        self._data = data
         store = await self._get_store()
         await store.async_save(data)
+        # 落盘成功后才替换内存（旧形先赋值：failed save 时场景已可见/可触发，
+        # 重启后回退成幽灵场景）。
+        self._data = data
 
     async def get_scene_by_trigger(self, trigger_phrase: str) -> dict[str, Any] | None:
         """Get scene by trigger phrase."""

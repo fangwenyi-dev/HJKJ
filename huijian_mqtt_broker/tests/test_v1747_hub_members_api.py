@@ -137,7 +137,9 @@ def test_remove_view_reports_hub_rejection():
 def test_remove_view_without_client():
     out = {}
     asyncio.run(_view(api.WindowGatewayHubMemberRemoveView, out).post(_FakeRequest(_FakeHass(), {"mid": "a"})))
-    assert out == {"enabled": False, "removedOk": False}, out
+    # 后修（G-7）：POST 回包与 GET /hub 同契约，必须一并带巡查面。
+    assert out == {"enabled": False, "removedOk": False,
+                   "channelVerify": {"ran": False}}, out
 
 
 # ── bindcode 收 kind ────────────────────────────────────────────────

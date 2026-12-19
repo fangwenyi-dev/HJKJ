@@ -51,7 +51,9 @@ from .dashboard import (async_get_or_create_dashboard_manager,
                         async_set_dashboard_info)
 from .encryption_key_storage import async_get_encryption_key_storage
 from .entry_data import ESPHomeConfigEntry
-from .huijian import Dict, generate_qr_code, get_haid
+from .huijian import (Dict, clear_setup, deliver_setup_data,
+                      generate_qr_code, get_haid, get_setup_data,
+                      register_setup_uuid)
 from .huijian.http import async_setup_https
 from .manager import async_replace_device
 
@@ -194,7 +196,10 @@ class BaseFlow(ConfigEntryBaseFlow):
 
     @property
     def setup_data(self):
-        return self.this_data.setdefault(self.setup_uuid, None)
+        # V-1（2026-12-19 审计）：设备 POST 的数据走专用收件箱，不再与
+        # https_setup / satellite_ledger 等业务键共用 hass.data[DOMAIN] 顶层。
+        uuid = getattr(self._extra, "setup_uuid", None)
+        return get_setup_data(self.hass, uuid) if uuid else None
 
     @property
     def setup_uuid(self):
@@ -204,11 +209,11 @@ class BaseFlow(ConfigEntryBaseFlow):
     def setup_uuid(self, uuid):
         if uuid:
             self._extra.setup_uuid = uuid
-            self.this_data[uuid] = None
+            register_setup_uuid(self.hass, uuid)
             _LOGGER.info("Waiting for setup data: %s", uuid)
 
     def clean_setup(self):
-        self.this_data.pop(self.setup_uuid, None)
+        clear_setup(self.hass, getattr(self._extra, "setup_uuid", None))
         self._extra.pop("setup_uuid", None)
 
 
@@ -535,7 +540,7 @@ class ConfigFlowHandler(ConfigFlow, BaseFlow, domain=DOMAIN):
             return await self.async_step_user(user_input=data)
         # 与 setup_data 分支共用同一数据组装（字段名一致）
         self.setup_uuid = str(data.get("uuid") or ulid.ulid_hex())
-        self.this_data[self.setup_uuid] = {
+        deliver_setup_data(self.hass, self.setup_uuid, {
             CONF_CONFIG_TYPE: "assist",
             "speak_id": data.get("speak_id"),
             # speak_name 为主键（与 qrcode setup_data 同名）；兼容调用方直接给
@@ -545,7 +550,7 @@ class ConfigFlowHandler(ConfigFlow, BaseFlow, domain=DOMAIN):
             CONF_LLM_ENDPOINT: data.get(CONF_LLM_ENDPOINT),
             CONF_STT_ENDPOINT: data.get(CONF_STT_ENDPOINT),
             CONF_TTS_ENDPOINT: data.get(CONF_TTS_ENDPOINT),
-        }
+        })
         config_data = self._assist_config_data_from_setup()
         return await self._async_create_or_update_assist(config_data)
 
