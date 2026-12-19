@@ -199,6 +199,32 @@ class HomeSyncCoordinator:
     def _schedule(self) -> None:
         if self._stopping:
             return
+        # v2.5.0：本回调可能落在 **executor 线程**——当某处（HA 核心或其它集成）
+        # 在 executor 里写状态时，bus 事件是同步 fire 的，`_on_state_changed`
+        # 就在那个 worker 线程执行；而 `hass.async_create_task` 只允许在 event
+        # loop 线程调用。HA 2026.12 的行为是**直接报错并丢弃任务**（协程从未
+        # await），后果是这一次"结构/状态变化推送"静默失效，只剩轮询兜底。
+        #
+        # 现场证据（2026-12-19 抓的完整 traceback，不是推测）：
+        #   concurrent/futures/thread.py:86 run        ← executor 线程池
+        #   home_sync.py:196 _on_state_changed
+        #   home_sync.py:204 hass.async_create_task
+        #   → core.py:870 report_non_thread_safe_operation（ReportBehavior.ERROR）
+        #   同一日志源 count=14，19:29Z→01:13Z，运行期仍在复发。
+        #
+        # 处理：不在 loop 线程就先把"自己"抛回 loop（call_soon_threadsafe），
+        # 合并窗逻辑只在 loop 线程里跑，语义与原来完全一致。
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is not self._hass.loop:
+            try:
+                self._hass.loop.call_soon_threadsafe(self._schedule)
+            except RuntimeError:
+                # loop 已关闭（HA 正在停止）：丢弃这一帧，别在停机阶段抛异常
+                return
+            return
         if self._task is not None and not self._task.done():
             return  # 合并窗已开：把这一批事件并进去
         self._task = self._hass.async_create_task(self._debounced_push())

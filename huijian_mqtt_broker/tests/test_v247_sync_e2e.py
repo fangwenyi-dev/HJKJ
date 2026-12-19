@@ -74,6 +74,14 @@ class _Bus:
                 callback(SimpleNamespace(data=data))
 
 
+def _running_loop():
+    """v2.5.0：真实 HA 的 `hass.loop` 恒非空，桩必须对齐（见 test_v240 同款注释）。"""
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
 class _FakeHass:
     def __init__(self):
         self.data = {DOMAIN: {}}
@@ -81,6 +89,11 @@ class _FakeHass:
         self.states = _States()
         self.is_running = True
         self.tasks = []
+
+    @property
+    def loop(self):
+        """每次访问时求值（桩可能在同步上下文构造、async 用例里跑）。"""
+        return _running_loop()
 
     def async_create_task(self, coro, *args, **kwargs):
         task = asyncio.ensure_future(coro)

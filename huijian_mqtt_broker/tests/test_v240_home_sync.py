@@ -66,12 +66,28 @@ class _FakeHub:
         raise AssertionError("home_sync 不该调用 hub 的其他方法: %s" % name)
 
 
+def _running_loop():
+    """当前线程正在跑的 loop（同步用例里没有 → None）。
+
+    v2.5.0：真实 HA 的 `hass.loop` 恒非空。桩原来写死 None，会让 home_sync
+    的"是否在 loop 线程"判定把 None 当成另一个 loop，从而误走跨线程分支。
+    """
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
 class _FakeHass:
     def __init__(self):
         self.data = {DOMAIN: {}}
         self.bus = _Bus()
-        self.loop = None
         self.tasks = []
+
+    @property
+    def loop(self):
+        """每次访问时求值：桩可能在同步上下文里构造、却在 async 用例里跑。"""
+        return _running_loop()
 
     def async_create_task(self, coro, *args, **kwargs):
         task = asyncio.ensure_future(coro)

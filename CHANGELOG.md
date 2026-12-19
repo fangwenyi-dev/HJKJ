@@ -3,6 +3,32 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.5.0] - 2026-12-19 · 修 home_sync 跨线程调度：全屋目录推送间歇静默失效
+
+- **现象**：HA 日志持续出现（2026-12-19 抓到 count=14，19:29Z→01:13Z，运行期复发）：
+  ```
+  Detected that custom integration 'window_controller_gateway' calls
+  hass.async_create_task from a thread other than the event loop
+  Error doing job: Future exception was never retrieved (task: None)
+  RuntimeWarning: coroutine 'HomeSyncCoordinator._debounced_push' was never awaited
+  ```
+- **根因（完整 traceback 实证，非推测）**：`state_changed` 是**同步 fire** 的。
+  当某处（HA 核心的 executor 任务等）在 **executor 线程**写状态时，
+  `_on_state_changed` 就在那个 worker 线程执行 —— traceback 首帧正是
+  `concurrent/futures/thread.py:86 run`；于是 `_schedule()` 也在 worker 线程，
+  而 `hass.async_create_task` 只允许在 event loop 线程调用。HA 2026.12 的处理是
+  **报错并丢弃任务**（不是排队），所以这一次"结构/状态变化推送"静默失效，
+  `_debounced_push` 协程从未 await（GC 时才补一条警告）。
+- **影响面**：只是推送这一条通道打折 —— 面板 30s REST 轮询、小程序 60s/自适应
+  轮询兜底，数据不会错；但"即时刷新"承诺不成立，且日志里持续 ERROR 会淹没真问题。
+- **修法**：`_schedule` 先判 `running is not hass.loop`，是则
+  `hass.loop.call_soon_threadsafe(self._schedule)` 把自己抛回 loop 再走合并窗；
+  loop 已关闭（停机阶段）则丢弃这一帧。合并窗语义完全不变。
+- **回归钉**：`tests/test_v250_home_sync_threadsafe.py` 5 条（worker 线程不许建任务 /
+  loop 线程照常建 / 合并窗内不重复建 / loop 关闭不抛 / 停机短路）。
+  顺带修两处测试桩：`_FakeHass.loop` 原来写死 `None`，与真实 HA「`hass.loop`
+  恒非空」的契约不符，会让跨线程判定误判 —— 改为每次访问时返回当前 running loop。
+
 ## [2.4.9] - 2026-12-18 · 房间栏只列"真的有卡片的房间"（撤掉 2.4.6 的空区域 tab）
 
 - **「没有设备的房间就不用显示出来」（用户 2026-12-18 定案）**。2.4.6 为了修
