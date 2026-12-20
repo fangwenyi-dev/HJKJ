@@ -144,7 +144,21 @@ jobs:
           # 侧 5 处 F401 + 1 处 B904，测试侧 11 处）。存量已清零，本门零成本。
           pip install -q ruff
           ruff check --select F,E9,B --ignore B008,B905               huijian_mqtt_broker/custom_components               huijian_mqtt_broker/tests               huijian_mqtt_broker/mdns_publisher.py               huijian_mqtt_broker/gateway_discovery_proxy.py
-          python3 -m pytest huijian_mqtt_broker/tests -q
+          # 2026-12-20：失败时必须能在 annotation 里看到**哪个用例**红。CI 日志只对
+          # 登录用户可见，匿名排障/外部协作者只能看到一句 exit 1——v2.5.7 首轮
+          # 就是因此多花了一轮排查。annotation 每个 job 上限 10 条，先列前 10。
+          set +e
+          python3 -m pytest huijian_mqtt_broker/tests -q > /tmp/pytest.log 2>&1
+          rc=$?
+          if [ "$rc" -ne 0 ]; then
+            echo "::error title=pytest 失败::FAILED/ERROR 共 $(grep -cE '^(FAILED|ERROR)' /tmp/pytest.log) 条（annotation 最多列 10 条，完整见本步日志）"
+            grep -E '^(FAILED|ERROR)' /tmp/pytest.log | head -10 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            tail -40 /tmp/pytest.log
+            exit "$rc"
+          fi
+          tail -3 /tmp/pytest.log
 
       - name: Cross-repo contract pins (跳过必须响亮，可见就真跑)
         # 这三仓有 110 条「两边各写一份」的契约，编译器与单测都抓不到。v1.7.52 之前它们
