@@ -1184,13 +1184,24 @@ def _iter_child_devices(device_registry) -> list:
 
     背景：2026.12 起设备注册表把"父设备的一个逻辑部分"抽成 `ChildDeviceEntry`，
     单独放在 `device_registry.child_devices` 里，**不再出现在 `.devices` 中**。
+
+    v2.5.7：容器形态按三路兼容，**不能**只 `list(children)`——
+      · None → []（旧 HA）；
+      · 有 `.values()` 的 Mapping（id→entry，HA 若把该容器改成 dict/UserDict 同款）
+        → `list(children.values())`；直接 list() 只会拿到一堆字符串键，
+        `getattr(child, 'id', None)` 恒 None ⇒ 子设备全部消失；
+      · 其它 iterable（现场 2026.12 的 list/tuple/set 形态）→ `list(children)`；
+      · 迭代/取值抛异常 → []（形态不认识就当没有子设备，绝不炸整份目录）。
     """
     children = getattr(device_registry, "child_devices", None)
     if children is None:
         return []
     try:
+        values = getattr(children, "values", None)
+        if callable(values):
+            return list(values())
         return list(children)
-    except TypeError:  # noqa: BLE001 - 形态不认识就当没有子设备
+    except Exception:  # noqa: BLE001 - 形态不认识就当没有子设备
         return []
 
 

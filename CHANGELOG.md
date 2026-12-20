@@ -3,6 +3,21 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.5.7] - 2026-12-20 · 全屋目录不可用改静默 + HA 2026.12 子设备容器兼容
+
+- **LAN `get_home` 不再回错误帧**：2.5.5 把"目录不可用"改成 `type:"error"` 帧，
+  而小程序 `lanErrorText` 表没有 home 相关码，60s 心跳（× 最多 8 个客户端）会
+  反复弹「网关错误（home unavailable）」。现在带 error 的快照返回 `None` ⇒
+  `_session` 一个帧都不发，客户端保留既有目录、60s 心跳自行重试；warning 按
+  10 分钟节流，避免刷日志。真·空房子（无 error）仍正常回空目录。
+- **HA 2026.12 `child_devices` 容器三路兼容**：此前只 `list(children)`；若注册表
+  把容器做成 Mapping（id→entry），`list()` 只拿到字符串键、`getattr(child,'id')`
+  恒 None ⇒ 子设备整台消失。现在 None→[]、有 `values()` 的 Mapping→`values()`、
+  其它 iterable→`list()`、异常→[]；现场 list 形态行为逐字不变。
+- **测试**：新增 `test_audit_2026_12_20_home_silent.py` 11 条（静默不发帧、其它
+  命令照常、真空调目录仍下发、广播不崩、告警限频）+ `test_v248_ha2026_registry.py`
+  扩 6 条容器形态；网关全量 2456 passed / 17 条既有 Windows 环境红（与基线同名）。
+
 ## [2.5.6] - 2026-12-19 · 修复 hub 重连后全屋目录空窗（X-1）
 
 - **WS 重连首帧必带 home**：hub 的 home 只在内存，重启/重部署即丢失；旧实现

@@ -833,6 +833,9 @@ class WsGatewayServer:
             return await self._cmd_set_token(msg)
         # v2.4.0：全屋设备桥（灯/空调/媒体/传感器/场景）
         if cmd == "get_home":
+            # v2.5.7（审计 G-1 续）：目录不可用时返回 None ⇒ `_session` 一个帧都
+            # 不发（客户端保留既有目录）。绝不能回 `type:"error"`——小程序
+            # `lanErrorText` 表没有 home 相关码，60s 心跳每次都会弹英文 toast。
             return self._home_snapshot_payload()
         if cmd == "ha_control":
             return await self._cmd_ha_control(msg)
@@ -842,7 +845,7 @@ class WsGatewayServer:
 
     # ---------- v2.4.0 全屋设备桥（灯/空调/媒体/传感器/场景） ----------
 
-    def _home_snapshot_payload(self) -> Dict[str, Any]:
+    def _home_snapshot_payload(self) -> Optional[Dict[str, Any]]:
         """全屋设备目录（api._build_ha_overview 的同一份数据，带 20s 缓存）。
 
         帧形 = Web 端 `/api/window_controller_gateway/ha_overview` 的响应体
@@ -851,8 +854,13 @@ class WsGatewayServer:
         v2.5.5（审计 G-1）：`build_snapshot` 异常且无缓存时**不抛错**，而是回
         `empty_snapshot("unavailable")`（空 devices + error）。旧实现把它包成
         `type:"home_snapshot"` 的帧回给客户端，小程序按 home_snapshot 整份替换
-        目录 ⇒ 全屋面板瞬间清空。这里遇到带 error 的快照改回明确错误帧
-        （`type:"error"`，小程序侧已有通用 error 事件处理，不会清目录）；
+        目录 ⇒ 全屋面板瞬间清空。
+
+        v2.5.7（本轮）：带 error 时回 **None = 静默不发**（不再回 `type:"error"`）。
+        小程序 `lanErrorText` 表没有 home 相关码，错误帧会在 60s 心跳上反复弹
+        「网关错误（home unavailable）」；而它的请求-响应本就允许超时，收不到帧
+        时保留既有目录，60s 心跳会自行重试。`_session` 只在 `resp is not None`
+        时 send_str，`_push_home_snapshot` 同样跳过 None——两条出口口径一致。
         真·空房子（无 error）照常回空 home_snapshot。
         """
         from . import ha_bridge
@@ -860,10 +868,14 @@ class WsGatewayServer:
         data = ha_bridge.build_snapshot(self.hass)
         if not isinstance(data, dict) or data.get("error"):
             reason = data.get("error") if isinstance(data, dict) else "unavailable"
-            _LOGGER.warning(
-                "全屋目录不可用（%s），get_home 回错误帧（保留客户端现有目录）",
+            # 60s 心跳 × 最多 8 个客户端 ⇒ 不限频的 warning 会刷掉环形缓冲。
+            # 每 10 分钟留一条（同 _handle_ws 握手拒绝的节流哲学）。
+            log_throttled(
+                self.hass, "_home_unavailable_logged", str(reason or "unavailable"),
+                600.0, _LOGGER.warning,
+                "全屋目录不可用（%s），get_home 静默不回帧（保留客户端现有目录）",
                 reason or "unavailable")
-            return {"type": "error", "msg": "home unavailable"}
+            return None
         payload: Dict[str, Any] = {"type": "home_snapshot"}
         for key in ("devices", "scenes", "areas"):
             payload[key] = list(data.get(key) or [])
@@ -882,12 +894,11 @@ class WsGatewayServer:
             return
         payload = self._home_snapshot_payload()
         # v2.4.1：构建失败（error=unavailable）时**不广播**。
-        # v2.5.5（审计 G-1）：构建失败现在已由 _home_snapshot_payload 折成
-        # type:"error" 帧，这里同样拦住，绝不把错误帧/空目录推给所有客户端。
-        # 客户端收到 devices: [] 会把面板整份替换成空，比"这一帧没推"糟得多；
-        # 真·空房子（还没有 HA 设备）不带 error，照常推空目录。
-        if payload.get("type") != "home_snapshot" or payload.get("error") == "unavailable":
-            _LOGGER.warning("全屋目录不可用，跳过这一帧广播（保留客户端现有目录）")
+        # v2.5.5（审计 G-1）：构建失败此前被折成 type:"error" 帧，这里同样拦住。
+        # v2.5.7（本轮）：失败已改为 `_home_snapshot_payload` 回 None（且那里
+        # 已节流留痕），这里一并跳过——错误帧/空目录推给所有客户端都会让面板
+        # 整份替换成空，比"这一帧没推"糟得多；真·空房子（无 error）照常推空目录。
+        if not payload or payload.get("type") != "home_snapshot":
             return
         task = self.hass.async_create_task(self._broadcast(payload))
         self._bg_tasks.add(task)

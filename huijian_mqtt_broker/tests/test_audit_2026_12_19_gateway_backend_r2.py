@@ -3,7 +3,8 @@
 本批四组都从**生产真实分支**出发，而不是只 mock 外层函数：
 
 - G-1：`ha_bridge.build_snapshot` 异常且冷缓存时回 `empty_snapshot("unavailable")`
-  不抛错；云端 `build_home_payload` 必须丢帧、LAN `get_home` 必须回错误帧。
+  不抛错；云端 `build_home_payload` 必须丢帧、LAN `get_home` 必须静默不回帧
+  （v2.5.7 起；v2.5.5 曾是回 error 帧，但小程序 lanErrorText 无该码 ⇒ 心跳弹 toast）。
 - G-2：云端 home 的“选帧”无副作用，只有 `_send_json` 成功才提交已发记账；
   发送失败关闭 ws 触发重连，重连后补发同一份目录。
 - G-3：home_sync 的 state/registry 回调在 worker 线程只做 `call_soon_threadsafe`
@@ -86,7 +87,7 @@ class TestUnavailableSnapshotNotBroadcast:
             "unavailable 空目录被当正常目录装进 home，云端会清空用户全屋面板")
         assert client._home_for_push() is None
 
-    def test_lan_get_home_returns_error_frame_on_real_build_snapshot_exception(self, monkeypatch):
+    def test_lan_get_home_returns_none_on_real_build_snapshot_exception(self, monkeypatch):
         def boom(_hass):
             raise RuntimeError("registry exploded")
 
@@ -104,8 +105,10 @@ class TestUnavailableSnapshotNotBroadcast:
             return await server.handle_json_message('{"cmd":"get_home"}')
 
         out = asyncio.run(run())
-        assert out == {"type": "error", "msg": "home unavailable"}
-        assert "devices" not in out, "unavailable 不得包装成空 home_snapshot 清空客户端"
+        assert out is None, (
+            "unavailable 必须静默不回帧（v2.5.7）：error 帧会被 60s 心跳反复弹 toast")
+        assert "devices" not in (out or {}), (
+            "unavailable 不得包装成空 home_snapshot 清空客户端")
 
     def test_cached_last_good_still_served(self, monkeypatch):
         """有 last-good 时，真实构建失败应继续回上一份完整目录（既有降级语义）。"""

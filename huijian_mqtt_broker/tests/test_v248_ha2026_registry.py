@@ -140,7 +140,7 @@ def test_area_names_handles_missing_registry():
 
 # ── 2. 子设备必须进目录，且不重复 ─────────────────────────────────────
 
-def _fixture(monkeypatch, *, with_children=True):
+def _fixture(monkeypatch, *, with_children=True, children_container="list"):
     parent = _device("d-parent", "_TZE200 TS0601", area_id="3d_da_yin",
                      manufacturer="Tuya", model="TS0601")
     main_light = _device("d-main-light", "客厅射灯", area_id="ke_ting",
@@ -151,6 +151,11 @@ def _fixture(monkeypatch, *, with_children=True):
         _ChildNoMeta("d-ch2", "Channel 2", area_id="3d_da_yin",
                      parent_device_id="d-parent", name_by_user="覆膜"),
     ] if with_children else []
+    if children_container == "mapping":
+        # v2.5.7：HA 若把 child_devices 做成 Mapping（id→entry），必须取 values
+        children = {child.id: child for child in children}
+    elif children_container == "none":
+        children = None
     entities = [
         _entity("light.ke_ting", "d-main-light"),
         _entity("select.mode", "d-parent"),
@@ -201,4 +206,70 @@ def test_old_registry_without_child_container_is_unchanged(monkeypatch):
     result = _fixture(monkeypatch, with_children=False)
     names = [d["name"] for d in result["devices"]]
     assert "打印灯" not in names
+    assert "客厅射灯" in names
+
+
+# ── 3. child_devices 容器形态：list / Mapping / None / 异常（v2.5.7） ────
+#
+# 隐患：旧实现只有 `list(children)`。若 HA 把该容器做成 Mapping（id→entry），
+# list() 拿到的是**字符串键**，`getattr(child, "id", None)` 为 None ⇒ 子设备
+# 在目录里整体消失（现场 ZHA 两路开关的两张卡再次丢失）。这里把四种形态钉死。
+
+def _child_registry(children):
+    return SimpleNamespace(child_devices=children)
+
+
+def _kids():
+    return [
+        _ChildNoMeta("d-ch1", "Channel 1", area_id="3d_da_yin",
+                     parent_device_id="d-parent", name_by_user="打印灯"),
+    ]
+
+
+def test_iter_child_devices_list_form_is_unchanged():
+    kids = _kids()
+    assert ho_mod._iter_child_devices(_child_registry(kids)) == kids
+
+
+def test_iter_child_devices_mapping_form_uses_values():
+    """dict / UserDict（HA 的 BaseRegistryItems 同款）：取 values，不是键。"""
+    kid = _kids()[0]
+    assert ho_mod._iter_child_devices(_child_registry({kid.id: kid})) == [kid]
+    assert ho_mod._iter_child_devices(_child_registry(_Areas({kid.id: kid}))) == [kid]
+
+
+def test_iter_child_devices_none_and_missing_attribute():
+    assert ho_mod._iter_child_devices(_child_registry(None)) == []
+    assert ho_mod._iter_child_devices(SimpleNamespace()) == []
+
+
+def test_iter_child_devices_broken_container_returns_empty():
+    class _IterBoom:
+        def __iter__(self):
+            raise RuntimeError("boom")
+
+    class _ValuesBoom:
+        def values(self):
+            raise RuntimeError("boom")
+
+    assert ho_mod._iter_child_devices(_child_registry(_IterBoom())) == []
+    assert ho_mod._iter_child_devices(_child_registry(_ValuesBoom())) == []
+    assert ho_mod._iter_child_devices(_child_registry(42)) == []
+
+
+def test_child_devices_mapping_container_is_rendered_in_overview(monkeypatch):
+    """Mapping 形态下子设备必须仍被纳入 overview（不能整台消失）。"""
+    result = _fixture(monkeypatch, children_container="mapping")
+    cards = {d["name"]: d for d in result["devices"]}
+    assert "打印灯" in cards and "覆膜" in cards, list(cards)
+    assert cards["打印灯"]["room"] == "3d 打印"
+    assert cards["打印灯"]["domain"] == "light"
+    assert cards["打印灯"]["manufacturer"] == "Tuya"
+    assert cards["覆膜"]["on"] is True
+
+
+def test_child_devices_none_container_is_rendered_as_before(monkeypatch):
+    result = _fixture(monkeypatch, children_container="none")
+    names = [d["name"] for d in result["devices"]]
+    assert "打印灯" not in names and "覆膜" not in names
     assert "客厅射灯" in names
