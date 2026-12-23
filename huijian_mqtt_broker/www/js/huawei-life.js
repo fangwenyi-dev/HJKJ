@@ -1150,15 +1150,20 @@
     function switchTab(tab) {
         var isHuawei = tab === 'huawei';
         var isWeapp = tab === 'weapp';
+        var isTuya = tab === 'tuya';
         document.body.classList.toggle('tab-huawei', isHuawei);
         document.body.classList.toggle('tab-weapp', isWeapp);
+        document.body.classList.toggle('tab-tuya', isTuya);
         var panel = document.getElementById('huaweiPanel');
         if (panel) panel.hidden = !isHuawei;
         var weappPanel = document.getElementById('weappPanel');
         if (weappPanel) weappPanel.hidden = !isWeapp;
+        var tuyaPanel = document.getElementById('tuyaPanel');
+        if (tuyaPanel) tuyaPanel.hidden = !isTuya;
         [
             ['tabHome', 'home'],
             ['tabHuawei', 'huawei'],
+            ['tabTuya', 'tuya'],
             ['tabWeapp', 'weapp'],
         ].forEach(function (pair) {
             var el = document.getElementById(pair[0]);
@@ -1168,6 +1173,9 @@
             el.setAttribute('aria-selected', active ? 'true' : 'false');
         });
         if (isHuawei && !S.status && !S.loading) refresh();
+        if (isTuya && window.TuyaLife && typeof window.TuyaLife.refresh === 'function') {
+            try { window.TuyaLife.refresh(); } catch (e) { /* 涂鸦助手不可用时保留页内错误提示 */ }
+        }
         if (isWeapp && typeof window.loadRemoteControl === 'function') {
             try {
                 var pending = window.loadRemoteControl();
@@ -1193,9 +1201,11 @@
         host.addEventListener('change', onModalChange);
         var homeTab = document.getElementById('tabHome');
         var huaweiTab = document.getElementById('tabHuawei');
+        var tuyaTab = document.getElementById('tabTuya');
         var weappTab = document.getElementById('tabWeapp');
         if (homeTab) homeTab.addEventListener('click', function () { switchTab('home'); });
         if (huaweiTab) huaweiTab.addEventListener('click', function () { switchTab('huawei'); });
+        if (tuyaTab) tuyaTab.addEventListener('click', function () { switchTab('tuya'); });
         if (weappTab) weappTab.addEventListener('click', function () { switchTab('weapp'); });
         document.addEventListener('keydown', function (event) {
             if (event.key === 'Escape' && S.modal && !S.modalBusy) closeModal();

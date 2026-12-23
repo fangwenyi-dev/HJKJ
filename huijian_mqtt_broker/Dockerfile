@@ -56,6 +56,16 @@ RUN chmod +x /usr/bin/oneconnect_bridge_agent.py
 # 与 UPSTREAM.md）。仅作为「检测到未安装时」的可选内置安装来源；不会自动安装。
 COPY vendor/oneconnect_bridge /usr/share/oneconnect_bridge
 
+# 涂鸦 / 智能生活助手（run.sh 看门狗拉起，监听 127.0.0.1:11000）
+#   * 只读 HA 状态/配置条目，列出本机慧尖开窗器；唯一写操作是经页面显式确认后
+#     复制内置的 Tuya Cloud HA Bridge 快照；不读取/不保存涂鸦 API Key。
+COPY tuya_cloud_agent.py /usr/bin/tuya_cloud_agent.py
+RUN chmod +x /usr/bin/tuya_cloud_agent.py
+
+# Tuya Cloud HA Bridge 1.1.2 源码快照（MIT，见 vendor/tuya_cloud_ha_bridge/LICENSE
+# 与 UPSTREAM.md）。仅作为「检测到未安装时」的可选内置安装来源；不会自动安装。
+COPY vendor/tuya_cloud_ha_bridge /usr/share/tuya_cloud_ha_bridge
+
 # 复制配置文件
 COPY mosquitto.conf /etc/mosquitto/mosquitto.conf
 COPY run.sh /run.sh

@@ -37,6 +37,20 @@
   本加载项的 MIT 许可不适用于它。
 - 上游对华为私有协议的使用为社区实现、非华为官方授权；相关风险见页签内风险说明。
 
+### Tuya Cloud HA Bridge 内置快照（MIT，可选安装）
+
+自 v2.6.3 起，加载项镜像内的 `vendor/tuya_cloud_ha_bridge/` 是上游
+[`tuya/tuya_cloud_ha_bridge`](https://github.com/tuya/tuya_cloud_ha_bridge)
+`custom_components/tuya_cloud_ha_bridge` 的 **1.1.2 源码快照**（2026-12-23 获取），
+许可为 **MIT License**，许可原文在同目录 `LICENSE`，来源说明在 `UPSTREAM.md`。
+
+- 它**不会自动安装**：只有用户在「涂鸦 / 智能生活」页签显式确认后，助手才把这个
+  目录复制到 `/config/custom_components/tuya_cloud_ha_bridge/`；已存在则不覆盖。
+- 复制到 HA 配置目录后，该目录是用户环境里的第三方组件，其版权与许可仍归上游；
+  本加载项的 MIT 许可不适用于它。
+- 这是涂鸦官方账号发布的 Home Assistant 自定义集成，使用涂鸦云（Tuya Link MQTT）
+  做双向同步；使用前需用户自行准备涂鸦 API Key 并在 App 中绑定虚拟网关。
+
 ### 关于 `zeroconf` 是 LGPL 这件事
 
 常见误传是"python-zeroconf 是 Apache-2.0"。**本加载项锁定的 0.132.0 不是**：上游正在走
@@ -57,8 +71,8 @@ LGPL-2.1 对"随整机分发的容器应用"通常意味着：随附本许可文
 
 ## 3. 本仓自写、无第三方许可义务的前端件
 
-`www/js/huijian.js`、`www/js/qr.js`、`www/js/starsky.js`、`www/js/huawei-life.js`、
-`www/css/huijian.css`、`www/css/huawei-life.css`、`www/index.html`、`oneconnect_bridge_agent.py`
+`www/js/huijian.js`、`www/js/qr.js`、`www/js/starsky.js`、`www/js/huawei-life.js`、`www/js/tuya-life.js`、
+`www/css/huijian.css`、`www/css/huawei-life.css`、`www/css/tuya-life.css`、`www/index.html`、`oneconnect_bridge_agent.py`、`tuya_cloud_agent.py`
 均为本仓自写。其中 `qr.js` 是**自带实现的零依赖二维码编码器**
 （v1.7.38 定案：Ingress 有 CSP、前端从不连外网，因此不引 CDN 库，也不 import/fetch 任何外部资源）。
 这些文件随本仓 MIT 许可分发。

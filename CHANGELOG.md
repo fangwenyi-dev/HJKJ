@@ -3,6 +3,52 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.6.3] - 2026-12-23 · 新增「涂鸦 / 智能生活」页签
+
+- **Web 新增「涂鸦 / 智能生活」页签**（在「华为智慧生活」之后）：复用 oc-* 通用
+  卡片/弹窗样式，新增 `www/js/tuya-life.js` + `www/css/tuya-life.css`。页面
+  检测 Tuya Cloud HA Bridge 是否安装 → 展示连接状态 → 未安装时给出内置快照安装
+  入口 → 已安装未建网关时给出 HA 集成向导步骤（API Key → 虚拟网关二维码 →
+  涂鸦 App 扫码 → App 网关面板添加子设备） → 已建网关时展示虚拟网关条目与本机
+  慧尖开窗器清单 + 能力边界提示。页签切换并入 `huawei-life.js` 的 `switchTab`。
+- **新增 `tuya_cloud_agent.py` 助手服务**（只监听 127.0.0.1:11000，nginx
+  `/api/tuya/` 反代，run.sh 看门狗拉起）：只读 HA 版本 / 实体注册表 / 状态 /
+  `core.config_entries`；`/status` 检测 `tuya_cloud_ha_bridge` 安装版本与虚拟
+  网关条目（白名单字段，**不读取/不返回 API Key、device_secret 等凭据**）；
+  `/openers` 列出慧尖 `window_controller_gateway` 的 cover（按 unique_id 后缀
+  `_cover` 识别）；`POST /install` 仅在 `confirm:true` 且 HA ≥ 2026.3.0 时把
+  内置上游快照复制到 `/config/custom_components/tuya_cloud_ha_bridge/`，
+  已存在则拒绝覆盖。
+- **内置上游快照**：`vendor/tuya_cloud_ha_bridge/` 为
+  [`tuya/tuya_cloud_ha_bridge`](https://github.com/tuya/tuya_cloud_ha_bridge)
+  v1.1.2（MIT，2026-12-23 获取）原样副本 + `UPSTREAM.md` / `LICENSE`；
+  THIRD-PARTY-NOTICES 增记。Dockerfile 复制到 `/usr/share/tuya_cloud_ha_bridge`。
+- **能力边界如实展示**：上游窗帘转换器只映射开 / 关 / 停 / 位置；内倒、速度、
+  力度、电量不会同步。页面同时提示涂鸦中控屏控制可能不回传 HA、旧 Release
+  子设备发现问题、依赖涂鸦云与 App ≥ 7.6.0。
+- **版本**：config.yaml / manifest.json / version.json / index.html 统一 2.6.3。
+- **测试**：新增 `tests/test_tuya_cloud_agent.py`（8 例：状态白名单不漏密钥、
+  版本门、开窗器识别、HA API 失败降级、目录缺失、内置安装确认/不覆盖、
+  HTTP 鉴权）与 `tests/test_tuya_tab_layout.py`（5 例：页签/切换/路由/快照契约）；
+  `test_starsky_v1627` 的 CSS 归属门加入 tuya-life.css。网关全量
+  `2497 passed / 17 failed`（17 条为 v2.6.2 既有 Windows 基线红，无新增红）；
+  `node --check`（tuya-life.js / huawei-life.js）、`bash -n run.sh`、
+  `py_compile` 通过。另用本地 mock 服务器 + 浏览器实测了
+  「已建网关 / 待创建 / 未安装」三种渲染态与安装确认弹窗。
+- **金标复测（2026-12-23 真实 HA · 26 条）**：首轮 PASS 20 / FAIL 6
+  （#14/#15/#16/#18/#23 等区域类口令）。**根因**：`huijian_voice` 的
+  `config/entity_registry/list` WS 命令统一受 `_WS_CMD_TIMEOUT_S=10s`
+  约束；400+ 实体走 Tailscale 远端实测该帧 8~18s 才回，10s 一到就判
+  WS 失败 → 回退到现代 HA 已删除的 REST → `_entity_area=0` → 区域类
+  解析与判定全空。HA 本身是「慢但正常」，不是设备丢失。**修复**：
+  `ha_client.py` 给注册表读取单独的 `_WS_REGISTRY_CMD_TIMEOUT_S=30s`
+  （`_ws_cmd` 增加可选 timeout；普通命令仍 10s，不整体放宽悬挂枪），
+  新增 `test_registry_commands_tolerate_slow_entity_registry` 行为钉
+  （模拟超过普通枪/小于注册表枪的慢回帧）。金标 harness 的
+  `effective_areas` 同样把注册表命令 15s→30s。修复后复测
+  **PASS 26 / FAIL 0**（加载项口径 `_entity_area=215`，HA 生效区域 229）。
+  语音全量 `3534 passed / 9 skipped`。
+
 ## [2.6.2] - 2026-12-23 · 新增杜亚 2OY9 开窗器 + 删除确认审计加固
 
 - **新增第 4 个物模型 `2OY9`（页面名「杜亚外开窗」）**：华为档案

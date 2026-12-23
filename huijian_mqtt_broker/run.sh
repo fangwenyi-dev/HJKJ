@@ -483,6 +483,18 @@ server {
         add_header Cache-Control "no-store" always;
     }
 
+    # 涂鸦 / 智能生活助手 — 容器内 127.0.0.1:11000（run.sh 看门狗拉起）。
+    # 只读 HA 状态/配置条目，唯一写操作是经页面显式确认后复制内置的
+    # Tuya Cloud HA Bridge 快照；POST 需带 X-Huijian-UI: 1。
+    location /api/tuya/ {
+        proxy_pass http://127.0.0.1:11000/;
+        proxy_set_header Host 127.0.0.1;
+        proxy_set_header Accept "application/json";
+        proxy_read_timeout 60s;
+        proxy_connect_timeout 5s;
+        add_header Cache-Control "no-store" always;
+    }
+
     # v1.6.3：删除 /api/supervisor/ 死代理。Supervisor 安全设计禁止插件经 API
     # 自我更新（/addons/self/update 恒 403，2026-08-27 实测定案），Web UI
     # 自 v1.5.3 起零调用；留着只是把一个带完整 Supervisor token 的通道
@@ -1432,6 +1444,40 @@ if [ -f /usr/bin/oneconnect_bridge_agent.py ] && command -v python3 >/dev/null 2
     echo "[华为智慧生活] 助手已启动 (PID: $!)——监听 127.0.0.1:10999"
 else
     echo "[华为智慧生活] 助手脚本或 python3 不可用，跳过（页签会提示助手不可用）"
+fi
+
+# =============================================================================
+# 涂鸦 / 智能生活助手（只读 HA 状态 + 内置 Tuya Cloud HA Bridge 快照安装）
+# =============================================================================
+# 只监听 127.0.0.1:11000，由 nginx /api/tuya/ 反代；不碰 LoRa/MQTT，不读凭据。
+# HA Core API 用 with-contenv 注入的 SUPERVISOR_TOKEN（环境变量，不进 argv）。
+# 异常退出按 5s→10s→…→600s 退避重启；正常退出（RC=0）不再拉起。
+if [ -f /usr/bin/tuya_cloud_agent.py ] && command -v python3 >/dev/null 2>&1; then
+    (
+        TUYA_RETRY=0
+        while true; do
+            TUYA_RC=0
+            python3 /usr/bin/tuya_cloud_agent.py || TUYA_RC=$?
+            if [ "${TUYA_RC}" -eq 0 ]; then
+                echo "[涂鸦/智能生活] 助手正常退出，不再重启"
+                break
+            fi
+            TUYA_RETRY=$((TUYA_RETRY + 1))
+            if [ "${TUYA_RETRY}" -le 1 ]; then
+                TUYA_BACKOFF=5
+            elif [ "${TUYA_RETRY}" -ge 8 ]; then
+                TUYA_BACKOFF=600
+            else
+                TUYA_BACKOFF=$((5 * (1 << (TUYA_RETRY - 1))))
+                if [ "${TUYA_BACKOFF}" -gt 600 ]; then TUYA_BACKOFF=600; fi
+            fi
+            echo "[涂鸦/智能生活] 助手异常退出 (code ${TUYA_RC})，${TUYA_BACKOFF} 秒后重启（第 ${TUYA_RETRY} 次）..."
+            sleep "${TUYA_BACKOFF}"
+        done
+    ) &
+    echo "[涂鸦/智能生活] 助手已启动 (PID: $!)——监听 127.0.0.1:11000"
+else
+    echo "[涂鸦/智能生活] 助手脚本或 python3 不可用，跳过（页签会提示助手不可用）"
 fi
 
 # 等待 Mosquitto 退出并自愈：

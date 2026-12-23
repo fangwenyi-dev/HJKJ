@@ -17,7 +17,7 @@ def test_top_tabs_have_weapp_tab_linked_to_its_panel():
     assert "慧尖助手微信小程序" in INDEX
     assert 'id="weappPanel"' in INDEX
     assert 'aria-labelledby="tabWeapp"' in INDEX
-    # 三张主平台页签都还在，华为入口不受影响
+    # 四张主平台页签都还在，旧平台入口不受影响（v2.6.3 新增涂鸦/智能生活）
     assert 'id="tabHome"' in INDEX and 'id="tabHuawei"' in INDEX
 
 

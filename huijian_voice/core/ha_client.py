@@ -572,18 +572,26 @@ class HAClient:
         return eps
 
     _WS_CMD_TIMEOUT_S = 10.0   # M1（2026-09-23 深审）：注册表命令级悬挂枪
+    # 2026-12-23 金标复测：``config/entity_registry/list`` 在 400+ 实体、
+    # 走 Tailscale 远端 HA 时实测 8~15s 才回（本地 supervisor 代理则毫秒级）。
+    # 注册表读取只在 300s TTL 到期时发生；沿用 10s 命令枪会把「慢但正常」判成
+    # WS 通道失败 → 退到现代 HA 已删除的 REST → _entity_area 恒空 → 区域类口令
+    # 全灭（金标 #14/#15/#16/#18/#23 实录）。注册表读取用单独的 30s 上限；
+    # 普通命令仍是 10s，不把悬挂枪整体放宽。
+    _WS_REGISTRY_CMD_TIMEOUT_S = 30.0
 
-    async def _ws_cmd(self, ws, mtype: str) -> Any:
+    async def _ws_cmd(self, ws, mtype: str, timeout: Optional[float] = None) -> Any:
         self._ws_id = getattr(self, "_ws_id", 0) + 1
         mid = self._ws_id
+        cmd_timeout = self._WS_CMD_TIMEOUT_S if timeout is None else timeout
         # M1：半开 TCP（NAT 静默丢会话，对端不再回帧）时 receive 永挂，调用方
         # 挂在管线 await 点=整轮语音无响应且零报错。TTS v1.0.45 同律：
         # wait_for 让悬挂可失败，异常沿 _ws_registries 端点循环换候选/降级。
         await asyncio.wait_for(ws.send_json({"id": mid, "type": mtype}),
-                               timeout=self._WS_CMD_TIMEOUT_S)
+                               timeout=cmd_timeout)
         while True:
             m = await asyncio.wait_for(ws.receive_json(),
-                                       timeout=self._WS_CMD_TIMEOUT_S)
+                                       timeout=cmd_timeout)
             if m.get("id") == mid:
                 if m.get("type") == "result" and m.get("success"):
                     return m.get("result")
@@ -612,9 +620,12 @@ class HAClient:
                             raise RuntimeError(f"WS 认证失败: {str(a)[:120]}")
                     elif first.get("type") in ("auth_invalid", "auth_error"):
                         raise RuntimeError(f"WS 认证被拒: {str(first)[:120]}")
+                    reg_timeout = self._WS_REGISTRY_CMD_TIMEOUT_S
                     areas = {a["area_id"]: (a.get("name") or a["area_id"])
-                             for a in (await self._ws_cmd(ws, "config/area_registry/list") or [])}
-                    ent_rows = await self._ws_cmd(ws, "config/entity_registry/list") or []
+                             for a in (await self._ws_cmd(
+                                 ws, "config/area_registry/list", timeout=reg_timeout) or [])}
+                    ent_rows = await self._ws_cmd(
+                        ws, "config/entity_registry/list", timeout=reg_timeout) or []
                     # v1.1.28：设备注册表只做**区域继承增强**——拉失败/该老 HA 没有
                     # 这条命令时随即降级到“只看实体自带区域”，绝不让整份注册表加载
                     # 失败——区域是**增强项**，实体/别名/device_class 才是主数据；
@@ -624,7 +635,8 @@ class HAClient:
                     if areas and self._needs_device_area(ent_rows):
                         try:
                             dev_area = self._device_area_map(
-                                await self._ws_cmd(ws, "config/device_registry/list") or [],
+                                await self._ws_cmd(
+                                    ws, "config/device_registry/list", timeout=reg_timeout) or [],
                                 areas)
                         except Exception as de:
                             logger.warning("[HA] 设备注册表拉取失败（区域继承降级为"

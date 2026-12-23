@@ -1,0 +1,17 @@
+{
+  "domain": "tuya_cloud_ha_bridge",
+  "name": "Tuya Cloud HA Bridge",
+  "codeowners": [
+    "@tiankuosun"
+  ],
+  "config_flow": true,
+  "documentation": "https://github.com/tuya/tuya_cloud_ha_bridge",
+  "integration_type": "hub",
+  "iot_class": "cloud_push",
+  "issue_tracker": "https://github.com/tuya/tuya_cloud_ha_bridge/issues",
+  "quality_scale": "bronze",
+  "requirements": [
+    "paho-mqtt==2.1.0"
+  ],
+  "version": "1.1.2"
+}

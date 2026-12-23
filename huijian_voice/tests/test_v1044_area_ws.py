@@ -86,6 +86,10 @@ def _ha_ws_app(mode: str) -> web.Application:
             if t == "config/area_registry/list":
                 await ws.send_json(_result(data["id"], AREAS))
             elif t == "config/entity_registry/list":
+                if mode == "slowentity":
+                    # 远端/Tailscale 上 400+ 实体的注册表回帧可慢到 8~15s；
+                    # 用 0.8s 等价复现「超过普通命令枪 0.5s、小于注册表枪 2.0s」。
+                    await asyncio.sleep(0.8)
                 rows = ENTITIES_DEVICE_AREA if mode in ("areadev", "devfail") \
                     else ENTITIES
                 await ws.send_json(_result(data["id"], rows))
@@ -190,6 +194,21 @@ def test_ws_registries_both_auth_modes(ha_base):
     assert areas == {"office": "办公室", "bed": "卧室"}
     assert ent_area == {"sensor.t1": "办公室"}
     assert "registry" not in err, err   # states 404 为路架噪音；注册表通道必须零错误
+
+
+@pytest.mark.parametrize("ha_base", ["slowentity"], indirect=True)
+def test_registry_commands_tolerate_slow_entity_registry(ha_base, monkeypatch):
+    """金标 2026-12-23：慢但正常的实体注册表回帧不得触发回退到已删除的 REST。
+
+    普通命令仍受 0.5s 枪约束；注册表命令走单独的 2.0s 上限，0.8s 的
+    entity_registry 响应必须成功拿到完整注册表（旧代码共用 0.5s 会超时）。
+    """
+    monkeypatch.setattr(HAClient, "_WS_CMD_TIMEOUT_S", 0.5, raising=False)
+    monkeypatch.setattr(HAClient, "_WS_REGISTRY_CMD_TIMEOUT_S", 2.0, raising=False)
+    areas, ent_area, err = _load(ha_base)
+    assert areas == {"office": "办公室", "bed": "卧室"}
+    assert ent_area == {"sensor.t1": "办公室"}
+    assert "registry" not in err, err
 
 
 # ──────────────────────── B：失败不再静默 ────────────────────────

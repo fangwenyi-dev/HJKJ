@@ -1,0 +1,39 @@
+/*
+ * 涂鸦 / 智能生活页签 —— 星辰大海深蓝夜空（沿用 huijian.css 令牌）。
+ * 页面结构复用 huawei-life.css 里的 oc-* 通用组件样式（hero/card/device/modal），
+ * 本文件只做页签显示/隐藏与涂鸦页自己的少量增量，避免复制一整套卡片样式。
+ */
+
+/* 顶部主页签切换：只隐藏旧工作区，不打断 huijian.js 的后台刷新 */
+body.tab-tuya .layout,
+body.tab-tuya #statusCard,
+body.tab-tuya #roomBar { display: none !important; }
+
+.tuya-wrap[hidden] { display: none !important; }
+.tuya-wrap { display: block; }
+.tuya-root { display: flex; flex-direction: column; gap: 14px; }
+.tuya-root .card { margin-bottom: 0; }
+
+/* 开窗器清单是只读展示，不沿用可勾选设备卡的悬浮/指针反馈 */
+.tuya-root .oc-device.tuya-static { cursor: default; }
+.tuya-root .oc-device.tuya-static:hover {
+    background: rgba(255, 255, 255, .035);
+    border-color: rgba(255, 255, 255, .10);
+}
+
+/* 说明文本里的链接保持主题强调色 */
+.tuya-root .oc-steps a,
+.tuya-root .oc-p a { color: var(--primary-light); text-decoration: underline; text-underline-offset: 2px; }
+.tuya-root .oc-steps code {
+    font-family: "SF Mono", Consolas, Menlo, monospace;
+    font-size: 11px;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, .07);
+    color: var(--primary-light);
+}
+
+@media (max-width: 640px) {
+    .tuya-root .oc-hero { padding: 16px 15px; }
+    .tuya-root .oc-card { padding: 14px 14px; }
+}

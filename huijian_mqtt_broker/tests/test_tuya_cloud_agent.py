@@ -1,0 +1,301 @@
+# -*- coding: utf-8 -*-
+"""涂鸦 / 智能生活页签助手（tuya_cloud_agent.py）的行为测试。
+
+全部在临时目录 + 假 HA 客户端上跑，不碰真实 HA 配置，也不调涂鸦云。
+"""
+from __future__ import annotations
+
+import json
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+import tuya_cloud_agent as agent_mod
+
+
+ENTRY_ID = "entry-tuya-1"
+SECRET_API_KEY = "sk-AY-super-secret-api-key"
+SECRET_DEVICE_SECRET = "super-secret-device-secret"
+COVER_ID = "cover.kai_chuang_qi_123f_0003_36"
+COVER_UID = "10012250123f_5007343c0003_cover"
+
+
+class FakeHA:
+    def __init__(self) -> None:
+        self.version = "2026.10.3"
+        self.states: dict[str, dict] = {}
+        self.calls: list[tuple[str, str, object]] = []
+        self.fail_states = False
+
+    def request(self, method: str, path: str, payload=None, *, timeout=None):
+        self.calls.append((method, path, payload))
+        if method == "GET" and path == "/config":
+            return {"version": self.version}
+        if method == "GET" and path == "/states":
+            if self.fail_states:
+                raise agent_mod.AgentError("HA 状态接口暂不可用", 502, "ha_api_error")
+            return list(self.states.values())
+        raise AssertionError(f"unexpected HA request: {method} {path}")
+
+
+def _state(entity_id: str, state: str, attributes: dict | None = None) -> dict:
+    return {"entity_id": entity_id, "state": state, "attributes": attributes or {}}
+
+
+def build_env(tmp_path: Path, *, version: str = "2026.10.3", installed: bool = True):
+    config = tmp_path / "config"
+    (config / ".storage").mkdir(parents=True)
+    (config / ".HA_VERSION").write_text(version, encoding="utf-8")
+    if installed:
+        (config / "custom_components" / "tuya_cloud_ha_bridge").mkdir(parents=True)
+        (config / "custom_components" / "tuya_cloud_ha_bridge" / "manifest.json").write_text(
+            json.dumps({"domain": "tuya_cloud_ha_bridge", "version": "1.1.2"}), encoding="utf-8"
+        )
+
+    entities = [
+        {
+            "entity_id": COVER_ID,
+            "platform": "window_controller_gateway",
+            "unique_id": COVER_UID,
+            "original_name": "开窗器",
+            "name": None,
+            "disabled_by": None,
+        },
+        {
+            "entity_id": "cover.shu_fang_second",
+            "platform": "window_controller_gateway",
+            "unique_id": "1234abcd_500534380259_cover",
+            "original_name": "开窗器",
+            "name": None,
+            "disabled_by": None,
+        },
+        {
+            # 名字里带「开窗器」但平台不对，必须被排除（不靠名字识别）
+            "entity_id": "cover.fake_open_er",
+            "platform": "linus_dashboard",
+            "unique_id": "linus_open_er_cover",
+            "original_name": "开窗器",
+            "name": "开窗器",
+            "disabled_by": None,
+        },
+        {
+            "entity_id": "cover.disabled_opener",
+            "platform": "window_controller_gateway",
+            "unique_id": "9999_8888_cover",
+            "original_name": "停用的开窗器",
+            "name": None,
+            "disabled_by": "user",
+        },
+        {
+            # 与第一台同设备的「内倒」按钮：用于识别 tilt_capable
+            "entity_id": "button.test_tilt",
+            "platform": "window_controller_gateway",
+            "unique_id": "10012250123f_5007343c0003_a",
+            "original_name": "内倒",
+            "name": None,
+            "disabled_by": None,
+        },
+    ]
+    (config / ".storage" / "core.entity_registry").write_text(
+        json.dumps({"version": 1, "data": {"entities": entities}}), encoding="utf-8"
+    )
+    (config / ".storage" / "core.config_entries").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "data": {
+                    "entries": [
+                        {
+                            "entry_id": ENTRY_ID,
+                            "domain": "tuya_cloud_ha_bridge",
+                            "title": "涂鸦虚拟网关",
+                            "data": {
+                                "product_id": "p123",
+                                "device_id": "d123",
+                                "device_secret": SECRET_DEVICE_SECRET,
+                                "api_key": SECRET_API_KEY,
+                                "device_name": "慧尖虚拟网关",
+                                "qr_code_data": "qr-secret",
+                            },
+                            "disabled_by": None,
+                        },
+                        {
+                            "entry_id": "entry-other",
+                            "domain": "oneconnect_bridge",
+                            "title": "别的集成",
+                            "data": {"serial": "X"},
+                        },
+                    ]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    ha = FakeHA()
+    ha.version = version
+    ha.states = {
+        COVER_ID: _state(
+            COVER_ID, "closed",
+            {"friendly_name": "后装平开1 开窗器", "current_position": 0, "supported_features": 15},
+        ),
+        "cover.shu_fang_second": _state(
+            "cover.shu_fang_second", "open",
+            {"friendly_name": "书房 开窗器", "current_position": 50, "supported_features": 15},
+        ),
+        "button.test_tilt": _state("button.test_tilt", "unknown"),
+    }
+    agent = agent_mod.TuyaCloudAgent(config, ha=ha, vendor_dir=None)
+    return agent, ha, config
+
+
+def test_status_detects_bridge_entries_and_never_leaks_secrets(tmp_path):
+    agent, _ha, _config = build_env(tmp_path)
+    status = agent.status()
+    assert status["ok"] is True
+    assert status["ha_version_ok"] is True
+    assert status["min_ha_version"] == "2026.3.0"
+    bridge = status["bridge"]
+    assert bridge["installed"] is True
+    assert bridge["version"] == "1.1.2"
+    assert bridge["entries"] == [
+        {
+            "entry_id": ENTRY_ID,
+            "title": "涂鸦虚拟网关",
+            "gateway_name": "慧尖虚拟网关",
+            "disabled": False,
+        }
+    ]
+    blob = json.dumps(status, ensure_ascii=False)
+    for secret in (SECRET_API_KEY, SECRET_DEVICE_SECRET, "qr-secret", "d123", "p123"):
+        assert secret not in blob, f"status 不应泄露 config_entry.data 字段：{secret}"
+
+
+def test_status_version_gate_and_missing_install(tmp_path):
+    agent, _ha, _config = build_env(tmp_path, version="2026.2.9", installed=False)
+    status = agent.status()
+    assert status["ha_version_ok"] is False
+    assert status["bridge"]["installed"] is False
+    assert status["bridge"]["version"] is None
+
+    agent, _ha, _config = build_env(tmp_path / "ok", version="2026.3.0", installed=True)
+    assert agent.status()["ha_version_ok"] is True
+
+
+def test_openers_detects_only_huijian_covers(tmp_path):
+    agent, _ha, _config = build_env(tmp_path)
+    data = agent.openers()
+    assert data["ok"] is True
+    assert data["total"] == 2
+    items = {item["entity_id"]: item for item in data["items"]}
+    assert set(items) == {COVER_ID, "cover.shu_fang_second"}
+    first = items[COVER_ID]
+    assert first["name"] == "后装平开1 开窗器"
+    assert first["position"] == 0
+    assert first["can_position"] is True
+    assert first["tilt_capable"] is True
+    assert first["gateway_sn"] == "10012250123f"
+    assert first["device_sn"] == "5007343c0003"
+    second = items["cover.shu_fang_second"]
+    assert second["state"] == "open"
+    assert second["position"] == 50
+    assert second["tilt_capable"] is False
+
+
+def test_openers_reports_ha_api_error_but_still_lists_entities(tmp_path):
+    agent, ha, _config = build_env(tmp_path)
+    ha.fail_states = True
+    data = agent.openers()
+    assert data["total"] == 2
+    assert data["ha_api_ok"] is False
+    assert "HA 状态接口暂不可用" in data["ha_api_error"]
+    assert all(item["state"] == "unknown" for item in data["items"])
+
+
+def test_status_reports_missing_registry_without_raising(tmp_path):
+    agent, _ha, config = build_env(tmp_path)
+    (config / ".storage" / "core.entity_registry").unlink()
+    status = agent.status()
+    assert status["ok"] is True
+    assert "core.entity_registry" in status["registry_error"]
+    assert agent.openers()["total"] == 0
+
+
+def test_install_bridge_requires_confirmation_and_never_overwrites(tmp_path):
+    agent, _ha, config = build_env(tmp_path, installed=False)
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "manifest.json").write_text(
+        json.dumps({"domain": "tuya_cloud_ha_bridge", "version": "1.1.2"}), encoding="utf-8"
+    )
+    (vendor / "hello.py").write_text("# vendor\n", encoding="utf-8")
+    (vendor / "__pycache__").mkdir()
+    (vendor / "__pycache__" / "x.pyc").write_bytes(b"cache")
+    agent.vendor_dir = vendor
+
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.install_bridge(False)
+    assert excinfo.value.code == "confirm_required"
+
+    result = agent.install_bridge(True)
+    target = config / "custom_components" / "tuya_cloud_ha_bridge"
+    assert result["ok"] is True
+    assert result["version"] == "1.1.2"
+    assert result["restart_required"] is True
+    assert (target / "hello.py").is_file()
+    assert (target / "manifest.json").is_file()
+    assert not (target / "__pycache__").exists()
+
+    with pytest.raises(agent_mod.AgentError) as excinfo2:
+        agent.install_bridge(True)
+    assert excinfo2.value.code == "already_installed"
+
+
+def test_install_bridge_requires_vendor_and_supported_ha(tmp_path):
+    agent, _ha, _config = build_env(tmp_path, installed=False)
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.install_bridge(True)
+    assert excinfo.value.code == "vendor_missing"
+
+    agent, _ha, _config = build_env(tmp_path / "old", version="2026.2.9", installed=False)
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.install_bridge(True)
+    assert excinfo.value.code == "ha_version_too_old"
+
+
+def test_http_health_and_post_requires_ui_header_and_confirm(tmp_path):
+    agent, _ha, _config = build_env(tmp_path)
+    server = agent_mod.make_server(agent, "127.0.0.1", 0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        with urllib.request.urlopen(base + "/health", timeout=5) as resp:
+            assert json.loads(resp.read())["ok"] is True
+        with urllib.request.urlopen(base + "/status", timeout=5) as resp:
+            assert json.loads(resp.read())["bridge"]["installed"] is True
+
+        body = json.dumps({"confirm": True}).encode("utf-8")
+        req = urllib.request.Request(
+            base + "/install", data=body, method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as excinfo:
+            urllib.request.urlopen(req, timeout=5)
+        assert excinfo.value.code == 403
+
+        req.add_header("X-Huijian-UI", "1")
+        # 已安装（目标目录存在）→ 助手拒绝覆盖，而不是 200
+        with pytest.raises(urllib.error.HTTPError) as excinfo2:
+            urllib.request.urlopen(req, timeout=5)
+        assert excinfo2.value.code == 409
+        payload = json.loads(excinfo2.value.read().decode("utf-8"))
+        assert payload["code"] == "already_installed"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
