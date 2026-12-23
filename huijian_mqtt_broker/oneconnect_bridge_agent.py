@@ -119,6 +119,29 @@ PRODUCT_MODELS: dict[str, dict[str, Any]] = {
         "features": ("switchSpeed", "torque"),
         "tilt": True,
     },
+    "2OY9": {
+        "label": "杜亚外开窗",
+        "note": "以开窗器暴露 · 电池/速度/力度（无状态/内倒）",
+        "exposure": "开窗器",
+        "verified": False,
+        "product": {
+            "prod_id": "2OY9",
+            "sub_prod_id": "00",
+            "device_type": "02C",
+            "manufacturer": "012",
+            "model": "KC1",
+            "protocol_type": 6,  # Profile: Mesh -> IotcProtType.IOTC_PROT_TYPE_BLE_MESH
+            "setup_type": 0,
+            "known_fields_only": False,
+        },
+        "action_sid": "action",
+        "opener_contract": {"invert": False},
+        "features": ("battery", "switchSpeed", "torque"),
+        # 保持与现有已安装 Bridge 的 battery 适配器契约兼容（不依赖新增 level_min）；
+        # 现行 2OY9 Profile 的 level 下限为 1，正常电压区间换算值都 ≥1。
+        "battery_contract": {"voltage_min": 9.5, "voltage_max": 12.6},
+        "tilt": False,
+    },
 }
 
 DEFAULT_HTTP_PORT = 10999
@@ -165,7 +188,11 @@ def now_stamp() -> str:
 
 
 def _child_material_exists(store: Path, child_key: str) -> bool:
-    """Bridge 重载时的文件探活；SMB 上目录被并发删掉会抛 WinError 59，按不存在处理。"""
+    """写入/注册等待期的文件探活。
+
+    SMB 上目录被并发删掉会抛 WinError 59，等待型调用可安全当作“不存在”（继续等 / 未确认）；
+    删除确认不能用它，否则网络故障会被误判成删除成功——那条路径直接探测并区分 OSError。
+    """
 
     try:
         return (store / "children" / child_key / "material.json").is_file()
@@ -233,7 +260,7 @@ def build_child_plan(
     feature_entities: dict[str, str] | None = None,
     tilt_entity: str | None = None,
 ) -> dict[str, Any]:
-    """OneConnect Bridge mapping.yaml 的一个 children 条目（9MY5 / 2R8R / 2QKP）。"""
+    """OneConnect Bridge mapping.yaml 的一个 children 条目（9MY5 / 2R8R / 2QKP / 2OY9）。"""
 
     spec = PRODUCT_MODELS.get(model)
     if spec is None:
@@ -270,7 +297,10 @@ def build_child_plan(
                 "st": "battery",
                 "sid": "battery",
                 # 12V 电池电压 -> 0..100 线性估算；可在 mapping 手改量程。
-                "contract": {"voltage_min": 9.5, "voltage_max": 12.6},
+                "contract": dict(
+                    spec.get("battery_contract")
+                    or {"voltage_min": 9.5, "voltage_max": 12.6}
+                ),
             }
         )
         bindings.append({"sid": "battery", "entities": [feature_entities["battery"]]})
@@ -1413,13 +1443,30 @@ class OneConnectAgent:
             if reload_result["called"]:
                 store, _ = self._gateway_store(entry)
                 deadline = time.monotonic() + max(0.0, self.registration_wait)
+                removed = False
+                probe_error: OSError | None = None
                 while True:
-                    removed = not _child_material_exists(store, child_key)
+                    # 删除确认不能用 _child_material_exists：它把一切 OSError 当“不存在”，
+                    # 在 SMB 网络故障时会误报删除成功。这里只把明确的 is_file()=False
+                    # 当成已删除；OSError 留给下面按“按钮已成功、二次探活失败”处理。
+                    try:
+                        removed = not (store / "children" / child_key / "material.json").is_file()
+                    except OSError as exc:
+                        probe_error = exc
+                        break
                     if removed or time.monotonic() >= deadline:
                         break
                     time.sleep(0.5)
                 if removed:
                     reload_result["ok"] = True
+                elif probe_error is not None:
+                    # HA 的 button.press 已成功返回 200（Bridge 重载完成），只是 SMB
+                    # 探活遇到共享盘瞬时错误；不要把已完成的删除误报成失败/500。
+                    reload_result["ok"] = True
+                    reload_result["warning"] = (
+                        "已触发重载且服务返回成功；SMB 二次探活失败，无法确认子设备资料已删除："
+                        f"{probe_error}"
+                    )
                 else:
                     reload_result["error"] = (
                         "已触发重载，但子设备资料仍存在（可能还在处理中，或云端删除失败）"

@@ -3,6 +3,28 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.6.2] - 2026-12-23 · 新增杜亚 2OY9 开窗器 + 删除确认审计加固
+
+- **新增第 4 个物模型 `2OY9`（页面名「杜亚外开窗」）**：华为档案
+  `杜亚智能开窗器 外开窗款`，`device_type: 02C`、`manufacturer: 012`、
+  `model: KC1`、`protocol_type: 6`（Mesh）、`sub_prod_id: 00`、
+  `setup_type: 0`、`known_fields_only: false`。服务：`action` 0=关/1=开/2=停、
+  `opener` 0–100、`battery`（HA 电压 → 0–100 估算）、`switchSpeed` 0–9 十档、
+  `torque` 0–9 十档；无 openStatus / 无内倒。电池契约仍只用
+  `voltage_min/voltage_max`，兼容已安装的旧 Bridge battery 适配器。
+- **审计修复（SMB 删除确认假阳性）**：`remove_mapping` 原先用
+  `_child_material_exists` 判删除，它把任意 `OSError` 当“不存在”——SMB 网络故障
+  可能误报删除成功；而真实删除后 Windows 抛 WinError 59 又会误报 500。现改为直接
+  `is_file()` 探测：只有明确 False 才判已删除；若 HA 重载按钮已成功且二次 SMB
+  探活异常，返回 `ok=true` + `reload.warning`（不伪报已确认、不再 500），并新增
+  回归测试。
+- **battery 适配器可选边界**：contract 新增 `level_min/level_max`（默认 0/100），
+  以覆盖 2OY9 Profile 的 `level` 下限 1；当前 2OY9 映射暂不使用该新键，避免已安装
+  旧 Bridge 适配器因未知 contract 键拒绝。
+- **测试**：新增 `2OY9` 字段/服务/绑定断言与 SMB 删除确认异常用例；网关全量
+  `2484 passed / 17` 条既有 Windows 基线红；`huijian_voice/tests` 3533 passed /
+  9 skipped；语音金标 dry+real 26/26 PASS。
+
 ## [2.6.1] - 2026-12-23 · 修复删除映射只对 Web 生成条目显示
 
 - **根因**：v2.5.9 的删除入口有两处 `huijian_` 前缀限制——前端

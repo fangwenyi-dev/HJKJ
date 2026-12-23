@@ -13,7 +13,7 @@
 
 | 文件 | service_id / aliases | HA 绑定 | 说明 |
 |---|---|---|---|
-| `business/adapters/battery.py` | `battery` | `sensor.*`（电压） | contract `voltage_min`/`voltage_max`（默认 9.5/12.6）→ `level` 0..100 线性估算；只读，不报 charging/alarm |
+| `business/adapters/battery.py` | `battery` | `sensor.*`（电压） | contract `voltage_min`/`voltage_max`（默认 9.5/12.6）→ `level` 线性估算；可选 `level_min`/`level_max`（默认 0/100，2OY9 用下限 1）；只读，不报 charging/alarm |
 | `business/adapters/gear.py` | `switchSpeed`，alias `torque` | `number.*`（0..100%） | contract `max_gear`（默认 9）：percent ↔ 0..9 档位换算，驱动 `number.set_value` |
 
 ## 约束

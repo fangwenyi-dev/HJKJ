@@ -5,6 +5,7 @@
 
 contract（可选）
     voltage_min / voltage_max : 0% / 100% 对应的电压，默认 9.5 / 12.6（12V 锂电）
+    level_min / level_max : 上报 level 的边界，默认 0 / 100（2OY9 Profile 下限为 1）
 
 注意：这是按电压估算的电量百分比，不是库仑计；不同电芯/负载下会有偏差。
 Huawei Profile 的 battery.level 是 int 0..100。
@@ -27,12 +28,15 @@ class BatteryServiceAdapter:
     def validate_service(self, service: ServiceRef) -> None:
         if service.service_type != "battery":
             raise ValueError("battery requires st: battery")
-        unknown = set(dict(service.contract)) - {"voltage_min", "voltage_max"}
+        unknown = set(dict(service.contract)) - {
+            "voltage_min", "voltage_max", "level_min", "level_max"
+        }
         if unknown:
             raise ValueError(
                 f"battery has unsupported contract keys: {', '.join(sorted(unknown))}"
             )
         _limits(service)
+        _level_bounds(service)
 
     def validate_entities(self, entity_ids: tuple[str, ...]) -> None:
         if len(entity_ids) != 1 or not entity_ids[0].startswith("sensor."):
@@ -54,7 +58,8 @@ class BatteryServiceAdapter:
             return {}
         minimum, maximum = _limits(service)
         percent = round((voltage - minimum) * 100 / (maximum - minimum))
-        percent = max(0, min(100, int(percent)))
+        level_min, level_max = _level_bounds(service)
+        percent = max(level_min, min(level_max, int(percent)))
         return {"level": percent}
 
     async def apply_command(
@@ -84,3 +89,18 @@ def _limits(service: ServiceRef) -> tuple[float, float]:
     if not math.isfinite(minimum) or not math.isfinite(maximum) or minimum >= maximum:
         raise ValueError("battery contract requires finite voltage_min < voltage_max")
     return minimum, maximum
+
+
+def _level_bounds(service: ServiceRef) -> tuple[int, int]:
+    bounds: list[int] = []
+    for key, default in (("level_min", 0), ("level_max", 100)):
+        value = service.contract_value(key, default)
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"battery contract {key} must be an integer")
+        if not 0 <= value <= 100:
+            raise ValueError("battery contract level bounds must be within 0..100")
+        bounds.append(value)
+    low, high = bounds
+    if low >= high:
+        raise ValueError("battery contract requires level_min < level_max")
+    return low, high

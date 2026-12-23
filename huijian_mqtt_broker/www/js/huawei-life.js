@@ -17,7 +17,7 @@
         haDevices: null,
         haError: null,
         haSelected: new Set(),
-        model: '9MY5',       // 物模型：9MY5 窗帘 / 2R8R 慧尖内开窗 / 2QKP 慧尖内倒窗
+        model: '9MY5',       // 物模型：9MY5 窗帘 / 2R8R 慧尖内开窗 / 2QKP 慧尖内倒窗 / 2OY9 杜亚外开窗
         selected: new Set(),
         selectedEntryId: null,
         loading: false,
@@ -128,6 +128,7 @@
             { id: '9MY5', label: '智控窗帘', note: '以窗帘暴露 · HA 专属，最稳', verified: true },
             { id: '2R8R', label: '慧尖内开窗', note: '以开窗器暴露 · 电池/速度/力度/状态', verified: false },
             { id: '2QKP', label: '慧尖内倒窗', note: '以开窗器暴露 · 支持内倒', verified: false },
+            { id: '2OY9', label: '杜亚外开窗', note: '以开窗器暴露 · 电池/速度/力度', verified: false },
         ];
     }
 
@@ -146,7 +147,7 @@
     function modelOptionsHtml() {
         var models = modelModels();
         var hint = S.model === '2QKP'
-            ? '<div class="oc-hint">2QKP 只适用于带内倒的 5005 机型（设备卡上标有「支持内倒」）；其它机型请选 2R8R / 9MY5。</div>'
+            ? '<div class="oc-hint">2QKP 只适用于带内倒的 5005 机型（设备卡上标有「支持内倒」）；其它机型请选 2R8R / 2OY9 / 9MY5。</div>'
             : '';
         return '' +
             '<div class="oc-model-row" role="radiogroup" aria-label="子设备物模型">' +

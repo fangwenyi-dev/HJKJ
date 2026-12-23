@@ -420,6 +420,33 @@ def test_child_material_exists_treats_oserror_as_missing(tmp_path, monkeypatch):
     assert agent_mod._child_material_exists(tmp_path, "huijian_opener_x") is False
 
 
+def test_remove_mapping_smb_probe_error_after_successful_reload_does_not_false_fail(
+    tmp_path, monkeypatch
+):
+    agent, ha, _config, gateway_dir = build_env(tmp_path)
+    enable(agent)
+    key = agent_mod.managed_child_key("5007343c0003")
+    (gateway_dir / "children" / key).mkdir(parents=True)
+    (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
+    assert agent.save_mapping(ENTRY_ID, [COVER_ID], "2R8R")["ok"] is True
+
+    original_is_file = Path.is_file
+
+    def flaky(self):
+        if self.name == "material.json":
+            raise OSError(59, "unexpected network error")
+        return original_is_file(self)
+
+    ha.on_press = lambda _payload: shutil.rmtree(gateway_dir / "children" / key, ignore_errors=True)
+    monkeypatch.setattr(Path, "is_file", flaky)
+    result = agent.remove_mapping(ENTRY_ID, key)
+    assert result["ok"] is True
+    assert "warning" in result["reload"]
+    assert "SMB" in result["reload"]["warning"]
+    mapping = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))
+    assert key not in mapping["children"]
+
+
 def test_remove_ha_mapping_after_save(tmp_path):
     agent, ha, _config, gateway_dir = build_env(tmp_path)
     enable(agent)
@@ -471,12 +498,54 @@ def test_openers_identified_by_integration_and_unique_id_not_name(tmp_path):
 def test_status_exposes_selectable_product_models(tmp_path):
     agent, _ha, _config, _gw = build_env(tmp_path)
     models = {item["id"]: item for item in agent.status()["models"]}
-    assert set(models) == {"9MY5", "2R8R", "2QKP"}
+    assert set(models) == {"9MY5", "2R8R", "2QKP", "2OY9"}
     assert models["2R8R"]["label"] == "慧尖内开窗"
     assert models["2R8R"]["exposure"] == "开窗器"
     assert models["9MY5"]["exposure"] == "窗帘"
     assert models["2QKP"]["label"] == "慧尖内倒窗"
+    assert models["2OY9"]["label"] == "杜亚外开窗"
+    assert models["2OY9"]["exposure"] == "开窗器"
     assert models["2R8R"]["verified"] is False
+
+
+def test_2oy9_duya_open_window_fields_battery_speed_torque_no_status(tmp_path):
+    agent, ha, _config, gateway_dir = build_env(tmp_path)
+    enable(agent)
+    add_related_entities(tmp_path, ha)
+    key = agent_mod.managed_child_key("5007343c0003")
+    (gateway_dir / "children" / key).mkdir(parents=True)
+    (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
+
+    result = agent.save_mapping(ENTRY_ID, [COVER_ID], "2OY9")
+    assert result["ok"] is True
+    child = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))[
+        "children"
+    ][key]
+    product = child["product"]
+    assert product["prod_id"] == "2OY9"
+    assert product["sub_prod_id"] == "00"
+    assert product["device_type"] == "02C"
+    assert product["manufacturer"] == "012"
+    assert product["model"] == "KC1"
+    assert product["protocol_type"] == 6
+    assert product["known_fields_only"] is False
+    services = {service["sid"]: service for service in product["services"]}
+    assert set(services) == {"action", "opener", "battery", "switchSpeed", "torque"}
+    assert "openStatus" not in services
+    assert services["action"]["contract"]["commands"] == {
+        0: "close", 1: "open", 2: "stop",
+    }
+    assert services["opener"]["contract"] == {"invert": False}
+    assert services["battery"]["contract"] == {"voltage_min": 9.5, "voltage_max": 12.6}
+    assert services["switchSpeed"]["contract"] == {"max_gear": 9}
+    assert services["torque"]["contract"] == {"max_gear": 9}
+    bindings = {
+        binding["sid"]: binding["entities"][0] for binding in child["bindings"]
+    }
+    assert bindings["battery"] == "sensor.test_battery"
+    assert bindings["switchSpeed"] == "number.test_speed"
+    assert bindings["torque"] == "number.test_strength"
+    assert "openStatus" not in bindings
 
 
 def test_version_gate_blocks_enable_and_status_shows_gate(tmp_path):
