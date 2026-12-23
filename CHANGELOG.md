@@ -3,6 +3,62 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.5.8] - 2026-12-23 · Web 新增「华为智慧生活」页签（OneConnect Bridge 可选接入）
+
+- **新页签**：慧尖 Web 顶部新增「设备总览 / 华为智慧生活」两个主页签。新页签
+  通过加载项内置助手 `oneconnect_bridge_agent.py`（`127.0.0.1:10999`，
+  nginx `/api/oneconnect/` 反代）读写 OneConnect Bridge 的 `mapping.yaml`，
+  不碰 LoRa / MQTT / WS / 云通道。
+- **默认关闭 + 风险说明**：首次进入只做只读检测；用户显式勾选「我已知悉风险，
+  启用」前不会写任何配置。关闭仅停止本页读写，不删除既有映射或云端设备。
+- **自动枚举开窗器**：只认 `window_controller_gateway` 平台且 `unique_id`
+  以 `_cover` 结尾的 cover 实体，不看实体名字；已映射到 `mapping.yaml` 的
+  条目显示「已映射」并禁选。勾选后生成子设备映射（显式覆盖 `action` 的
+  0=关/1=开/2=停 方向），写前备份、原映射注释与手工条目保留。
+- **暴露方式可选（窗帘 / 开窗器）**：物模型单选改为三选一：
+  `9MY5 智控窗帘`（以窗帘暴露，HA 专属、最稳）、`2R8R 慧尖内开窗`
+  （以开窗器暴露，含电池/速度/力度/状态）、`2QKP 慧尖内倒窗`（以开窗器暴露，
+  支持内倒）。页面文案不再出现第三方产品名；注册字段不变：
+  2R8R 用 `02C / fzy / BWN4PYH / Mesh` → `protocol_type: 6`（上游 OneConnect
+  `IotcProtType.IOTC_PROT_TYPE_BLE_MESH`）；2QKP 用 `02C / fzy / CB3CPKVH /
+  WiFi` → `protocol_type: 1`；两者 `opener` 均按 Profile “100 是全开”设
+  `invert: false`（与 HA 0=关/100=开 同向）。
+- **2R8R 完整六服务**：`action`（0=关/1=开/2=停）、`opener`（位置）、
+  `battery`（12V 电压线性估算 0..100% 电量，contract 可改量程）、
+  `switchSpeed` / `torque`（HA speed/strength 0..100% ↔ 华为 0..9 档）、
+  `openStatus`（HA 状态 sensor closed/open → 0/1，内倒态 2 暂无可靠 HA 来源）。
+  页面按同设备 `unique_id` 前缀自动发现关联实体（不靠名字）。
+- **2QKP 内倒版本**：`action` commands 增加 `102: tilt`，contract 新增
+  `tilt_entity: button.<…_a>`；Bridge `action` 适配器新增 `tilt` 角色，
+  收到 102 时调用 `button.press` 按下慧尖 5005 的“④ 内倒”按钮。
+  页面按 `tilt_capable`（存在 `_a` 内倒按钮的 5005 机型）校验，只允许
+  给带内倒的机型选 2QKP，并在设备卡标出“支持内倒 / 无内倒控制”。
+- **Bridge 内置快照增量（HUIJIAN_PATCHES.md）**：新增 `battery.py`、`gear.py`，
+  扩展 `action.py`（tilt）、`status.py`（`openStatus` 别名）；2026-12-23 本机
+  live 桥实测：`单内倒 开窗器` 2R8R 六服务注册成功、`下1 开窗器` 2QKP
+  （含 102 内倒角色 + tilt_entity）注册成功。上游升级时需复核补丁。
+- **其他 HA 设备（实验）**：复用 `/api/window_controller_gateway/ha_overview`
+  全屋目录，新增“其他 HA 设备”区，按域自动选择华为 HA 专属物模型：
+  灯 → `9MU7`（switch + 按能力 brightness/cct）、空调 → `9MXO`
+  （switch + mode + temperature + 按 fan_modes 选 gear）、开关 → `9MTX`
+  （switch.on_type bool）。暂不支持的域列在折叠区且不可勾选；
+  `zigbee2mqtt ... permit_join` 这类系统开关默认排除。实测
+  `办公室 射灯`（9MU7）与 `会议室空调`（9MXO）注册成功。
+- **重载 + 注册确认**：写入后调用 Bridge 的「重载子设备配置」按钮实体，
+  轮询 `children/<key>/material.json` 确认云端注册；未确认时如实返回待确认
+  状态与 HA 通知。成功/待确认后弹出配对向导。
+- **Bridge 检测与可选内置**：检测 `custom_components/oneconnect_bridge`
+  安装状态/版本；未装时可从镜像内置的上游 2026.11.27 源码快照
+  （Apache-2.0，`vendor/oneconnect_bridge/`）显式确认后复制安装，
+  不自动安装、不覆盖已存在目录，安装后需重启 HA。
+- **版本门禁**：HA < 2026.10.0 只显示说明卡，不显示开关与操作入口；
+  前端与助手侧双重拦截。
+- **测试**：新增 `tests/test_oneconnect_bridge_agent.py` 18 条（开关默认关、
+  版本门禁、枚举判据、写映射/备份/重载、重复/停用/越界拒绝、内置安装显式
+  确认、HTTP 头校验、2R8R 字段与 invert 断言、2QKP 内倒/关联实体、
+  HA 设备灯/空调/开关模板与写入）；网关全量 2474 passed / 17 条既有 Windows 环境红
+  （与变更前基线失败名逐条一致）。
+
 ## [2.5.7] - 2026-12-20 · 全屋目录不可用改静默 + HA 2026.12 子设备容器兼容
 
 - **LAN `get_home` 不再回错误帧**：2.5.5 把"目录不可用"改成 `type:"error"` 帧，

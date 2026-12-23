@@ -1,0 +1,1108 @@
+/*
+ * 华为智慧生活页签 —— 慧尖开窗器 × OneConnect Bridge
+ *
+ * 只调用加载项自己的 /api/oneconnect/ 助手（nginx 反代到容器 127.0.0.1:10999），
+ * 不直接碰 HA Core，也不在浏览器里保存任何凭据。所有写操作先经用户显式开启
+ * （免责声明开关），写入前由助手备份 mapping.yaml。
+ *
+ * 依赖 huijian.js 提供的全局 INGRESS_BASE / showToast（脚本按此顺序加载）。
+ */
+(function () {
+    'use strict';
+
+    var S = {
+        status: null,
+        openers: null,
+        openersError: null,
+        haDevices: null,
+        haError: null,
+        haSelected: new Set(),
+        model: '9MY5',       // 物模型：9MY5 窗帘 / 2R8R 慧尖内开窗 / 2QKP 慧尖内倒窗
+        selected: new Set(),
+        selectedEntryId: null,
+        loading: false,
+        error: null,
+        busy: false,
+        lastResult: null,
+        modal: null,          // null | 'save' | 'save-ha' | 'install' | 'pairing'
+        modalBusy: false,
+        modalError: null,
+        modalResult: null,
+        installConfirm: false,
+        justInstalled: false,
+        lastFocus: null,
+        initialized: false,
+    };
+
+    function esc(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+        });
+    }
+
+    function toast(message, type) {
+        if (typeof showToast === 'function') {
+            showToast(message, type || 'ok');
+        } else if (typeof console !== 'undefined') {
+            console.log('[huawei-life]', message);
+        }
+    }
+
+    function apiBase() {
+        try {
+            return INGRESS_BASE + 'api/oneconnect/';
+        } catch (e) {
+            return window.location.pathname.replace(/\/[^/]*$/, '/') + 'api/oneconnect/';
+        }
+    }
+
+    async function request(path, options) {
+        options = options || {};
+        var controller = new AbortController();
+        var timer = setTimeout(function () { controller.abort(); }, options.timeout || 30000);
+        var headers = { 'X-Huijian-UI': '1' };
+        var init = { method: options.method || 'GET', cache: 'no-store', signal: controller.signal, headers: headers };
+        if (options.body) {
+            headers['Content-Type'] = 'application/json';
+            init.body = JSON.stringify(options.body);
+        }
+        try {
+            var response = await fetch(apiBase() + path, init);
+            var data = null;
+            try { data = await response.json(); } catch (e) { data = null; }
+            if (!response.ok) {
+                var message = (data && (data.error || data.message)) || ('请求失败（HTTP ' + response.status + '）');
+                var error = new Error(message);
+                error.status = response.status;
+                error.code = data && data.code;
+                throw error;
+            }
+            return data || { ok: true };
+        } catch (e) {
+            if (e && e.name === 'AbortError') {
+                throw new Error('请求超时，请稍后再试');
+            }
+            throw e;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    function selectedGateway() {
+        var entries = (S.status && S.status.bridge && S.status.bridge.entries) || [];
+        for (var i = 0; i < entries.length; i++) {
+            if (entries[i].entry_id === S.selectedEntryId) return entries[i];
+        }
+        return null;
+    }
+
+    function canSaveNow() {
+        if (S.busy || !S.status || !S.status.enabled || !S.status.ha_version_ok) return false;
+        var gateway = selectedGateway();
+        if (!gateway || !gateway.mapping_ready || gateway.mapping_error) return false;
+        return S.selected.size > 0 && !modelSelectionProblem();
+    }
+
+    function openerById(entityId) {
+        var items = (S.openers && S.openers.items) || [];
+        for (var i = 0; i < items.length; i++) {
+            if (items[i].entity_id === entityId) return items[i];
+        }
+        return null;
+    }
+
+    function modelSelectionProblem() {
+        if (S.model !== '2QKP') return '';
+        var bad = Array.from(S.selected).map(openerById).filter(function (item) {
+            return item && !item.tilt_capable;
+        });
+        if (!bad.length) return '';
+        return '2QKP 只适用于带内倒的 5005 机型：' + bad.map(function (item) { return item.name; }).join('、');
+    }
+
+    function modelModels() {
+        var models = (S.status && S.status.models) || [];
+        if (models.length) return models;
+        return [
+            { id: '9MY5', label: '智控窗帘', note: '以窗帘暴露 · HA 专属，最稳', verified: true },
+            { id: '2R8R', label: '慧尖内开窗', note: '以开窗器暴露 · 电池/速度/力度/状态', verified: false },
+            { id: '2QKP', label: '慧尖内倒窗', note: '以开窗器暴露 · 支持内倒', verified: false },
+        ];
+    }
+
+    function currentModel() {
+        var models = modelModels();
+        for (var i = 0; i < models.length; i++) {
+            if (models[i].id === S.model) return models[i];
+        }
+        return models[0] || { id: '9MY5', label: '智控窗帘', note: '', verified: true };
+    }
+
+    function modelText(model) {
+        return model.id + ' ' + model.label;
+    }
+
+    function modelOptionsHtml() {
+        var models = modelModels();
+        var hint = S.model === '2QKP'
+            ? '<div class="oc-hint">2QKP 只适用于带内倒的 5005 机型（设备卡上标有「支持内倒」）；其它机型请选 2R8R / 9MY5。</div>'
+            : '';
+        return '' +
+            '<div class="oc-model-row" role="radiogroup" aria-label="子设备物模型">' +
+                '<span class="oc-model-label">物模型</span>' +
+                '<div class="oc-model-opts">' +
+                    models.map(function (model) {
+                        var active = model.id === S.model;
+                        return '' +
+                            '<label class="oc-model-opt' + (active ? ' is-active' : '') + '">' +
+                                '<input type="radio" name="ocModel" data-oc-change="model" value="' + esc(model.id) + '"' +
+                                    (active ? ' checked' : '') + (S.busy ? ' disabled' : '') + '>' +
+                                '<span class="oc-model-text"><b>' + esc(modelText(model)) + '</b>' +
+                                    '<small>' + esc(model.note || '') + '</small></span>' +
+                            '</label>';
+                    }).join('') +
+                '</div>' +
+            '</div>' + hint;
+    }
+
+    // ------------------------------------------------------------------ 数据
+
+    async function refresh() {
+        if (S.loading) return;
+        S.loading = true;
+        S.error = null;
+        render();
+        try {
+            var status = await request('status', { timeout: 25000 });
+            S.status = status;
+            var models = status.models || [];
+            var modelStillThere = models.some(function (m) { return m.id === S.model; });
+            if (!modelStillThere) S.model = (models[0] && models[0].id) || '9MY5';
+            if (status.enabled && status.ha_version_ok) {
+                try {
+                    var openers = await request('openers', { timeout: 25000 });
+                    S.openers = openers;
+                    S.openersError = null;
+                    var selectable = new Set();
+                    (openers.items || []).forEach(function (item) {
+                        if (!item.mapped || !item.mapped.length) selectable.add(item.entity_id);
+                    });
+                    Array.from(S.selected).forEach(function (entityId) {
+                        if (!selectable.has(entityId)) S.selected.delete(entityId);
+                    });
+                } catch (e) {
+                    S.openers = null;
+                    S.openersError = e.message || String(e);
+                }
+                try {
+                    var haDevices = await request('ha_devices', { timeout: 25000 });
+                    S.haDevices = haDevices;
+                    S.haError = null;
+                    var haSelectable = new Set();
+                    (haDevices.items || []).forEach(function (item) {
+                        if (!item.mapped || !item.mapped.length) haSelectable.add(item.entity_id);
+                    });
+                    Array.from(S.haSelected).forEach(function (entityId) {
+                        if (!haSelectable.has(entityId)) S.haSelected.delete(entityId);
+                    });
+                } catch (e) {
+                    S.haDevices = null;
+                    S.haError = e.message || String(e);
+                }
+            } else {
+                S.openers = null;
+                S.openersError = null;
+                S.selected.clear();
+                S.haDevices = null;
+                S.haError = null;
+                S.haSelected.clear();
+            }
+            var entries = (status.bridge && status.bridge.entries) || [];
+            var stillThere = entries.some(function (entry) { return entry.entry_id === S.selectedEntryId; });
+            if (!stillThere) {
+                var first = entries.filter(function (entry) { return !entry.disabled; })[0] || entries[0] || null;
+                S.selectedEntryId = first ? first.entry_id : null;
+            }
+        } catch (e) {
+            S.error = e.message || String(e);
+        } finally {
+            S.loading = false;
+            render();
+        }
+    }
+
+    async function setEnabled(want) {
+        if (S.busy) return;
+        S.busy = true;
+        render();
+        try {
+            await request('enabled', { method: 'POST', body: { enabled: !!want }, timeout: 25000 });
+            toast(want ? '已开启「华为智慧生活」' : '已关闭「华为智慧生活」', 'ok');
+        } catch (e) {
+            toast(e.message || String(e), 'err');
+        } finally {
+            S.busy = false;
+            await refresh();
+        }
+    }
+
+    async function reloadSelected() {
+        if (S.busy) return;
+        var gateway = selectedGateway();
+        if (!gateway) {
+            toast('请先完成父网关配对', 'warn');
+            return;
+        }
+        S.busy = true;
+        render();
+        try {
+            await request('reload', { method: 'POST', body: { entry_id: gateway.entry_id }, timeout: 130000 });
+            toast('已触达「重载子设备配置」；请稍候在华为智慧生活查看', 'ok');
+        } catch (e) {
+            toast(e.message || String(e), 'err');
+        } finally {
+            S.busy = false;
+            await refresh();
+        }
+    }
+
+    async function confirmSave() {
+        var gateway = selectedGateway();
+        var ids = Array.from(S.selected);
+        if (!gateway || !ids.length) return;
+        S.busy = true;
+        S.modalBusy = true;
+        S.modalError = null;
+        renderModal();
+        try {
+            var result = await request('mapping', {
+                method: 'POST',
+                body: { entry_id: gateway.entry_id, entity_ids: ids, model: S.model },
+                timeout: 200000,
+            });
+            S.lastResult = result;
+            S.selected.clear();
+            S.modal = 'pairing';
+            S.modalResult = result;
+            S.modalBusy = false;
+            toast(result.ok ? ('已接入 ' + result.added.length + ' 台开窗器') : (result.error || '映射已写入，注册待确认'), result.ok ? 'ok' : 'warn');
+            await refresh();
+        } catch (e) {
+            S.modalBusy = false;
+            S.modalError = e.message || String(e);
+            toast(S.modalError, 'err');
+        } finally {
+            S.busy = false;
+            renderModal();
+            render();
+            updateSelectionUi();
+        }
+    }
+
+    async function confirmSaveHa() {
+        var gateway = selectedGateway();
+        var ids = Array.from(S.haSelected);
+        if (!gateway || !ids.length) return;
+        S.busy = true;
+        S.modalBusy = true;
+        S.modalError = null;
+        renderModal();
+        try {
+            var result = await request('ha_mapping', {
+                method: 'POST',
+                body: { entry_id: gateway.entry_id, entity_ids: ids },
+                timeout: 200000,
+            });
+            S.lastResult = result;
+            S.haSelected.clear();
+            S.modal = 'pairing';
+            S.modalResult = result;
+            S.modalBusy = false;
+            toast(result.ok ? ('已接入 ' + result.added.length + ' 台 HA 设备') : (result.error || '映射已写入，注册待确认'), result.ok ? 'ok' : 'warn');
+            await refresh();
+        } catch (e) {
+            S.modalBusy = false;
+            S.modalError = e.message || String(e);
+            toast(S.modalError, 'err');
+        } finally {
+            S.busy = false;
+            renderModal();
+            render();
+            updateHaSelectionUi();
+        }
+    }
+
+    async function confirmInstall() {
+        if (!S.installConfirm || S.modalBusy) return;
+        S.modalBusy = true;
+        S.modalError = null;
+        renderModal();
+        try {
+            var result = await request('bridge/install', { method: 'POST', body: { confirm: true }, timeout: 60000 });
+            S.installConfirm = false;
+            S.justInstalled = true;
+            S.modal = null;
+            S.modalBusy = false;
+            toast('已安装 OneConnect Bridge v' + (result.version || '') + '，请重启 Home Assistant', 'ok');
+            await refresh();
+        } catch (e) {
+            S.modalBusy = false;
+            S.modalError = e.message || String(e);
+        } finally {
+            S.modalBusy = false;
+            renderModal();
+            render();
+        }
+    }
+
+    // ------------------------------------------------------------------ 渲染
+
+    function heroHtml() {
+        var s = S.status;
+        var pillClass = 'oc-pill-neutral';
+        var pillText = '检测中';
+        if (s) {
+            if (!s.ha_version_ok) { pillClass = 'oc-pill-warn'; pillText = 'HA 版本不支持'; }
+            else if (s.enabled) { pillClass = 'oc-pill-ok'; pillText = '已开启'; }
+            else { pillClass = 'oc-pill-neutral'; pillText = '未开启'; }
+        }
+        return '' +
+            '<div class="card oc-hero">' +
+                '<div class="oc-hero-main">' +
+                    '<div class="oc-eyebrow">HUAWEI SMART LIFE · ONECONNECT BRIDGE</div>' +
+                    '<h2 class="oc-title">华为智慧生活</h2>' +
+                    '<p class="oc-sub">把慧尖开窗器映射为华为智慧生活里的虚拟设备：开 / 关 / 停 与位置滑块双向同步。</p>' +
+                '</div>' +
+                '<span class="oc-pill ' + pillClass + '">' + esc(pillText) + '</span>' +
+            '</div>';
+    }
+
+    function disclaimerHtml() {
+        var s = S.status;
+        if (!s || !s.ha_version_ok) return '';
+        return '' +
+            '<div class="card oc-card oc-disclaimer">' +
+                '<div class="oc-card-head">' +
+                    '<div class="oc-card-title">风险说明<span class="oc-tag">' +
+                        (s.enabled ? '已开启' : '默认关闭') + '</span></div>' +
+                '</div>' +
+                '<p class="oc-p">本功能通过第三方 OneConnect Bridge 集成，把本机开窗器注册为华为智慧生活的虚拟子设备。' +
+                    '它使用的是<b>华为非官方私有协议</b>，未获华为授权，可能随华为云端/App 变更而随时失效。</p>' +
+                '<ul class="oc-bullets">' +
+                    '<li>开启前不会写入任何配置；开启后也仍需你手动勾选设备并确认。</li>' +
+                    '<li>映射写入会先备份原 <code>mapping.yaml</code>；已手工写的其他子设备条目会原样保留。</li>' +
+                    '<li>父网关配对由 OneConnect Bridge 与华为智慧生活完成，本页不持有华为账号或密码。</li>' +
+                    '<li>建议只在自用/测试环境开启；请自行评估华为账号与数据出境的合规风险。</li>' +
+                '</ul>' +
+                '<label class="oc-switch-row">' +
+                    '<input class="oc-switch-input" type="checkbox" data-oc-change="enabled"' +
+                        (s.enabled ? ' checked' : '') + (S.busy ? ' disabled' : '') + '>' +
+                    '<span class="oc-switch-track" aria-hidden="true"></span>' +
+                    '<span class="oc-switch-text">我已知悉风险，启用「华为智慧生活」</span>' +
+                '</label>' +
+                '<p class="oc-hint">' + (s.enabled
+                    ? '关闭只会停止本页的读写；已写入的映射与已注册到华为云的设备不会被删除。'
+                    : '开启之前，本页只做只读检测，不会写入任何文件。') + '</p>' +
+            '</div>';
+    }
+
+    function gateHtml() {
+        var s = S.status;
+        return '' +
+            '<div class="card oc-card oc-gate">' +
+                '<div class="oc-card-title">当前 Home Assistant 版本暂不支持</div>' +
+                '<p class="oc-p">检测到 Home Assistant <b>' + esc(s.ha_version || '未知') + '</b>，' +
+                    '本功能要求 <b>' + esc(s.min_ha_version || '2026.10.0') + '</b> 或更高（OneConnect Bridge 按 2026.10.x 验证）。</p>' +
+                '<p class="oc-p">请先升级 Home Assistant Core，再回到本页。这里不会显示操作入口，也不会写入任何配置。</p>' +
+            '</div>';
+    }
+
+    function heroBannerHtml() {
+        if (!S.error) return '';
+        return '<div class="card oc-card oc-error">' +
+            '<div class="oc-error-title">与助手通信失败</div>' +
+            '<div class="oc-p">' + esc(S.error) + '</div>' +
+            '<button class="btn btn-ghost btn-sm" data-oc-action="refresh">重试</button>' +
+            '</div>';
+    }
+
+    function statusCardHtml() {
+        var s = S.status;
+        var b = s.bridge || {};
+        var entries = b.entries || [];
+        var installed = b.installed;
+        return '' +
+            '<div class="card oc-card">' +
+                '<div class="oc-card-head">' +
+                    '<div class="oc-card-title">连接状态</div>' +
+                    '<button class="btn btn-ghost btn-sm" data-oc-action="refresh"' + (S.busy || S.loading ? ' disabled' : '') + '>刷新</button>' +
+                '</div>' +
+                '<div class="oc-kv">' +
+                    '<div class="oc-kv-row"><span class="oc-k">Home Assistant</span>' +
+                        '<span class="oc-v">' + esc(s.ha_version || '未知') +
+                        '<span class="oc-ok">✓ 满足 ≥ ' + esc(s.min_ha_version || '2026.10.0') + '</span></span></div>' +
+                    '<div class="oc-kv-row"><span class="oc-k">OneConnect Bridge</span>' +
+                        '<span class="oc-v">' + (installed
+                            ? '已安装 <code>v' + esc(b.version || '?') + '</code>'
+                            : '<span class="oc-warn-inline">未安装</span>') + '</span></div>' +
+                    '<div class="oc-kv-row"><span class="oc-k">父网关</span>' +
+                        '<span class="oc-v">' + (entries.length
+                            ? entries.length + ' 个已配置（' + entries.filter(function (e) { return e.online; }).length + ' 个在线）'
+                            : (installed ? '尚未添加' : '—')) + '</span></div>' +
+                '</div>' +
+                (s.ha_api_error ? '<div class="oc-warn">读取 HA Core 状态失败：' + esc(s.ha_api_error) + '</div>' : '') +
+                (s.registry_error ? '<div class="oc-warn">读取实体注册表失败：' + esc(s.registry_error) + '</div>' : '') +
+                (installed && b.update_available
+                    ? '<div class="oc-hint">提示：本页内置快照 v' + esc(b.vendor_version) + ' 与已安装 v' + esc(b.version) + ' 不同；本页不会自动覆盖已装版本。</div>'
+                    : '') +
+            '</div>';
+    }
+
+    function installCardHtml() {
+        var b = S.status.bridge || {};
+        var vendor = !!b.vendor_available;
+        var vendorVersion = b.vendor_version || '2026.11.27';
+        return '' +
+            '<div class="card oc-card">' +
+                '<div class="oc-card-title">第一步 · 安装 OneConnect Bridge</div>' +
+                '<p class="oc-p">没有检测到 <code>custom_components/oneconnect_bridge</code>。' +
+                    'OneConnect Bridge 负责与华为智慧生活通信，必须安装后才能使用本页。</p>' +
+                '<p class="oc-p">推荐使用加载项内置的上游源码快照（Apache-2.0，<b>v' + esc(vendorVersion) + '</b>）' +
+                    '一键复制到 HA 配置目录；也可以自行用 HACS 安装。安装过程不会修改加载项自身的代码。</p>' +
+                '<div class="oc-btnrow">' +
+                    (vendor
+                        ? '<button class="btn btn-primary btn-sm" data-oc-action="install"' + (S.busy ? ' disabled' : '') + '>从内置快照安装…</button>'
+                        : '<span class="oc-warn-inline">本次镜像未内置 Bridge 快照，请用 HACS 安装。</span>') +
+                    '<a class="btn btn-ghost btn-sm" href="https://github.com/duanyudan86/ha-oneconnect-bridge" target="_blank" rel="noopener noreferrer">查看 HACS 仓库</a>' +
+                '</div>' +
+                '<p class="oc-hint">安装后需要 <b>重启 Home Assistant</b>；然后到「设置 → 设备与服务 → 添加集成」选择 OneConnect Bridge。' +
+                    '本加载项不会自动替你安装。</p>' +
+            '</div>';
+    }
+
+    function pairingStepsHtml(compact) {
+        var steps = '' +
+            '<ol class="oc-steps">' +
+                '<li><b>在 HA 里添加父网关</b>：设置 → 设备与服务 → 添加集成 → 搜索「OneConnect Bridge」→ 选择与手机同一网段的 IPv4 网卡。</li>' +
+                '<li><b>记下 PIN</b>：完成后 HA 的持久通知会出现一个 PIN（约 5 分钟有效）。</li>' +
+                '<li><b>手机配对</b>：打开华为智慧生活 App → 添加设备/网关 → 选择发现到的网关，手动输入 PIN。</li>' +
+                '<li><b>等它上线</b>：回到本页，「父网关」显示在线后，在下方勾选要接入的开窗器 → 生成映射并重载。</li>' +
+            '</ol>';
+        if (compact) return '<details class="oc-details"><summary>配对向导（首次使用）</summary>' + steps + '</details>';
+        return steps;
+    }
+
+    function pairingCardHtml() {
+        var b = S.status.bridge || {};
+        return '' +
+            '<div class="card oc-card">' +
+                '<div class="oc-card-title">第一步 · 完成父网关配对</div>' +
+                '<p class="oc-p">OneConnect Bridge 已安装' + (S.justInstalled ? '，但需要先<b>重启 Home Assistant</b> 让它加载' : '，但还没有父网关条目') +
+                    '。请按下面配对向导操作；配对完成后刷新本页。</p>' +
+                pairingStepsHtml(false) +
+                '<div class="oc-btnrow">' +
+                    '<button class="btn btn-primary btn-sm" data-oc-action="open-integrations">打开 HA 集成页面</button>' +
+                    '<button class="btn btn-ghost btn-sm" data-oc-action="open-pairing">打开配对向导</button>' +
+                    '<button class="btn btn-ghost btn-sm" data-oc-action="refresh"' + (S.loading ? ' disabled' : '') + '>我已配对，刷新</button>' +
+                '</div>' +
+            '</div>';
+    }
+
+    function gatewayCardHtml() {
+        var entries = S.status.bridge.entries || [];
+        var gateway = selectedGateway();
+        if (!gateway) return '';
+        var online = gateway.online === true;
+        var onlineText = gateway.online === true ? '在线' : (gateway.online === false ? '离线' : '未知');
+        var count = (gateway.ha_child_count != null ? gateway.ha_child_count : (gateway.children || []).length);
+        var children = gateway.children || [];
+        var chips = children.map(function (child) {
+            var label = child.friendly_name || child.key;
+            return '<span class="oc-chip' + (child.managed ? ' is-managed' : '') + '" title="' + esc(child.key) + '">' +
+                esc(label) + ' <small>' + esc(child.product_id || '') + '</small></span>';
+        }).join('');
+        var selector = '';
+        if (entries.length > 1) {
+            selector = '<label class="oc-select-row">父网关 <select class="oc-select" data-oc-change="gateway"' + (S.busy ? ' disabled' : '') + '>' +
+                entries.map(function (entry) {
+                    return '<option value="' + esc(entry.entry_id) + '"' + (entry.entry_id === gateway.entry_id ? ' selected' : '') + '>' +
+                        esc(entry.serial || entry.title) + '（' + (entry.online ? '在线' : '离线') + '）</option>';
+                }).join('') + '</select></label>';
+        }
+        return '' +
+            '<div class="card oc-card">' +
+                '<div class="oc-card-head">' +
+                    '<div class="oc-card-title">父网关<span class="oc-tag">' + (children.length) + ' 个子设备</span></div>' +
+                    '<div class="oc-btnrow">' +
+                        '<button class="btn btn-ghost btn-sm" data-oc-action="reload"' + (S.busy || !gateway.reload_entity_id ? ' disabled' : '') + '>重载子设备配置</button>' +
+                        '<button class="btn btn-ghost btn-sm" data-oc-action="open-pairing">配对向导</button>' +
+                    '</div>' +
+                '</div>' +
+                selector +
+                '<div class="oc-gw">' +
+                    '<div class="oc-gw-head">' +
+                        '<span class="dot ' + (online ? 'dot-online' : 'dot-offline') + '"></span>' +
+                        '<span class="oc-gw-sn">' + esc(gateway.serial || gateway.title) + '</span>' +
+                        '<span class="oc-pill oc-pill-' + (online ? 'ok' : 'warn') + '">' + esc(onlineText) + '</span>' +
+                        '<span class="oc-muted">子设备 ' + esc(count) + ' / 64</span>' +
+                    '</div>' +
+                    (chips ? '<div class="oc-chips">' + chips + '</div>' : '<div class="oc-hint">还没有已注册的子设备。</div>') +
+                    '<div class="oc-meta">映射文件：<code>' + esc(gateway.mapping_path) + '</code></div>' +
+                    (gateway.mapping_error ? '<div class="oc-warn">' + esc(gateway.mapping_error) + '</div>' : '') +
+                    (!gateway.reload_entity_id ? '<div class="oc-hint">未找到重载按钮实体：父网关离线时无法重载，请稍后再试。</div>' : '') +
+                '</div>' +
+            '</div>';
+    }
+
+    function resultCardHtml() {
+        var result = S.lastResult;
+        if (!result) return '';
+        var ok = result.ok === true;
+        var added = result.added || [];
+        var notes = result.notifications || [];
+        return '' +
+            '<div class="card oc-card oc-result ' + (ok ? 'is-ok' : 'is-warn') + '">' +
+                '<div class="oc-card-head">' +
+                    '<div class="oc-card-title">' + (ok ? '已接入华为智慧生活' : '映射已写入，注册待确认') + '</div>' +
+                    '<button class="btn btn-ghost btn-sm" data-oc-action="dismiss-result" aria-label="关闭结果提示">×</button>' +
+                '</div>' +
+                (added.length
+                    ? '<ul class="oc-result-list">' + added.map(function (item) {
+                        return '<li><b>' + esc(item.name) + '</b><span>' + esc(item.entity_id) +
+                            (item.template ? ' · ' + esc(item.template) : '') + '</span></li>';
+                    }).join('') + '</ul>'
+                    : '') +
+                '<div class="oc-meta">写入前已备份：<code>' + esc(result.backup || '') + '</code>' +
+                    (result.comments_preserved === false ? '（原注释未能保留）' : '') + '</div>' +
+                (!ok && result.error ? '<div class="oc-warn">' + esc(result.error) + '</div>' : '') +
+                (result.reload && result.reload.pending && result.reload.pending.length
+                    ? '<div class="oc-meta">待云端确认的子设备键：<code>' + esc(result.reload.pending.join(', ')) + '</code></div>'
+                    : '') +
+                (notes.length
+                    ? '<div class="oc-warn"><b>HA 通知：</b>' + notes.map(function (note) {
+                        return '<div>' + esc(note.title) + '：' + esc(note.message) + '</div>';
+                    }).join('') + '</div>'
+                    : '') +
+                (!ok ? '<div class="oc-btnrow"><button class="btn btn-ghost btn-sm" data-oc-action="reload"' + (S.busy ? ' disabled' : '') + '>再试一次重载</button></div>' : '') +
+            '</div>';
+    }
+
+    function devicesCardHtml() {
+        var s = S.status;
+        var gateway = selectedGateway();
+        var openers = S.openers;
+        if (!openers) {
+            return '' +
+                '<div class="card oc-card">' +
+                    '<div class="oc-card-title">选择要接入的开窗器</div>' +
+                    (S.openersError
+                        ? '<div class="oc-warn">读取开窗器失败：' + esc(S.openersError) + '</div>' +
+                          '<button class="btn btn-ghost btn-sm" data-oc-action="refresh">重试</button>'
+                        : '<div class="oc-loading"><span class="oc-spinner"></span>正在读取本机开窗器…</div>') +
+                '</div>';
+        }
+        var items = openers.items || [];
+        var mappedCount = items.filter(function (item) { return item.mapped && item.mapped.length; }).length;
+        var mappedDisabled = gateway && gateway.mapping_error;
+        var list = items.map(function (item) {
+            var isMapped = !!(item.mapped && item.mapped.length);
+            var checked = S.selected.has(item.entity_id);
+            var mappedInfo = isMapped ? item.mapped.map(function (m) {
+                return m.serial.slice(-4) + '/' + m.key;
+            }).join('、') : '';
+            var position = (item.position === null || item.position === undefined)
+                ? '—' : (item.position + '%');
+            var stateText = item.state === 'open' ? '打开' : (item.state === 'closed' ? '关闭' : item.state);
+            return '' +
+                '<label class="oc-device' + (isMapped ? ' is-mapped' : '') + (checked ? ' is-selected' : '') + '">' +
+                    '<input type="checkbox" class="oc-check" data-oc-change="select" data-entity-id="' + esc(item.entity_id) + '"' +
+                        (checked ? ' checked' : '') + ((isMapped || S.busy) ? ' disabled' : '') + '>' +
+                    '<span class="oc-device-body">' +
+                        '<span class="oc-device-top">' +
+                            '<span class="oc-device-name">' + esc(item.name) + '</span>' +
+                            (isMapped
+                                ? '<span class="oc-badge is-mapped">已映射</span>'
+                                : '<span class="oc-badge">可接入</span>') +
+                        '</span>' +
+                        '<span class="oc-device-meta"><code>' + esc(item.entity_id) + '</code></span>' +
+                        '<span class="oc-device-meta">SN ' + esc(item.device_sn) + ' · ' + esc(stateText) +
+                            ' · 位置 ' + esc(position) +
+                            (item.can_position ? '' : ' · 不支持百分比') +
+                            (item.tilt_capable ? ' · 支持内倒' : ' · 无内倒控制') + '</span>' +
+                        (isMapped ? '<span class="oc-device-meta oc-mapped-to">已写入 ' + esc(mappedInfo) + '</span>' : '') +
+                    '</span>' +
+                '</label>';
+        }).join('');
+        var footerNote = '';
+        if (mappedDisabled) {
+            footerNote = '<div class="oc-warn">' + esc(gateway.mapping_error) + '，修复前无法保存。' +
+                (gateway.mapping_error.indexOf('enabled') >= 0
+                    ? '请打开 <code>.storage/oneconnect_bridge/gateways/' + esc(gateway.serial) + '/mapping.yaml</code>，把 <code>enabled: true</code> 后重载。'
+                    : '') + '</div>';
+        } else if (!gateway) {
+            footerNote = '<div class="oc-hint">请先完成父网关配对。</div>';
+        } else {
+            var chosenModel = currentModel();
+            footerNote = '<div class="oc-hint">写入前会自动备份原 <code>mapping.yaml</code>，已有手工条目（包括其它示例设备）原样保留。' +
+                '新增子设备使用 <b>' + esc(modelText(chosenModel)) + '</b>' +
+                (chosenModel.verified ? '（HA 专属物模型，最稳）' : '（自定义物模型，需云端实际接受）') + '。</div>';
+            var compatProblem = modelSelectionProblem();
+            if (compatProblem) footerNote += '<div class="oc-warn">' + esc(compatProblem) + '</div>';
+        }
+        return '' +
+            '<div class="card oc-card">' +
+                '<div class="oc-card-head">' +
+                    '<div class="oc-card-title">选择要接入的开窗器<span class="oc-tag">' + (items.length - mappedCount) + ' 台未映射</span></div>' +
+                    '<span class="oc-muted">共 ' + items.length + ' 台 · 已映射 ' + mappedCount + ' 台</span>' +
+                '</div>' +
+                '<p class="oc-p">仅列出本机慧尖集成、<code>unique_id</code> 以 <code>_cover</code> 结尾的 cover 实体（不看实体名字，改名/换房间不受影响）。</p>' +
+                modelOptionsHtml() +
+                (openers.ha_api_ok === false ? '<div class="oc-warn">HA Core 状态读取失败，名称/位置可能不准确：' + esc(openers.ha_api_error || '') + '</div>' : '') +
+                (items.length
+                    ? '<div class="oc-device-list">' + list + '</div>'
+                    : '<div class="oc-empty">没有发现慧尖开窗器。请确认慧尖集成已加载、至少有一台开窗器已接入本机 HA。</div>') +
+                footerNote +
+                '<div class="oc-actionbar">' +
+                    '<div>已选 <b id="ocSelectedCount">' + S.selected.size + '</b> 台' +
+                        '<span class="oc-muted"> · 使用 ' + esc(modelText(currentModel())) + ' 物模型</span></div>' +
+                    '<button class="btn btn-primary btn-sm" id="ocSaveBtn" data-oc-action="save"' +
+                        (canSaveNow() ? '' : ' disabled') + '>生成映射并重载…</button>' +
+                '</div>' +
+            '</div>';
+    }
+
+    function haDeviceById(entityId) {
+        var items = (S.haDevices && S.haDevices.items) || [];
+        for (var i = 0; i < items.length; i++) {
+            if (items[i].entity_id === entityId) return items[i];
+        }
+        return null;
+    }
+
+    function canSaveHaNow() {
+        if (S.busy || !S.status || !S.status.enabled || !S.status.ha_version_ok) return false;
+        var gateway = selectedGateway();
+        if (!gateway || !gateway.mapping_ready || gateway.mapping_error) return false;
+        return S.haSelected.size > 0;
+    }
+
+    function haDevicesCardHtml() {
+        var data = S.haDevices;
+        if (!data) {
+            return '' +
+                '<div class="card oc-card">' +
+                    '<div class="oc-card-title">其他 HA 设备<span class="oc-tag">实验</span></div>' +
+                    (S.haError
+                        ? '<div class="oc-warn">读取全屋目录失败：' + esc(S.haError) + '</div>'
+                        : '<div class="oc-loading"><span class="oc-spinner"></span>正在读取其它 HA 设备…</div>') +
+                '</div>';
+        }
+        var items = data.items || [];
+        var unsupported = data.unsupported || [];
+        var list = items.map(function (item) {
+            var isMapped = !!(item.mapped && item.mapped.length);
+            var checked = S.haSelected.has(item.entity_id);
+            var mappedInfo = isMapped ? item.mapped.map(function (m) { return m.key; }).join('、') : '';
+            var badge = isMapped ? '<span class="oc-badge is-mapped">已映射</span>'
+                : '<span class="oc-badge">' + esc(item.template_label) + '</span>';
+            return '' +
+                '<label class="oc-device' + (isMapped ? ' is-mapped' : '') + (checked ? ' is-selected' : '') + '">' +
+                    '<input type="checkbox" class="oc-check" data-oc-change="ha-select" data-ha-entity-id="' + esc(item.entity_id) + '"' +
+                        (checked ? ' checked' : '') + ((isMapped || S.busy) ? ' disabled' : '') + '>' +
+                    '<span class="oc-device-body">' +
+                        '<span class="oc-device-top"><span class="oc-device-name">' + esc(item.name) + '</span>' + badge + '</span>' +
+                        '<span class="oc-device-meta"><code>' + esc(item.entity_id) + '</code></span>' +
+                        '<span class="oc-device-meta">' + esc(item.type_label || item.domain) + ' · ' +
+                            (item.online ? '在线' : '离线') + ' · 模板 ' + esc(item.template + ' ' + item.template_label) + '</span>' +
+                        (item.warning ? '<span class="oc-device-meta oc-warn-inline">' + esc(item.warning) + '</span>' : '') +
+                        (isMapped ? '<span class="oc-device-meta oc-mapped-to">已写入 ' + esc(mappedInfo) + '</span>' : '') +
+                    '</span>' +
+                '</label>';
+        }).join('');
+        var unsupportedHtml = '';
+        if (unsupported.length) {
+            unsupportedHtml = '<details class="oc-details"><summary>暂不支持 ' + unsupported.length + ' 台（不写入映射）</summary>' +
+                '<ul class="oc-unsupported-list">' + unsupported.map(function (item) {
+                    return '<li>' + esc(item.name) + ' <code>' + esc(item.entity_id) + '</code> <small>' +
+                        esc(item.domain) + (item.reason ? ' · ' + esc(item.reason) : '') + '</small></li>';
+                }).join('') + '</ul></details>';
+        }
+        return '' +
+            '<div class="card oc-card">' +
+                '<div class="oc-card-head">' +
+                    '<div class="oc-card-title">其他 HA 设备<span class="oc-tag">实验</span></div>' +
+                    '<span class="oc-muted">可接入 ' + items.length + ' 台 · 目录共 ' + (data.total || (items.length + unsupported.length)) + ' 台</span>' +
+                '</div>' +
+                '<p class="oc-p">复用慧尖 Web 的 HA 全屋目录，按设备类型自动匹配华为 HA 专属物模型：' +
+                    '<b>灯 → 9MU7 智控灯泡</b>、<b>空调 → 9MXO 智控空调</b>、<b>开关 → 9MTX 智控断路器</b>。' +
+                    '不支持的域不显示可选，也不会写入。</p>' +
+                (items.length
+                    ? '<div class="oc-device-list">' + list + '</div>'
+                    : '<div class="oc-empty">全屋目录里暂时没有可接入的其它 HA 设备（灯 / 空调 / 开关）。</div>') +
+                unsupportedHtml +
+                '<div class="oc-actionbar">' +
+                    '<div>已选 <b id="ocHaSelectedCount">' + S.haSelected.size + '</b> 台' +
+                        '<span class="oc-muted"> · 按类型自动选模板</span></div>' +
+                    '<button class="btn btn-primary btn-sm" id="ocHaSaveBtn" data-oc-action="save-ha"' +
+                        (canSaveHaNow() ? '' : ' disabled') + '>生成映射并重载…</button>' +
+                '</div>' +
+            '</div>';
+    }
+
+    function render() {
+        var root = document.getElementById('huaweiRoot');
+        if (!root) return;
+        var html = heroHtml();
+        if (!S.status) {
+            if (S.error) {
+                html += heroBannerHtml();
+            } else {
+                html += '<div class="card oc-card"><div class="oc-loading"><span class="oc-spinner"></span>正在检测加载项助手与 HA 状态…</div></div>';
+            }
+            root.innerHTML = html;
+            return;
+        }
+        var s = S.status;
+        html += heroBannerHtml();
+        if (!s.ha_version_ok) {
+            html += gateHtml();
+            root.innerHTML = html;
+            return;
+        }
+        html += disclaimerHtml();
+        if (!s.enabled) {
+            root.innerHTML = html;
+            return;
+        }
+        html += statusCardHtml();
+        if (!s.bridge || !s.bridge.installed) {
+            html += installCardHtml();
+            root.innerHTML = html;
+            return;
+        }
+        var entries = (s.bridge.entries) || [];
+        if (!entries.length) {
+            html += pairingCardHtml();
+        } else {
+            html += gatewayCardHtml();
+            html += resultCardHtml();
+            html += devicesCardHtml();
+            html += haDevicesCardHtml();
+            html += '<div class="oc-howto-link"><button class="btn btn-ghost btn-sm" data-oc-action="open-pairing">首次使用？打开配对向导</button></div>';
+        }
+        root.innerHTML = html;
+    }
+
+    function updateSelectionUi() {
+        var root = document.getElementById('huaweiRoot');
+        if (!root) return;
+        var checks = root.querySelectorAll('[data-oc-change="select"]');
+        Array.prototype.forEach.call(checks, function (box) {
+            var on = S.selected.has(box.getAttribute('data-entity-id'));
+            box.checked = on;
+            var row = box.closest('.oc-device');
+            if (row) row.classList.toggle('is-selected', on);
+        });
+        var count = document.getElementById('ocSelectedCount');
+        if (count) count.textContent = String(S.selected.size);
+        var button = document.getElementById('ocSaveBtn');
+        if (button) button.disabled = !canSaveNow();
+    }
+
+    function updateHaSelectionUi() {
+        var root = document.getElementById('huaweiRoot');
+        if (!root) return;
+        var checks = root.querySelectorAll('[data-oc-change="ha-select"]');
+        Array.prototype.forEach.call(checks, function (box) {
+            var on = S.haSelected.has(box.getAttribute('data-ha-entity-id'));
+            box.checked = on;
+            var row = box.closest('.oc-device');
+            if (row) row.classList.toggle('is-selected', on);
+        });
+        var count = document.getElementById('ocHaSelectedCount');
+        if (count) count.textContent = String(S.haSelected.size);
+        var button = document.getElementById('ocHaSaveBtn');
+        if (button) button.disabled = !canSaveHaNow();
+    }
+
+    // ------------------------------------------------------------------ 弹窗
+
+    function modalResultBanner() {
+        var result = S.modalResult;
+        if (!result) return '';
+        var ok = result.ok === true;
+        return '' +
+            '<div class="oc-modal-banner ' + (ok ? 'is-ok' : 'is-warn') + '">' +
+                '<b>' + (ok ? '已接入 ' + (result.added || []).length + ' 台设备' : '映射已写入，但注册待确认') + '</b>' +
+                (ok ? '<span>华为智慧生活里应该已经出现这些设备（可能需要下拉刷新）。</span>'
+                    : '<span>' + esc(result.error || '') + '</span>') +
+            '</div>';
+    }
+
+    function renderModal() {
+        var host = document.getElementById('ocModalRoot');
+        if (!host) return;
+        if (!S.modal) {
+            host.hidden = true;
+            host.innerHTML = '';
+            document.body.classList.remove('oc-modal-open');
+            return;
+        }
+        host.hidden = false;
+        document.body.classList.add('oc-modal-open');
+        var title = '';
+        var body = '';
+        var footer = '';
+        var busy = S.modalBusy;
+        var errorHtml = S.modalError ? '<div class="oc-warn">' + esc(S.modalError) + '</div>' : '';
+
+        if (S.modal === 'save') {
+            var items = Array.from(S.selected).map(openerById).filter(Boolean);
+            var gateway = selectedGateway();
+            var saveModel = currentModel();
+            title = '确认接入 ' + items.length + ' 台开窗器';
+            body = '' +
+                '<p class="oc-p">将向父网关 <code>' + esc(gateway ? gateway.serial : '') + '</code> 的 <code>mapping.yaml</code> 追加以下子设备：</p>' +
+                '<ul class="oc-result-list">' + items.map(function (item) {
+                    return '<li><b>' + esc(item.name) + '</b><span>' + esc(item.entity_id) + '</span></li>';
+                }).join('') + '</ul>' +
+                '<div class="oc-note">' +
+                    '<div>· 物模型：<b>' + esc(modelText(saveModel)) + '</b>（' + esc(saveModel.note || '') + '）</div>' +
+                    '<div>· 写入前自动备份原 mapping 文件；已有手工条目保留</div>' +
+                    '<div>· 写入后自动触发 OneConnect Bridge 的「重载子设备配置」，并等待云端注册（最长约 25 秒）</div>' +
+                '</div>' + errorHtml +
+                (busy ? '<div class="oc-loading"><span class="oc-spinner"></span>正在写入映射并等待云端注册…请不要关闭此页面</div>' : '');
+            footer = '' +
+                '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
+                '<button class="btn btn-primary btn-sm" data-oc-action="confirm-save"' + (busy ? ' disabled' : '') + ' data-autofocus>' +
+                    (busy ? '处理中…' : '确认写入并重载') + '</button>';
+        } else if (S.modal === 'save-ha') {
+            var haItems = Array.from(S.haSelected).map(haDeviceById).filter(Boolean);
+            var haGateway = selectedGateway();
+            title = '确认接入 ' + haItems.length + ' 台 HA 设备';
+            body = '' +
+                '<p class="oc-p">将向父网关 <code>' + esc(haGateway ? haGateway.serial : '') + '</code> 的 <code>mapping.yaml</code> 追加以下 HA 设备（自动按类型选模板）：</p>' +
+                '<ul class="oc-result-list">' + haItems.map(function (item) {
+                    return '<li><b>' + esc(item.name) + '</b><span>' + esc(item.entity_id) + ' → ' +
+                        esc(item.template + ' ' + item.template_label) + '</span></li>';
+                }).join('') + '</ul>' +
+                '<div class="oc-note">' +
+                    '<div>· 灯 → <b>9MU7 智控灯泡</b>；空调 → <b>9MXO 智控空调</b>；开关 → <b>9MTX 智控断路器</b></div>' +
+                    '<div>· 写入前自动备份原 mapping 文件；已有手工条目保留</div>' +
+                    '<div>· 写入后自动触发 OneConnect Bridge 的「重载子设备配置」，并等待云端注册（最长约 25 秒）</div>' +
+                '</div>' + errorHtml +
+                (busy ? '<div class="oc-loading"><span class="oc-spinner"></span>正在写入映射并等待云端注册…请不要关闭此页面</div>' : '');
+            footer = '' +
+                '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
+                '<button class="btn btn-primary btn-sm" data-oc-action="confirm-save-ha"' + (busy ? ' disabled' : '') + ' data-autofocus>' +
+                    (busy ? '处理中…' : '确认写入并重载') + '</button>';
+        } else if (S.modal === 'install') {
+            title = '安装 OneConnect Bridge（内置快照）';
+            body = '' +
+                '<p class="oc-p">将从加载项内置的源码快照（Apache-2.0，<b>v' + esc((S.status.bridge || {}).vendor_version || '') + '</b>）' +
+                    '复制到 <code>/config/custom_components/oneconnect_bridge/</code>。</p>' +
+                '<ul class="oc-bullets">' +
+                    '<li>这是第三方非官方集成，使用华为私有协议，风险自担。</li>' +
+                    '<li>若目标目录已存在，<b>不会覆盖</b>，请改用 HACS 管理版本。</li>' +
+                    '<li>复制完成后必须<b>重启 Home Assistant</b> 才会加载。</li>' +
+                '</ul>' +
+                '<label class="oc-check-row"><input type="checkbox" data-oc-change="install-confirm"' + (S.installConfirm ? ' checked' : '') + '>' +
+                    '<span>我已确认要安装到 HA 配置目录，并知道需要重启 Home Assistant</span></label>' +
+                errorHtml +
+                (busy ? '<div class="oc-loading"><span class="oc-spinner"></span>正在复制 OneConnect Bridge…</div>' : '');
+            footer = '' +
+                '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
+                '<button class="btn btn-primary btn-sm" data-oc-action="confirm-install"' + ((busy || !S.installConfirm) ? ' disabled' : '') + '>' +
+                    (busy ? '安装中…' : '确认安装') + '</button>';
+        } else if (S.modal === 'pairing') {
+            title = '配对向导';
+            body = modalResultBanner() +
+                '<p class="oc-p">第一次接入华为智慧生活，按下面顺序操作。已经配好父网关的话，直接到华为智慧生活 App 查看新设备即可。</p>' +
+                pairingStepsHtml(false) +
+                '<p class="oc-hint">配对需要手机与 HA 主机在同一 IPv4 局域网，且 HA 主机 UDP 5683 空闲、允许组播。</p>';
+            footer = '' +
+                '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal">完成</button>' +
+                '<button class="btn btn-primary btn-sm" data-oc-action="open-integrations">去 HA 添加集成</button>';
+        }
+
+        host.innerHTML = '' +
+            '<div class="oc-modal-mask" data-oc-action="close-modal"></div>' +
+            '<div class="oc-modal-panel" role="dialog" aria-modal="true" aria-labelledby="ocModalTitle">' +
+                '<div class="oc-modal-head">' +
+                    '<div class="oc-modal-title" id="ocModalTitle">' + esc(title) + '</div>' +
+                    '<button class="oc-modal-x" data-oc-action="close-modal" aria-label="关闭"' + (busy ? ' disabled' : '') + '>×</button>' +
+                '</div>' +
+                '<div class="oc-modal-body">' + body + '</div>' +
+                '<div class="oc-modal-foot">' + footer + '</div>' +
+            '</div>';
+        var focusTarget = host.querySelector('[data-autofocus]');
+        if (focusTarget && !busy) {
+            try { focusTarget.focus(); } catch (e) { /* ignore */ }
+        }
+    }
+
+    function openModal(type) {
+        if (S.busy) return;
+        if (type === 'save' && !canSaveNow()) {
+            if (!S.selected.size) toast('请先勾选至少一台开窗器', 'warn');
+            return;
+        }
+        if (type === 'save-ha' && !canSaveHaNow()) {
+            if (!S.haSelected.size) toast('请先勾选至少一台 HA 设备', 'warn');
+            return;
+        }
+        S.lastFocus = document.activeElement;
+        S.modal = type;
+        S.modalBusy = false;
+        S.modalError = null;
+        S.modalResult = null;
+        S.installConfirm = false;
+        renderModal();
+    }
+
+    function closeModal() {
+        if (S.modalBusy) return;
+        S.modal = null;
+        S.modalError = null;
+        S.modalResult = null;
+        S.installConfirm = false;
+        renderModal();
+        if (S.lastFocus && typeof S.lastFocus.focus === 'function') {
+            try { S.lastFocus.focus(); } catch (e) { /* ignore */ }
+        }
+    }
+
+    // ------------------------------------------------------------------ 交互
+
+    function onRootClick(event) {
+        var target = event.target.closest ? event.target.closest('[data-oc-action]') : null;
+        if (!target) return;
+        var action = target.getAttribute('data-oc-action');
+        if (action === 'refresh') refresh();
+        else if (action === 'install') openModal('install');
+        else if (action === 'save') openModal('save');
+        else if (action === 'save-ha') openModal('save-ha');
+        else if (action === 'reload') reloadSelected();
+        else if (action === 'open-pairing') openModal('pairing');
+        else if (action === 'open-integrations') {
+            window.open(window.location.origin + '/config/integrations/dashboard', '_blank', 'noopener');
+        } else if (action === 'dismiss-result') {
+            S.lastResult = null;
+            render();
+        }
+    }
+
+    function onRootChange(event) {
+        var target = event.target;
+        if (!target || !target.getAttribute) return;
+        var kind = target.getAttribute('data-oc-change');
+        if (kind === 'enabled') {
+            setEnabled(target.checked);
+        } else if (kind === 'gateway') {
+            S.selectedEntryId = target.value;
+            S.selected.clear();
+            S.haSelected.clear();
+            render();
+        } else if (kind === 'select') {
+            var entityId = target.getAttribute('data-entity-id');
+            if (!entityId) return;
+            var selectedOpener = openerById(entityId);
+            if (target.checked && S.model === '2QKP' && selectedOpener && !selectedOpener.tilt_capable) {
+                target.checked = false;
+                toast('2QKP 只适用于带内倒的 5005 机型，该开窗器没有内倒按钮', 'warn');
+                return;
+            }
+            if (target.checked) S.selected.add(entityId); else S.selected.delete(entityId);
+            updateSelectionUi();
+        } else if (kind === 'ha-select') {
+            var haEntityId = target.getAttribute('data-ha-entity-id');
+            if (!haEntityId) return;
+            if (target.checked) S.haSelected.add(haEntityId); else S.haSelected.delete(haEntityId);
+            updateHaSelectionUi();
+        } else if (kind === 'model') {
+            S.model = target.value || '9MY5';
+            if (S.model === '2QKP') {
+                Array.from(S.selected).forEach(function (entityId) {
+                    var item = openerById(entityId);
+                    if (!item || !item.tilt_capable) S.selected.delete(entityId);
+                });
+            }
+            render();
+        }
+    }
+
+    function onModalClick(event) {
+        var target = event.target.closest ? event.target.closest('[data-oc-action]') : null;
+        if (!target) return;
+        var action = target.getAttribute('data-oc-action');
+        if (action === 'close-modal') closeModal();
+        else if (action === 'confirm-save') confirmSave();
+        else if (action === 'confirm-save-ha') confirmSaveHa();
+        else if (action === 'confirm-install') confirmInstall();
+        else if (action === 'open-integrations') {
+            window.open(window.location.origin + '/config/integrations/dashboard', '_blank', 'noopener');
+        }
+    }
+
+    function onModalChange(event) {
+        var target = event.target;
+        if (!target || !target.getAttribute) return;
+        if (target.getAttribute('data-oc-change') === 'install-confirm') {
+            S.installConfirm = !!target.checked;
+            var button = document.querySelector('#ocModalRoot [data-oc-action="confirm-install"]');
+            if (button) button.disabled = S.modalBusy || !S.installConfirm;
+        }
+    }
+
+    // ------------------------------------------------------------------ 页签
+
+    function switchTab(tab) {
+        var isHuawei = tab === 'huawei';
+        document.body.classList.toggle('tab-huawei', isHuawei);
+        var panel = document.getElementById('huaweiPanel');
+        if (panel) panel.hidden = !isHuawei;
+        var homeTab = document.getElementById('tabHome');
+        var huaweiTab = document.getElementById('tabHuawei');
+        if (homeTab) {
+            homeTab.classList.toggle('active', !isHuawei);
+            homeTab.setAttribute('aria-selected', isHuawei ? 'false' : 'true');
+        }
+        if (huaweiTab) {
+            huaweiTab.classList.toggle('active', isHuawei);
+            huaweiTab.setAttribute('aria-selected', isHuawei ? 'true' : 'false');
+        }
+        if (isHuawei && !S.status && !S.loading) refresh();
+    }
+
+    function init() {
+        if (S.initialized) return;
+        S.initialized = true;
+        var host = document.createElement('div');
+        host.id = 'ocModalRoot';
+        host.className = 'oc-modal-root';
+        host.hidden = true;
+        document.body.appendChild(host);
+        var root = document.getElementById('huaweiRoot');
+        if (root) {
+            root.addEventListener('click', onRootClick);
+            root.addEventListener('change', onRootChange);
+        }
+        host.addEventListener('click', onModalClick);
+        host.addEventListener('change', onModalChange);
+        var homeTab = document.getElementById('tabHome');
+        var huaweiTab = document.getElementById('tabHuawei');
+        if (homeTab) homeTab.addEventListener('click', function () { switchTab('home'); });
+        if (huaweiTab) huaweiTab.addEventListener('click', function () { switchTab('huawei'); });
+        document.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape' && S.modal && !S.modalBusy) closeModal();
+        });
+    }
+
+    window.HuaweiLife = { init: init, refresh: refresh, switchTab: switchTab };
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+})();

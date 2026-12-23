@@ -470,6 +470,19 @@ server {
         add_header Cache-Control "no-store" always;
     }
 
+    # 华为智慧生活桥接助手 — 容器内 127.0.0.1:10999（run.sh 看门狗拉起）。
+    # 助手只写 OneConnect Bridge 的 mapping.yaml 并调它的重载按钮；POST 需带
+    # X-Huijian-UI: 1（助手侧校验，挡跨站；nginx 不剥这个请求头）。
+    # 超时放宽：重载按钮要等云端注册往返（实测数秒，最长约 30s+）。
+    location /api/oneconnect/ {
+        proxy_pass http://127.0.0.1:10999/;
+        proxy_set_header Host 127.0.0.1;
+        proxy_set_header Accept "application/json";
+        proxy_read_timeout 180s;
+        proxy_connect_timeout 5s;
+        add_header Cache-Control "no-store" always;
+    }
+
     # v1.6.3：删除 /api/supervisor/ 死代理。Supervisor 安全设计禁止插件经 API
     # 自我更新（/addons/self/update 恒 403，2026-08-27 实测定案），Web UI
     # 自 v1.5.3 起零调用；留着只是把一个带完整 Supervisor token 的通道
@@ -1385,6 +1398,40 @@ if [ "${FAST_DISCOVERY}" = "true" ] && [ -f /usr/bin/gateway_discovery_proxy.py 
     fi
 else
     echo "[发现代理] fast_auto_discovery 关闭或脚本缺失——仅传统发现（需先有待配置条目）"
+fi
+
+# =============================================================================
+# 华为智慧生活桥接助手（OneConnect Bridge mapping 读写 + 重载按钮）
+# =============================================================================
+# 只监听 127.0.0.1:10999，由 nginx /api/oneconnect/ 反代；不碰 LoRa/MQTT。
+# HA Core API 用 with-contenv 注入的 SUPERVISOR_TOKEN（环境变量，不进 argv）。
+# 异常退出按 5s→10s→…→600s 退避重启；正常退出（RC=0）不再拉起。
+if [ -f /usr/bin/oneconnect_bridge_agent.py ] && command -v python3 >/dev/null 2>&1; then
+    (
+        ONECONNECT_RETRY=0
+        while true; do
+            ONECONNECT_RC=0
+            python3 /usr/bin/oneconnect_bridge_agent.py || ONECONNECT_RC=$?
+            if [ "${ONECONNECT_RC}" -eq 0 ]; then
+                echo "[华为智慧生活] 助手正常退出，不再重启"
+                break
+            fi
+            ONECONNECT_RETRY=$((ONECONNECT_RETRY + 1))
+            if [ "${ONECONNECT_RETRY}" -le 1 ]; then
+                ONECONNECT_BACKOFF=5
+            elif [ "${ONECONNECT_RETRY}" -ge 8 ]; then
+                ONECONNECT_BACKOFF=600
+            else
+                ONECONNECT_BACKOFF=$((5 * (1 << (ONECONNECT_RETRY - 1))))
+                if [ "${ONECONNECT_BACKOFF}" -gt 600 ]; then ONECONNECT_BACKOFF=600; fi
+            fi
+            echo "[华为智慧生活] 助手异常退出 (code ${ONECONNECT_RC})，${ONECONNECT_BACKOFF} 秒后重启（第 ${ONECONNECT_RETRY} 次）..."
+            sleep "${ONECONNECT_BACKOFF}"
+        done
+    ) &
+    echo "[华为智慧生活] 助手已启动 (PID: $!)——监听 127.0.0.1:10999"
+else
+    echo "[华为智慧生活] 助手脚本或 python3 不可用，跳过（页签会提示助手不可用）"
 fi
 
 # 等待 Mosquitto 退出并自愈：

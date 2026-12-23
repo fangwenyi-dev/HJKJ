@@ -25,6 +25,7 @@ RUN apk add --no-cache \
     ca-certificates \
     python3 \
     py3-pip \
+    py3-yaml \
     openssl
 
 # zeroconf: 纯 Python mDNS 库，不依赖 D-Bus/avahi（HAOS 端口冲突定案）。
@@ -44,6 +45,16 @@ RUN chmod +x /usr/bin/mdns_publisher.py
 # v1.7.11 快速自动发现代理（run.sh 尾部看门狗拉起，补 HA 零条目时的发现缺口）
 COPY gateway_discovery_proxy.py /usr/bin/gateway_discovery_proxy.py
 RUN chmod +x /usr/bin/gateway_discovery_proxy.py
+
+# 华为智慧生活桥接助手（run.sh 看门狗拉起，监听 127.0.0.1:10999）
+#   * 读写 OneConnect Bridge 文档化的 mapping.yaml、调它的重载按钮；
+#   * 需要 PyYAML（上面 apk 的 py3-yaml，跟随系统 Python）。
+COPY oneconnect_bridge_agent.py /usr/bin/oneconnect_bridge_agent.py
+RUN chmod +x /usr/bin/oneconnect_bridge_agent.py
+
+# OneConnect Bridge 2026.11.27 源码快照（Apache-2.0，见 vendor/oneconnect_bridge/LICENSE
+# 与 UPSTREAM.md）。仅作为「检测到未安装时」的可选内置安装来源；不会自动安装。
+COPY vendor/oneconnect_bridge /usr/share/oneconnect_bridge
 
 # 复制配置文件
 COPY mosquitto.conf /etc/mosquitto/mosquitto.conf
