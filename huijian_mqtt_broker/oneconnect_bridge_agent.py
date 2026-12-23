@@ -164,6 +164,15 @@ def now_stamp() -> str:
     return datetime.now(LOCAL_TZ).strftime("%Y%m%d-%H%M%S")
 
 
+def _child_material_exists(store: Path, child_key: str) -> bool:
+    """Bridge 重载时的文件探活；SMB 上目录被并发删掉会抛 WinError 59，按不存在处理。"""
+
+    try:
+        return (store / "children" / child_key / "material.json").is_file()
+    except OSError:
+        return False
+
+
 def find_config_dir(explicit: str | Path | None = None) -> Path:
     candidates: list[str | Path | None] = [
         explicit,
@@ -1085,7 +1094,7 @@ class OneConnectAgent:
                     pending = [
                         key
                         for key in new_order
-                        if not (store / "children" / key / "material.json").is_file()
+                        if not _child_material_exists(store, key)
                     ]
                     if not pending or time.monotonic() >= deadline:
                         break
@@ -1271,6 +1280,170 @@ class OneConnectAgent:
                 result_extra={"kind": "ha", "templates": templates},
             )
 
+    def remove_mapping(self, entry_id: str, child_key: str) -> dict[str, Any]:
+        """删除慧尖 Web 生成的子设备映射并重载 Bridge（会先备份 mapping）。"""
+
+        if not isinstance(child_key, str) or not child_key:
+            raise AgentError("缺少要删除的子设备键 child_key")
+        child_key = child_key.strip()
+        if not child_key.startswith("huijian_"):
+            raise AgentError(
+                "该子设备不是慧尖 Web 生成的映射（手工条目请在 mapping.yaml 中自行修改）",
+                409,
+                "manual_mapping",
+            )
+        with self._lock:
+            self._require_mutation_allowed()
+            if yaml is None:
+                raise AgentError("助手缺少 PyYAML 依赖，无法读写 mapping.yaml", 500, "no_yaml")
+            entry = self._entry_by_id(entry_id)
+            snapshot = self._snapshot()
+            _, mapping_path = self._gateway_store(entry)
+            if not mapping_path.is_file():
+                raise AgentError("mapping.yaml 尚未生成", 409, "mapping_missing")
+            try:
+                original_text = mapping_path.read_text(encoding="utf-8-sig")
+                mapping = yaml.safe_load(original_text)
+            except Exception as exc:  # noqa: BLE001
+                raise AgentError(f"mapping.yaml 无法解析：{exc}", 409, "mapping_invalid") from exc
+            if not isinstance(mapping, dict) or not isinstance(mapping.get("children"), dict):
+                raise AgentError("mapping.yaml 缺少 children 映射", 409, "mapping_invalid")
+            children: dict[str, Any] = mapping["children"]
+            if child_key not in children:
+                raise AgentError(
+                    f"未找到要删除的子设备映射：{child_key}（可能已被删除）", 404, "not_found"
+                )
+
+            # 优先按文本块删除（保留原注释/手工条目）；找不到完整块时退回整份 YAML 重写。
+            lines = original_text.splitlines(keepends=True)
+            target_line = next(
+                (i for i, line in enumerate(lines) if line.rstrip("\r\n") == f"  {child_key}:"),
+                None,
+            )
+            new_text = ""
+            preserve_comments = False
+            if target_line is not None:
+                end = target_line + 1
+                while end < len(lines):
+                    line = lines[end]
+                    if line.strip() == "" or line.startswith("    ") or line.startswith("\t"):
+                        end += 1
+                    else:
+                        break
+                comment_start = target_line
+                cursor = target_line - 1
+                while cursor >= 0 and lines[cursor].strip() == "":
+                    cursor -= 1
+                if cursor >= 0 and lines[cursor].lstrip().startswith("# --- 慧尖 Web"):
+                    comment_start = cursor
+                candidate = "".join(lines[:comment_start] + lines[end:])
+                try:
+                    check = yaml.safe_load(candidate)
+                except Exception:  # noqa: BLE001
+                    check = None
+                if (
+                    isinstance(check, dict)
+                    and isinstance(check.get("children"), dict)
+                    and child_key not in check["children"]
+                ):
+                    new_text = candidate
+                    preserve_comments = True
+            if not preserve_comments:
+                merged = dict(mapping)
+                merged["children"] = {
+                    key: value for key, value in children.items() if key != child_key
+                }
+                new_text = yaml.safe_dump(
+                    merged, allow_unicode=True, sort_keys=False, default_flow_style=False
+                )
+            try:
+                check = yaml.safe_load(new_text)
+                if not isinstance(check, dict) or child_key in (check.get("children") or {}):
+                    raise ValueError("删除后校验失败")
+            except Exception as exc:  # noqa: BLE001
+                raise AgentError(f"生成的 mapping.yaml 校验失败：{exc}", 500, "mapping_build_failed") from exc
+
+            stamp = now_stamp()
+            backup = mapping_path.with_name(f"mapping.yaml.bak-{stamp}-delete")
+            counter = 1
+            while backup.exists():
+                counter += 1
+                backup = mapping_path.with_name(f"mapping.yaml.bak-{stamp}-delete-{counter}")
+            shutil.copy2(mapping_path, backup)
+            try:
+                atomic_write_text(mapping_path, new_text)
+                verify = yaml.safe_load(mapping_path.read_text(encoding="utf-8"))
+                if not isinstance(verify, dict) or child_key in (verify.get("children") or {}):
+                    raise AgentError("写入后的 mapping.yaml 校验失败", 500, "mapping_write_failed")
+            except Exception:
+                try:
+                    atomic_write_text(mapping_path, original_text)
+                except OSError:
+                    LOGGER.exception("还原 mapping.yaml 失败，备份在 %s", backup)
+                raise
+
+            reload_entity_id = None
+            for gateway in snapshot["gateways"]:
+                if gateway["entry_id"] == entry_id:
+                    reload_entity_id = gateway.get("reload_entity_id")
+                    break
+            reload_result: dict[str, Any] = {"called": False, "ok": False, "error": None}
+            if not reload_entity_id:
+                reload_result["error"] = (
+                    "未找到「重载子设备配置」按钮实体（父网关可能尚未上线）"
+                    "——映射已删除，可在网关上线后重试重载"
+                )
+            else:
+                try:
+                    self.ha.request(
+                        "POST", "/services/button/press", {"entity_id": reload_entity_id}, timeout=90
+                    )
+                    reload_result["called"] = True
+                except AgentError as exc:
+                    reload_result["error"] = exc.message
+            if reload_result["called"]:
+                store, _ = self._gateway_store(entry)
+                deadline = time.monotonic() + max(0.0, self.registration_wait)
+                while True:
+                    removed = not _child_material_exists(store, child_key)
+                    if removed or time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.5)
+                if removed:
+                    reload_result["ok"] = True
+                else:
+                    reload_result["error"] = (
+                        "已触发重载，但子设备资料仍存在（可能还在处理中，或云端删除失败）"
+                    )
+            notifications: list[dict[str, str]] = []
+            try:
+                fresh_states = self._read_states()
+                for entity_id, state in fresh_states.items():
+                    if not entity_id.startswith("persistent_notification."):
+                        continue
+                    attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
+                    title = str(attributes.get("title") or "")
+                    message = str(attributes.get("message") or "")
+                    if "OneConnect" in title or "OneConnect" in message or "子设备配置" in title:
+                        notifications.append({"title": title, "message": message[:600]})
+            except AgentError:
+                pass
+            ok = bool(reload_result["ok"])
+            result = {
+                "ok": ok,
+                "saved": True,
+                "entry_id": entry_id,
+                "gateway_serial": entry["serial"],
+                "removed": child_key,
+                "backup": backup.name,
+                "comments_preserved": preserve_comments,
+                "reload": reload_result,
+                "notifications": notifications,
+            }
+            if not ok:
+                result["error"] = reload_result["error"] or "重载未完成"
+            return result
+
     def _commit_child_plans(
         self,
         entry_id: str,
@@ -1418,7 +1591,7 @@ class OneConnectAgent:
                     pending = [
                         key
                         for key in new_order
-                        if not (store / "children" / key / "material.json").is_file()
+                        if not _child_material_exists(store, key)
                     ]
                     if not pending or time.monotonic() >= deadline:
                         break
@@ -1623,6 +1796,10 @@ class _OneConnectHandler(BaseHTTPRequestHandler):
             elif path == "/ha_mapping":
                 self._send(
                     200, self.agent.save_ha_mapping(body.get("entry_id"), body.get("entity_ids"))
+                )
+            elif path == "/remove_mapping":
+                self._send(
+                    200, self.agent.remove_mapping(body.get("entry_id"), body.get("child_key"))
                 )
             elif path == "/bridge/install":
                 self._send(200, self.agent.install_bridge(body.get("confirm")))

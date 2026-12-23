@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 import urllib.error
 import urllib.request
@@ -366,6 +367,73 @@ def test_ha_devices_and_save_ha_mapping(tmp_path):
     assert product["device_type"] == "119"
     assert product["friendly_name"] == "办公室 射灯"
     assert [s["sid"] for s in product["services"]] == ["switch", "brightness"]
+
+
+def test_remove_mapping_deletes_managed_child_keeps_manual_and_reloads(tmp_path):
+    agent, ha, _config, gateway_dir = build_env(tmp_path)
+    enable(agent)
+    key = agent_mod.managed_child_key("5007343c0003")
+    (gateway_dir / "children" / key).mkdir(parents=True)
+    (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
+    assert agent.save_mapping(ENTRY_ID, [COVER_ID], "2R8R")["ok"] is True
+
+    # The Bridge's reload handler removes the child directory after cloud deletion.
+    ha.on_press = lambda _payload: shutil.rmtree(gateway_dir / "children" / key, ignore_errors=True)
+    result = agent.remove_mapping(ENTRY_ID, key)
+    assert result["ok"] is True
+    assert result["removed"] == key
+    assert result["comments_preserved"] is True
+    text = (gateway_dir / "mapping.yaml").read_text(encoding="utf-8")
+    assert key not in text
+    assert "color_bulb_9mu7" in text
+    assert "# manual comment must survive" in text
+    assert (gateway_dir / result["backup"]).is_file()
+    assert any(
+        method == "POST" and path == "/services/button/press"
+        for method, path, _payload in ha.calls
+    )
+
+
+def test_remove_mapping_rejects_manual_and_unknown_keys(tmp_path):
+    agent, _ha, _config, _gw = build_env(tmp_path)
+    enable(agent)
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.remove_mapping(ENTRY_ID, "color_bulb_9mu7")
+    assert excinfo.value.code == "manual_mapping"
+    with pytest.raises(agent_mod.AgentError) as excinfo2:
+        agent.remove_mapping(ENTRY_ID, "huijian_missing")
+    assert excinfo2.value.code == "not_found"
+
+
+def test_child_material_exists_treats_oserror_as_missing(tmp_path, monkeypatch):
+    def boom(self):
+        raise OSError(59, "unexpected network error")
+
+    monkeypatch.setattr(Path, "is_file", boom)
+    assert agent_mod._child_material_exists(tmp_path, "huijian_opener_x") is False
+
+
+def test_remove_ha_mapping_after_save(tmp_path):
+    agent, ha, _config, gateway_dir = build_env(tmp_path)
+    enable(agent)
+    ha.overview = {
+        "devices": [
+            {
+                "domain": "light", "entity_id": "light.test_lamp", "name": "射灯",
+                "room": "办公室", "type_label": "灯光", "supports_brightness": True,
+                "supports_color_temp": False, "online": True,
+            }
+        ]
+    }
+    key = "huijian_ha_light_test_lamp"
+    (gateway_dir / "children" / key).mkdir(parents=True)
+    (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
+    assert agent.save_ha_mapping(ENTRY_ID, ["light.test_lamp"])["ok"] is True
+    ha.on_press = lambda _payload: shutil.rmtree(gateway_dir / "children" / key, ignore_errors=True)
+    result = agent.remove_mapping(ENTRY_ID, key)
+    assert result["ok"] is True
+    mapping = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))
+    assert key not in mapping["children"]
 
 
 def test_feature_defaults_off_and_readonly_status(tmp_path):

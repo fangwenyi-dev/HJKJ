@@ -3,6 +3,31 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.5.9] - 2026-12-23 · 修复华为页签点不动 + 新增删除映射
+
+- **修复「物模型点不动 / 生成映射按钮点不动」**：根因是「华为智慧生活」
+  网关卡里的 `.dot.dot-online` 在新增 CSS 中没有宽高与 `position: relative`，
+  旧 `.dot-online::after { position:absolute; inset:0 }` 的涟漪伪元素以
+  `.page` 为包含块铺满整页，成为透明的点击拦截层（复选框因 `position: relative`
+  仍可点，radio 和按钮被挡住）。现给 `.oc-gw-head .dot` 明确 9px 尺寸/
+  相对定位并把 `::after` 设为 `pointer-events:none`；真机 HA 页面实测物模型
+  可切换、保存按钮可打开确认弹窗。
+- **删除映射**：开窗器与「其他 HA 设备」的已映射卡片新增“删除映射”按钮，
+  仅对 `huijian_*`（Web 生成）条目开放；手工 mapping 条目拒绝（`manual_mapping`）。
+  确认后备份 mapping → 删除子设备节点（优先按文本块删除并保留注释/手工条目，
+  否则回退 YAML 重写）→ 写后校验 → 调用 Bridge 重载按钮 → 等
+  `children/<key>/material.json` 消失。新增 `POST /api/oneconnect/remove_mapping`。
+- **删除后不再误报 500**：SMB 上 Bridge 删除子设备目录时 `Path.is_file()` 会抛
+  `WinError 59`；新增 `_child_material_exists` 将 `OSError` 视为“不存在”，
+  写映射/注册轮询与删除轮询共用，真机实测删除返回 `ok=true`。
+- **测试**：新增 4 条（删除并备份/保留手工条目、手工/未知 key 拒绝、
+  HA 映射删除、OSError 探活），`tests/test_oneconnect_bridge_agent.py` 22 条；
+  网关全量 2478 passed / 17 条既有 Windows 环境基线红（与变更前失败名一致）。
+  联动复测：`huijian_voice/tests` 3533 passed / 9 skipped；语音金标 dry+real
+  26/26 PASS（#18 因真机房型调整——办公室开窗器已全部迁至展厅——把原硬编码
+  `cover+climate` 改为按 HA 生效区域动态推导办公室现役批量域，仍保留
+  “不得单台射灯伪报全屋”的多域判据）。
+
 ## [2.5.8] - 2026-12-23 · Web 新增「华为智慧生活」页签（OneConnect Bridge 可选接入）
 
 - **新页签**：慧尖 Web 顶部新增「设备总览 / 华为智慧生活」两个主页签。新页签

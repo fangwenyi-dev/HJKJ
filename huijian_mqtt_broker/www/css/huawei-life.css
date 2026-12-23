@@ -225,6 +225,17 @@ body.tab-huawei #roomBar { display: none !important; }
 
 .oc-gw { display: flex; flex-direction: column; gap: 8px; }
 .oc-gw-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+/* 必须自带尺寸/定位：.dot-online::after 是 position:absolute;inset:0 的全页涟漪，
+   若沿用 .status-item .dot 才有的相对定位，伪元素会铺满 .page 拦住 radio/按钮点击。 */
+.oc-gw-head .dot {
+    flex: 0 0 auto;
+    display: inline-block;
+    position: relative;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+}
+.oc-gw-head .dot::after { pointer-events: none; }
 .oc-gw-sn { font-family: "SF Mono", Consolas, Menlo, monospace; font-size: 13px; font-weight: 600; color: var(--text-primary); }
 .oc-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .oc-chip {
@@ -347,6 +358,23 @@ body.tab-huawei #roomBar { display: none !important; }
 .oc-check:disabled { opacity: .45; cursor: not-allowed; }
 .oc-device-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
 .oc-device-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.oc-device-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; flex: 0 0 auto; }
+.oc-link-btn {
+    padding: 2px 9px;
+    min-height: 24px;
+    border-radius: 99px;
+    border: 1px solid rgba(248, 113, 113, .28);
+    background: rgba(248, 113, 113, .07);
+    color: #fca5a5;
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.4;
+    cursor: pointer;
+    transition: background .15s, border-color .15s, color .15s;
+}
+.oc-link-btn:hover { background: rgba(248, 113, 113, .16); border-color: rgba(248, 113, 113, .5); color: #fecaca; }
+.oc-link-btn:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 2px; }
 .oc-device-name { font-size: 13.5px; font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
 .oc-device.is-mapped .oc-device-name { color: var(--text-secondary); }
 .oc-badge {

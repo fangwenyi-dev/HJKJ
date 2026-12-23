@@ -28,6 +28,7 @@
         modalBusy: false,
         modalError: null,
         modalResult: null,
+        deleteTarget: null,
         installConfirm: false,
         justInstalled: false,
         lastFocus: null,
@@ -163,6 +164,17 @@
                     }).join('') +
                 '</div>' +
             '</div>' + hint;
+    }
+
+    function mappingDeleteButtonsHtml(mapped, deviceName) {
+        return (mapped || []).filter(function (m) {
+            return typeof m.key === 'string' && m.key.indexOf('huijian_') === 0;
+        }).map(function (m) {
+            return '<button class="oc-link-btn" type="button" data-oc-action="remove-mapping"' +
+                ' data-entry-id="' + esc(m.entry_id || '') + '"' +
+                ' data-child-key="' + esc(m.key) + '"' +
+                ' data-device-name="' + esc(deviceName || '') + '">删除映射</button>';
+        }).join('');
     }
 
     // ------------------------------------------------------------------ 数据
@@ -329,6 +341,37 @@
             renderModal();
             render();
             updateHaSelectionUi();
+        }
+    }
+
+    async function confirmDelete() {
+        var target = S.deleteTarget;
+        if (!target || !target.key) return;
+        S.busy = true;
+        S.modalBusy = true;
+        S.modalError = null;
+        renderModal();
+        try {
+            var result = await request('remove_mapping', {
+                method: 'POST',
+                body: { entry_id: target.entry_id, child_key: target.key },
+                timeout: 200000,
+            });
+            S.lastResult = null;
+            S.modal = null;
+            S.deleteTarget = null;
+            S.modalBusy = false;
+            S.modalError = null;
+            toast(result.ok ? ('已删除映射：' + (target.name || target.key)) : (result.error || '映射已删除，重载待确认'), result.ok ? 'ok' : 'warn');
+            await refresh();
+        } catch (e) {
+            S.modalBusy = false;
+            S.modalError = e.message || String(e);
+            toast(S.modalError, 'err');
+        } finally {
+            S.busy = false;
+            renderModal();
+            render();
         }
     }
 
@@ -613,16 +656,21 @@
             var position = (item.position === null || item.position === undefined)
                 ? '—' : (item.position + '%');
             var stateText = item.state === 'open' ? '打开' : (item.state === 'closed' ? '关闭' : item.state);
+            var rowTag = isMapped ? 'div' : 'label';
+            var rowClose = isMapped ? '</div>' : '</label>';
             return '' +
-                '<label class="oc-device' + (isMapped ? ' is-mapped' : '') + (checked ? ' is-selected' : '') + '">' +
+                '<' + rowTag + ' class="oc-device' + (isMapped ? ' is-mapped' : '') + (checked ? ' is-selected' : '') + '">' +
                     '<input type="checkbox" class="oc-check" data-oc-change="select" data-entity-id="' + esc(item.entity_id) + '"' +
                         (checked ? ' checked' : '') + ((isMapped || S.busy) ? ' disabled' : '') + '>' +
                     '<span class="oc-device-body">' +
                         '<span class="oc-device-top">' +
                             '<span class="oc-device-name">' + esc(item.name) + '</span>' +
-                            (isMapped
-                                ? '<span class="oc-badge is-mapped">已映射</span>'
-                                : '<span class="oc-badge">可接入</span>') +
+                            '<span class="oc-device-actions">' +
+                                (isMapped
+                                    ? '<span class="oc-badge is-mapped">已映射</span>'
+                                    : '<span class="oc-badge">可接入</span>') +
+                                (isMapped ? mappingDeleteButtonsHtml(item.mapped, item.name) : '') +
+                            '</span>' +
                         '</span>' +
                         '<span class="oc-device-meta"><code>' + esc(item.entity_id) + '</code></span>' +
                         '<span class="oc-device-meta">SN ' + esc(item.device_sn) + ' · ' + esc(stateText) +
@@ -631,7 +679,7 @@
                             (item.tilt_capable ? ' · 支持内倒' : ' · 无内倒控制') + '</span>' +
                         (isMapped ? '<span class="oc-device-meta oc-mapped-to">已写入 ' + esc(mappedInfo) + '</span>' : '') +
                     '</span>' +
-                '</label>';
+                rowClose;
         }).join('');
         var footerNote = '';
         if (mappedDisabled) {
@@ -705,19 +753,24 @@
             var mappedInfo = isMapped ? item.mapped.map(function (m) { return m.key; }).join('、') : '';
             var badge = isMapped ? '<span class="oc-badge is-mapped">已映射</span>'
                 : '<span class="oc-badge">' + esc(item.template_label) + '</span>';
+            var rowTag = isMapped ? 'div' : 'label';
+            var rowClose = isMapped ? '</div>' : '</label>';
             return '' +
-                '<label class="oc-device' + (isMapped ? ' is-mapped' : '') + (checked ? ' is-selected' : '') + '">' +
+                '<' + rowTag + ' class="oc-device' + (isMapped ? ' is-mapped' : '') + (checked ? ' is-selected' : '') + '">' +
                     '<input type="checkbox" class="oc-check" data-oc-change="ha-select" data-ha-entity-id="' + esc(item.entity_id) + '"' +
                         (checked ? ' checked' : '') + ((isMapped || S.busy) ? ' disabled' : '') + '>' +
                     '<span class="oc-device-body">' +
-                        '<span class="oc-device-top"><span class="oc-device-name">' + esc(item.name) + '</span>' + badge + '</span>' +
+                        '<span class="oc-device-top"><span class="oc-device-name">' + esc(item.name) + '</span>' +
+                            '<span class="oc-device-actions">' + badge +
+                                (isMapped ? mappingDeleteButtonsHtml(item.mapped, item.name) : '') +
+                            '</span></span>' +
                         '<span class="oc-device-meta"><code>' + esc(item.entity_id) + '</code></span>' +
                         '<span class="oc-device-meta">' + esc(item.type_label || item.domain) + ' · ' +
                             (item.online ? '在线' : '离线') + ' · 模板 ' + esc(item.template + ' ' + item.template_label) + '</span>' +
                         (item.warning ? '<span class="oc-device-meta oc-warn-inline">' + esc(item.warning) + '</span>' : '') +
                         (isMapped ? '<span class="oc-device-meta oc-mapped-to">已写入 ' + esc(mappedInfo) + '</span>' : '') +
                     '</span>' +
-                '</label>';
+                rowClose;
         }).join('');
         var unsupportedHtml = '';
         if (unsupported.length) {
@@ -896,6 +949,21 @@
                 '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
                 '<button class="btn btn-primary btn-sm" data-oc-action="confirm-save-ha"' + (busy ? ' disabled' : '') + ' data-autofocus>' +
                     (busy ? '处理中…' : '确认写入并重载') + '</button>';
+        } else if (S.modal === 'delete') {
+            var deleteTarget = S.deleteTarget || {};
+            title = '删除华为映射';
+            body = '' +
+                '<p class="oc-p">确认删除 <b>' + esc(deleteTarget.name || '') + '</b> 在华为侧的映射？</p>' +
+                '<div class="oc-note">' +
+                    '<div>· 子设备键：<code>' + esc(deleteTarget.key || '') + '</code></div>' +
+                    '<div>· 只删除 <code>mapping.yaml</code> 中的这个子设备并重载 Bridge；HA 实体/设备不动</div>' +
+                    '<div>· 写入前自动备份原 mapping；重载后 Bridge 会从华为云移除该子设备</div>' +
+                '</div>' + errorHtml +
+                (busy ? '<div class="oc-loading"><span class="oc-spinner"></span>正在删除映射并等待 Bridge 重载…请不要关闭此页面</div>' : '');
+            footer = '' +
+                '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
+                '<button class="btn btn-primary btn-sm" data-oc-action="confirm-delete"' + (busy ? ' disabled' : '') + ' data-autofocus>' +
+                    (busy ? '处理中…' : '确认删除') + '</button>';
         } else if (S.modal === 'install') {
             title = '安装 OneConnect Bridge（内置快照）';
             body = '' +
@@ -960,11 +1028,29 @@
         renderModal();
     }
 
+    function openDeleteModal(button) {
+        if (S.busy) return;
+        var key = button.getAttribute('data-child-key') || '';
+        if (!key) return;
+        S.lastFocus = document.activeElement;
+        S.deleteTarget = {
+            entry_id: button.getAttribute('data-entry-id') || '',
+            key: key,
+            name: button.getAttribute('data-device-name') || key,
+        };
+        S.modal = 'delete';
+        S.modalBusy = false;
+        S.modalError = null;
+        S.modalResult = null;
+        renderModal();
+    }
+
     function closeModal() {
         if (S.modalBusy) return;
         S.modal = null;
         S.modalError = null;
         S.modalResult = null;
+        S.deleteTarget = null;
         S.installConfirm = false;
         renderModal();
         if (S.lastFocus && typeof S.lastFocus.focus === 'function') {
@@ -982,6 +1068,7 @@
         else if (action === 'install') openModal('install');
         else if (action === 'save') openModal('save');
         else if (action === 'save-ha') openModal('save-ha');
+        else if (action === 'remove-mapping') openDeleteModal(target);
         else if (action === 'reload') reloadSelected();
         else if (action === 'open-pairing') openModal('pairing');
         else if (action === 'open-integrations') {
@@ -1038,6 +1125,7 @@
         if (action === 'close-modal') closeModal();
         else if (action === 'confirm-save') confirmSave();
         else if (action === 'confirm-save-ha') confirmSaveHa();
+        else if (action === 'confirm-delete') confirmDelete();
         else if (action === 'confirm-install') confirmInstall();
         else if (action === 'open-integrations') {
             window.open(window.location.origin + '/config/integrations/dashboard', '_blank', 'noopener');
