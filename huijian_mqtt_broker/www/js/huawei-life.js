@@ -1146,20 +1146,31 @@
 
     function switchTab(tab) {
         var isHuawei = tab === 'huawei';
+        var isWeapp = tab === 'weapp';
         document.body.classList.toggle('tab-huawei', isHuawei);
+        document.body.classList.toggle('tab-weapp', isWeapp);
         var panel = document.getElementById('huaweiPanel');
         if (panel) panel.hidden = !isHuawei;
-        var homeTab = document.getElementById('tabHome');
-        var huaweiTab = document.getElementById('tabHuawei');
-        if (homeTab) {
-            homeTab.classList.toggle('active', !isHuawei);
-            homeTab.setAttribute('aria-selected', isHuawei ? 'false' : 'true');
-        }
-        if (huaweiTab) {
-            huaweiTab.classList.toggle('active', isHuawei);
-            huaweiTab.setAttribute('aria-selected', isHuawei ? 'true' : 'false');
-        }
+        var weappPanel = document.getElementById('weappPanel');
+        if (weappPanel) weappPanel.hidden = !isWeapp;
+        [
+            ['tabHome', 'home'],
+            ['tabHuawei', 'huawei'],
+            ['tabWeapp', 'weapp'],
+        ].forEach(function (pair) {
+            var el = document.getElementById(pair[0]);
+            if (!el) return;
+            var active = pair[1] === tab;
+            el.classList.toggle('active', active);
+            el.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
         if (isHuawei && !S.status && !S.loading) refresh();
+        if (isWeapp && typeof window.loadRemoteControl === 'function') {
+            try {
+                var pending = window.loadRemoteControl();
+                if (pending && pending.catch) pending.catch(function () {});
+            } catch (e) { /* hub 暂不可用时保留卡片自己的错误提示 */ }
+        }
     }
 
     function init() {
@@ -1179,8 +1190,10 @@
         host.addEventListener('change', onModalChange);
         var homeTab = document.getElementById('tabHome');
         var huaweiTab = document.getElementById('tabHuawei');
+        var weappTab = document.getElementById('tabWeapp');
         if (homeTab) homeTab.addEventListener('click', function () { switchTab('home'); });
         if (huaweiTab) huaweiTab.addEventListener('click', function () { switchTab('huawei'); });
+        if (weappTab) weappTab.addEventListener('click', function () { switchTab('weapp'); });
         document.addEventListener('keydown', function (event) {
             if (event.key === 'Escape' && S.modal && !S.modalBusy) closeModal();
         });

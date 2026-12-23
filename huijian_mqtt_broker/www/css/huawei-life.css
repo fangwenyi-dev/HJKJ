@@ -574,3 +574,34 @@ body.oc-modal-open { overflow: hidden; }
     .oc-spinner { animation-duration: 2.5s; }
     .oc-modal-panel, .oc-modal-mask { animation: none; }
 }
+
+/* ================= 慧尖助手微信小程序页签（v2.6.0） =================
+   设备总览只保留产品（main 占满整行）；原来右栏的绑定码/二维码/家庭成员/
+   连接信息整体搬到独立页签，今后每接一个平台就新增一个页签 + 面板。 */
+body.tab-weapp #statusCard,
+body.tab-weapp #roomBar,
+body.tab-weapp .layout { display: none !important; }
+.layout { grid-template-columns: minmax(0, 1fr); }
+.weapp-wrap { display: block; }
+.weapp-wrap[hidden] { display: none !important; }
+.weapp-root { display: flex; flex-direction: column; gap: 16px; }
+.weapp-hero {
+    padding: 22px 24px;
+    background: linear-gradient(135deg, rgba(14, 165, 233, .09), rgba(12, 33, 56, .55));
+    border: 1px solid rgba(56, 189, 248, .18);
+}
+.weapp-hero-kicker { font-size: 10px; letter-spacing: .16em; font-weight: 700; color: var(--primary-light); }
+.weapp-hero h2 { margin: 7px 0 8px; font-size: clamp(22px, 3vw, 30px); line-height: 1.15; letter-spacing: -.03em; color: var(--text-primary); }
+.weapp-hero p { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 1.6; }
+.weapp-wrap .rail { position: static; display: grid; grid-template-columns: minmax(0, 390px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.weapp-wrap .rail > #remoteCard { grid-column: 1; grid-row: 1 / span 3; }
+.weapp-wrap .rail > .card:not(#remoteCard),
+.weapp-wrap .rail > details { grid-column: 2; }
+.weapp-wrap .rail > .card { margin-bottom: 0; }
+@media (max-width: 980px) {
+    .weapp-wrap .rail { grid-template-columns: 1fr; }
+    .weapp-wrap .rail > #remoteCard { grid-column: 1; grid-row: auto; }
+    .weapp-wrap .rail > .card:not(#remoteCard),
+    .weapp-wrap .rail > details { grid-column: 1; }
+    .weapp-hero { padding: 18px; }
+}
