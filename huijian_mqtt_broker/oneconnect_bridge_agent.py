@@ -1281,17 +1281,11 @@ class OneConnectAgent:
             )
 
     def remove_mapping(self, entry_id: str, child_key: str) -> dict[str, Any]:
-        """删除慧尖 Web 生成的子设备映射并重载 Bridge（会先备份 mapping）。"""
+        """删除子设备映射并重载 Bridge（含手工/其它平台条目；写前备份）。"""
 
         if not isinstance(child_key, str) or not child_key:
             raise AgentError("缺少要删除的子设备键 child_key")
         child_key = child_key.strip()
-        if not child_key.startswith("huijian_"):
-            raise AgentError(
-                "该子设备不是慧尖 Web 生成的映射（手工条目请在 mapping.yaml 中自行修改）",
-                409,
-                "manual_mapping",
-            )
         with self._lock:
             self._require_mutation_allowed()
             if yaml is None:
@@ -1341,6 +1335,21 @@ class OneConnectAgent:
                     check = yaml.safe_load(candidate)
                 except Exception:  # noqa: BLE001
                     check = None
+                if isinstance(check, dict) and check.get("children") is None:
+                    # 删掉最后一个子设备后 `children:` 会被 YAML 解析成 None，
+                    # Bridge 的 load_enabled_mapping 要求它必须是 dict；显式写 {}。
+                    candidate_lines = candidate.splitlines(keepends=True)
+                    for line_index, line in enumerate(candidate_lines):
+                        if line.rstrip("\r\n") == "children:":
+                            candidate_lines[line_index] = line.replace(
+                                "children:", "children: {}", 1
+                            )
+                            break
+                    candidate = "".join(candidate_lines)
+                    try:
+                        check = yaml.safe_load(candidate)
+                    except Exception:  # noqa: BLE001
+                        check = None
                 if (
                     isinstance(check, dict)
                     and isinstance(check.get("children"), dict)

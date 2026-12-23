@@ -3,6 +3,23 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.6.1] - 2026-12-23 · 修复删除映射只对 Web 生成条目显示
+
+- **根因**：v2.5.9 的删除入口有两处 `huijian_` 前缀限制——前端
+  `mappingDeleteButtonsHtml` 只给 `huijian_*` 渲染按钮、后端 `remove_mapping`
+  也拒绝其它 key。于是 `下1 / 单内倒`（`huijian_opener_*`）有删除按钮，
+  而 `后装平开1` 的历史手工条目 `window_opener_5007` 虽显示“已映射”却没有
+  删除入口；这是保护手工条目的旧限制和“所有已映射都应可删除”不一致。
+- **修复**：前端对所有已映射且 key 非空的条目都渲染“删除映射”；后端移除
+  `huijian_` 前缀拒绝，允许删除 mapping 中实际存在的任意子设备（手工 /
+  Web 生成一视同仁），仍保留确认弹窗、写前备份、文本块删除保留注释/手工条目、
+  写后校验、Bridge 重载与注册资料轮询。删掉最后一个子设备时把 YAML 的
+  `children:` 显式写成 `children: {}`，避免被解析成 `None` 导致 Bridge 配置无效。
+- **测试**：原“拒绝手工 key”用例改为“手工 key 可删除并保留注释”；新增
+  `test_delete_button_is_not_limited_to_huijian_generated_mappings` 钉前端
+  不再按前缀过滤。网关全量 2482 passed / 17 条既有 Windows 基线红；
+  `huijian_voice/tests` 3533 passed / 9 skipped；语音金标 dry+real 26/26 PASS。
+
 ## [2.6.0] - 2026-12-23 · 平台页签化：设备总览只留产品，「慧尖助手微信小程序」独立成栏
 
 - **顶部页签重构**：现有 `设备总览 | 华为智慧生活 Beta | 慧尖助手微信小程序`

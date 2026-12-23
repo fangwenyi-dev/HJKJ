@@ -46,3 +46,11 @@ def test_weapp_tab_switching_and_layout_styles():
     assert ".weapp-wrap[hidden]" in CSS
     assert ".weapp-wrap .rail" in CSS
     assert "grid-template-columns: minmax(0, 390px) minmax(0, 1fr)" in CSS
+
+
+def test_delete_button_is_not_limited_to_huijian_generated_mappings():
+    start = JS.index("function mappingDeleteButtonsHtml")
+    snippet = JS[start:start + 900]
+    assert "indexOf('huijian_')" not in snippet
+    assert "m.key.length > 0" in snippet
+    assert "data-oc-action=\"remove-mapping\"" in snippet

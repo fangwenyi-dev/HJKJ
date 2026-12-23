@@ -394,12 +394,19 @@ def test_remove_mapping_deletes_managed_child_keeps_manual_and_reloads(tmp_path)
     )
 
 
-def test_remove_mapping_rejects_manual_and_unknown_keys(tmp_path):
-    agent, _ha, _config, _gw = build_env(tmp_path)
+def test_remove_mapping_supports_manual_child_and_rejects_unknown(tmp_path):
+    agent, ha, _config, gateway_dir = build_env(tmp_path)
     enable(agent)
-    with pytest.raises(agent_mod.AgentError) as excinfo:
-        agent.remove_mapping(ENTRY_ID, "color_bulb_9mu7")
-    assert excinfo.value.code == "manual_mapping"
+    key = "color_bulb_9mu7"
+    (gateway_dir / "children" / key).mkdir(parents=True)
+    (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
+    ha.on_press = lambda _payload: shutil.rmtree(gateway_dir / "children" / key, ignore_errors=True)
+    result = agent.remove_mapping(ENTRY_ID, key)
+    assert result["ok"] is True
+    assert result["removed"] == key
+    assert result["comments_preserved"] is True
+    mapping = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))
+    assert key not in mapping["children"]
     with pytest.raises(agent_mod.AgentError) as excinfo2:
         agent.remove_mapping(ENTRY_ID, "huijian_missing")
     assert excinfo2.value.code == "not_found"

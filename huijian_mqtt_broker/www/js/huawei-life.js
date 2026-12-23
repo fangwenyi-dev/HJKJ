@@ -168,7 +168,9 @@
 
     function mappingDeleteButtonsHtml(mapped, deviceName) {
         return (mapped || []).filter(function (m) {
-            return typeof m.key === 'string' && m.key.indexOf('huijian_') === 0;
+            // 所有已映射子设备都必须可删除：不仅限慧尖 Web 生成的 huijian_*，
+            // 也要覆盖 window_opener_5007 这类历史手工 mapping 条目。
+            return typeof m.key === 'string' && m.key.length > 0;
         }).map(function (m) {
             return '<button class="oc-link-btn" type="button" data-oc-action="remove-mapping"' +
                 ' data-entry-id="' + esc(m.entry_id || '') + '"' +
