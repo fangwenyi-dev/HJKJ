@@ -45,7 +45,6 @@ class FakeHA:
         if method == "POST" and path == "/config/config_entries/flow":
             return self.flow_user_response
         if method == "POST" and path.startswith("/config/config_entries/flow/"):
-            flow_id = path.rsplit("/", 1)[-1]
             if payload and "include_domains" in payload:
                 return self.flow_pairing_response
             if payload == {}:
