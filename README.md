@@ -126,6 +126,20 @@ LoRa 网关 (MQTT 客户端)
 
 > API Key 只在本次请求中转发给本地助手和 HA 配置流程，页面不保存、不写日志；涂鸦 App 扫码和添加子设备仍需在手机上完成。涂鸦官方桥把 HA `cover` 实体按其规则暴露到涂鸦，慧尖开窗器在涂鸦 App 中的显示/能力以真实账号验收为准。
 
+## Apple Home（HomeKit Bridge）
+
+Web 第 5 个页签「**Apple Home**」通过 Home Assistant 内置 **HomeKit Bridge** 将慧尖开窗器本地接入 Apple 家庭 App / Siri；不内置第三方源码、不需要云账号、不改固件。
+
+1. 打开「Apple Home」页签；若 HA 里还没有 HomeKit Bridge，点「**创建 HomeKit Bridge…**」。
+2. 弹窗选择要同步的域——**默认只勾 `cover`（开窗器）**，可按需增加 light/switch/climate 等 → 确认创建。
+3. 创建成功后页面展示 HomeKit 配对**二维码与 8 位 PIN**（二维码由助手经 HA WebSocket 读取 HomeKit Pairing 通知并回传 SVG 在页内显示）。
+4. 让 iPhone / iPad 与 HA 主机在同一局域网：打开「家庭」App → + → 添加配件 → 扫码或手动输入 PIN，按提示完成。
+5. 已有 HomeKit Bridge 时会直接展示桥名/端口/同步域，**不重复创建**；未包含 `cover` 时页面会提示新建仅含 cover 的桥（或到 HA 集成选项里加 cover）。未配对桥可点「刷新配对通知」/「重发配对通知（仅未配对桥）」。
+
+边界：本地走 HAP/mDNS（HA 主机放行 **UDP 5353** 与桥端口，默认从 TCP 21064 起）；远程/自动化需要 Apple 家庭中枢（HomePod / Apple TV）；Apple 家庭只同步开/关/停/位置（按机型），**内倒、速度、力度、电量不同步**；每桥约 150 个 accessory；HA 开窗器 `device_class=curtain` 在 Apple 家庭显示为窗帘形态。
+
+已有 Bridge 的进阶管理也可在页内完成：**编辑过滤 / 模式…**（bridge/accessory 模式、include/exclude 方式、同步域、实体级 include/exclude 多选）、**刷新/重发配对通知**、**改名…**、**解除配对…**、**删除桥…**。端口由 HA 自动分配，官方接口没有修改入口，因此 Web 只读展示端口；需要自定义端口/实体级高级配置以外的 YAML 选项时应回 HA HomeKit 集成页处理。已配对桥的 Apple 家庭显示名以家庭 App 为准。
+
 ## 小程序局域网直连
 
 微信「慧尖助手」小程序的「LoRa 网关」入口经 mDNS `_mqtt._tcp` 发现本机后，

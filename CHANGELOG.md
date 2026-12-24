@@ -3,6 +3,84 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.6.9] - 2026-12-24 · 新增 Web 第 5 个页签「Apple Home」（HomeKit Bridge）
+
+- **新增「Apple Home」页签**（位于「涂鸦/智能生活」之后）：复用 Home Assistant 内置
+  **HomeKit Bridge**，不内置第三方源码、不需要云账号、不改慧尖固件。
+  - `www/index.html`：`tabApple` + `applePanel`，样式 `apple-home.css`、脚本 `apple-home.js`；
+    `huawei-life.js` 的 `switchTab` 增加 `apple` 分支与 `tabApple` 监听。
+- **新增助手 `apple_home_agent.py`（127.0.0.1:11001）**：
+  - `GET /status`：读取 HA `homekit` 配置条目（合并 `.storage/core.config_entries`
+    的 filter/port 与 REST 条目的 loaded 状态）、列出已有 Bridge；若存在
+    HomeKit Pairing 持久通知则附带 PIN/二维码 data URL。
+  - `GET /openers`：只读列出本机 `window_controller_gateway` 的 cover 实体。
+  - `POST /integration/flow/start`：调用 HA `POST /config/config_entries/flow`
+    （handler=homekit）取 `include_domains` 多选项（返回 value + 中文标签；
+    推荐默认只选 `cover`）。
+  - `POST /integration/create`：提交 `include_domains` → HomeKit 返回 `pairing`
+    步骤（仅展示建议桥名，无输入）→ 助手自动提交空表单 → `create_entry`；
+    等待并解析新的 HomeKit Pairing 通知。
+  - `POST /integration/pairing/refresh`（`reload:true` 可调用
+    `homekit.reload` 重发未配对桥通知）；`POST /integration/flow/cancel`。
+  - **HA WebSocket 最小客户端（纯标准库）**：连接 `<ha base>/websocket`
+       （普通 HA 用 `<base>/websocket`；Supervisor 用 `ws://supervisor/core/websocket`），auth 后调用
+    `persistent_notification/get`；支持 ping/pong、分片与超时。
+  - 解析通知：PIN（`### 123-45-678`）与 `/api/homekit/pairingqr?{entry_id}-{secret}`；
+    使用 SUPERVISOR_TOKEN 下载 SVG，转 `data:image/svg+xml;base64,...` 回给页面，
+    **不写日志/不落盘/不回传 secret URL**。
+  - nginx `location /api/apple-home/`（run.sh 与 ingress.conf 各一份）、run.sh
+    看门狗（5s→10s→…→600s 退避）、Dockerfile COPY `apple_home_agent.py`。
+- **Web 页面（`apple-home.js` + `apple-home.css`）**：
+  - 无 Bridge：说明能力/边界，点「**创建 HomeKit Bridge…**」→ 域多选弹窗
+    （默认只勾 `cover`，可加 light/switch/climate…）→ 自动创建桥；成功后页内
+    **配对弹窗展示 HomeKit 原始 SVG 二维码（`<img>` 本地显示）与 PIN**，并给
+    iPhone「家庭」App 步骤。
+  - 已有 Bridge（现场就是）：直接展示桥名/端口/状态/同步域，**不重复创建**；
+    已含 cover 显示徽标；未含 cover 给出警告 + 「新建仅含 cover 的 Bridge…」
+    入口；未配对桥有「刷新配对通知」「重发配对通知（仅未配对桥）」按钮；
+    已配对桥无通知时提示正常，不会伪造二维码。
+  - 列出本机慧尖开窗器；说明边界：本地 HAP/mDNS、远程/自动化需 Apple 家庭
+    中枢、Apple 家庭仅开/关/停/位置（内倒/速度/力度/电量不同步）、
+    每桥约 150 accessory、UDP 5353 + 桥端口、HA cover `device_class=curtain`
+    在 Apple 家庭显示为窗帘形态。
+  - README 根仓与加载项 README 新增 Apple Home 说明。版本统一升 **2.6.9**。
+- **修复：OneConnect/Tuya 一键添加在 HA 尚未加载集成时报 HTTP 404 `Invalid handler specified`**。
+  根因：`bridge.installed` 只代表 manifest 文件存在，不代表 HA 进程已加载该自定义集成。
+  刚安装/同步 Bridge 快照后未重启 HA（或组件加载失败）时，页面仍显示可点的
+  「一键添加集成」，POST config_entries/flow 得到 404，界面直接暴露原始错误。
+  修复：
+  - `oneconnect_bridge_agent.py` / `tuya_cloud_agent.py` 的 `status().bridge` 新增
+    `config_flow_ready` / `config_flow_error`：通过 HA
+    `GET /config/config_entries/flow_handlers` 确认当前进程是否已识别该 handler。
+  - 未加载时 Web 隐藏「一键添加」按钮，显示「请先完整重启 Home Assistant，再刷新本页」，
+    并提供刷新按钮；`prepare_bridge_integration` / `start_tuya_integration` 也会先检查，
+    并把 Invalid handler / 404 映射为可操作的 `bridge_not_loaded` 提示，不再抛原始 404。
+  - 重启 HA 后 handler 出现，按钮自动恢复。
+- **Apple Home 高级管理（Web 内完成）**：
+  - 新增 options flow 代理 `POST /options/flow/start|advance|cancel`：
+    - 支持 HomeKit Bridge 模式 `bridge/accessory`、`include/exclude` 方式、
+      `domains` 多选、实体级 include/exclude 多选（`accessory` 单实体选择）；
+    - `advance` 在实体步骤后按 schema 默认值自动完成 cameras / climate /
+      bridged_device_triggers 等后续步骤，保存 options（HA 自动重载 HomeKit）；
+    - Web「编辑过滤 / 模式…」弹窗分两步（模式/域 → 选择实体），取消时清理 options flow。
+  - 改名：`POST /integration/rename` 走 HA WebSocket `config_entries/update` 修改条目
+    title（保留 `:端口` 后缀）；端口本身由 HA 自动分配，官方没有修改入口，页面明确只读展示。
+  - 解除配对：`POST /integration/unpair` 读取 `.storage/core.device_registry` 找到
+    `("homekit", entry_id, "homekit.bridge")` 设备，调用 `homekit.unpair`（device_id），
+    解除后等待并返回新的配对二维码。
+  - 删除桥：`POST /integration/delete` 调用 `DELETE /config/config_entries/entry/{entry_id}`；
+    Web 有二次确认并说明 Apple 家庭侧需移除旧桥。
+  - Web 桥卡片显示模式、同步域、实体过滤摘要（包含/排除 N 个实体），新增
+    「编辑过滤 / 模式…」「改名…」「解除配对…」「删除桥…」按钮及确认弹窗。
+  - `status` 读取 options 里的 `filter`（include/exclude entities）与 `mode`。
+- **验证**：网关全量 **2521 passed / 17 failed**（17 条为既有 Windows 基线红，
+  无新增）；语音全量 **3534 passed / 9 skipped**；真实 HA 金标复测
+  **PASS 26 / FAIL 0**；`node --check`（apple-home.js / huawei-life.js）、
+  `py_compile apple_home_agent.py`、`bash -n run.sh`、`compileall` 通过。
+  真实 HA 干跑：HomeKit config flow 返回 28 个域、推荐 `cover`，已取消；
+  `status` 读到现有 `HASS Bridge:21064` loaded（含端口 21064），WebSocket
+  `persistent_notification/get` 通过；真实 Apple 家庭 App 扫码需用户 iPhone 验收。
+
 ## [2.6.8] - 2026-12-24 · 涂鸦 Web 一键添加 Tuya Cloud HA Bridge 集成（API Key → 二维码 → 扫码确认）
 
 - **涂鸦 Web 此前只能安装快照，添加集成要去 HA 设置页**；本版将 Tuya Cloud HA

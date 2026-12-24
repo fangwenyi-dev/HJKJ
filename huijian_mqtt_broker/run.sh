@@ -495,6 +495,18 @@ server {
         add_header Cache-Control "no-store" always;
     }
 
+    # Apple Home 助手 — 容器内 127.0.0.1:11001（run.sh 看门狗拉起）。
+    # 通过 HA config flow 创建 HomeKit Bridge、经 HA WebSocket 读取 HomeKit
+    # Pairing 持久通知并回传二维码/PIN；POST 需带 X-Huijian-UI: 1。
+    location /api/apple-home/ {
+        proxy_pass http://127.0.0.1:11001/;
+        proxy_set_header Host 127.0.0.1;
+        proxy_set_header Accept "application/json";
+        proxy_read_timeout 180s;
+        proxy_connect_timeout 5s;
+        add_header Cache-Control "no-store" always;
+    }
+
     # v1.6.3：删除 /api/supervisor/ 死代理。Supervisor 安全设计禁止插件经 API
     # 自我更新（/addons/self/update 恒 403，2026-08-27 实测定案），Web UI
     # 自 v1.5.3 起零调用；留着只是把一个带完整 Supervisor token 的通道
@@ -1478,6 +1490,39 @@ if [ -f /usr/bin/tuya_cloud_agent.py ] && command -v python3 >/dev/null 2>&1; th
     echo "[涂鸦/智能生活] 助手已启动 (PID: $!)——监听 127.0.0.1:11000"
 else
     echo "[涂鸦/智能生活] 助手脚本或 python3 不可用，跳过（页签会提示助手不可用）"
+fi
+
+# =============================================================================
+# Apple Home 助手（HomeKit Bridge config flow + 配对通知读取）
+# =============================================================================
+# 只监听 127.0.0.1:11001，由 nginx /api/apple-home/ 反代；不碰 LoRa/MQTT。
+# 配对通知经 HA WebSocket 读取；不持久化二维码/PIN；异常退出按 5s→10s→…→600s 退避重启。
+if [ -f /usr/bin/apple_home_agent.py ] && command -v python3 >/dev/null 2>&1; then
+    (
+        APPLE_HOME_RETRY=0
+        while true; do
+            APPLE_HOME_RC=0
+            python3 /usr/bin/apple_home_agent.py || APPLE_HOME_RC=$?
+            if [ "${APPLE_HOME_RC}" -eq 0 ]; then
+                echo "[Apple Home] 助手正常退出，不再重启"
+                break
+            fi
+            APPLE_HOME_RETRY=$((APPLE_HOME_RETRY + 1))
+            if [ "${APPLE_HOME_RETRY}" -le 1 ]; then
+                APPLE_HOME_BACKOFF=5
+            elif [ "${APPLE_HOME_RETRY}" -ge 8 ]; then
+                APPLE_HOME_BACKOFF=600
+            else
+                APPLE_HOME_BACKOFF=$((5 * (1 << (APPLE_HOME_RETRY - 1))))
+                if [ "${APPLE_HOME_BACKOFF}" -gt 600 ]; then APPLE_HOME_BACKOFF=600; fi
+            fi
+            echo "[Apple Home] 助手异常退出 (code ${APPLE_HOME_RC})，${APPLE_HOME_BACKOFF} 秒后重启（第 ${APPLE_HOME_RETRY} 次）..."
+            sleep "${APPLE_HOME_BACKOFF}"
+        done
+    ) &
+    echo "[Apple Home] 助手已启动 (PID: $!)——监听 127.0.0.1:11001"
+else
+    echo "[Apple Home] 助手脚本或 python3 不可用，跳过（页签会提示助手不可用）"
 fi
 
 # 等待 Mosquitto 退出并自愈：

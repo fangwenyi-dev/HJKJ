@@ -323,6 +323,18 @@ class TuyaCloudAgent:
             )
         return entries
 
+    def _config_flow_handlers(self) -> list[str] | None:
+        """返回 HA 当前可用的 config flow handler 列表；读不到返回 None。"""
+        try:
+            handlers = self.ha.request(
+                "GET", "/config/config_entries/flow_handlers", timeout=15
+            )
+        except AgentError:
+            return None
+        if not isinstance(handlers, list):
+            return None
+        return [str(item) for item in handlers if isinstance(item, str)]
+
     # ---- Web 一键添加 Tuya Cloud HA Bridge 集成（HA config flow 代理） ----
 
     def _require_tuya_integration_ready(self) -> None:
@@ -355,6 +367,14 @@ class TuyaCloudAgent:
             raise AgentError(
                 "Tuya Cloud HA Bridge 集成已存在，无需重复添加", 409, "already_configured"
             )
+        handlers = self._config_flow_handlers()
+        if handlers is not None and BRIDGE_DOMAIN not in handlers:
+            raise AgentError(
+                "Home Assistant 还没有加载 Tuya Cloud HA Bridge（config flow handler 不可用）。"
+                "刚安装/同步后必须先完整重启 Home Assistant，再回来点「一键添加」。",
+                409,
+                "bridge_not_loaded",
+            )
         try:
             flow = self.ha.request(
                 "POST",
@@ -363,6 +383,13 @@ class TuyaCloudAgent:
                 timeout=30,
             )
         except AgentError as exc:
+            if "Invalid handler specified" in exc.message or "HTTP 404" in exc.message:
+                raise AgentError(
+                    "Home Assistant 还没有加载 Tuya Cloud HA Bridge（config flow handler 不可用）。"
+                    "刚安装/同步后必须先完整重启 Home Assistant，再回来点「一键添加」。",
+                    409,
+                    "bridge_not_loaded",
+                ) from exc
             raise AgentError(
                 f"启动 Tuya Cloud HA Bridge 配置流程失败：{exc.message}",
                 502,
@@ -577,6 +604,17 @@ class TuyaCloudAgent:
             str(installed_manifest.get("version") or "") if installed_manifest else None
         )
         vendor = self._vendor_info()
+        entries = snapshot["entries"]
+        config_flow_ready = True
+        config_flow_error: str | None = None
+        if installed_manifest is not None and not entries:
+            handlers = self._config_flow_handlers()
+            if handlers is not None and BRIDGE_DOMAIN not in handlers:
+                config_flow_ready = False
+                config_flow_error = (
+                    "Home Assistant 还没有加载 Tuya Cloud HA Bridge（config flow handler 不可用）。"
+                    "刚安装/同步后必须先完整重启 Home Assistant，再回来刷新本页。"
+                )
         return {
             "ok": True,
             "min_ha_version": MIN_HA_VERSION,
@@ -595,7 +633,9 @@ class TuyaCloudAgent:
                     and vendor.get("version")
                     and vendor["version"] != installed_version
                 ),
-                "entries": snapshot["entries"],
+                "config_flow_ready": config_flow_ready,
+                "config_flow_error": config_flow_error,
+                "entries": entries,
             },
         }
 

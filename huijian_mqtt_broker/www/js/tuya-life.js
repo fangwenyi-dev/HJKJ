@@ -360,15 +360,24 @@
 
     function setupCardHtml() {
         var b = S.status.bridge || {};
+        var ready = b.config_flow_ready !== false;
+        var notReady = !ready
+            ? '<div class="oc-warn"><b>Home Assistant 还没有加载 Tuya Cloud HA Bridge。</b> ' +
+                esc(b.config_flow_error || '刚安装/同步后必须先完整重启 Home Assistant，再回来刷新本页。') +
+                '<div class="oc-btnrow"><button class="btn btn-primary btn-sm" data-ty-action="refresh"' + (S.loading ? ' disabled' : '') + '>重启后我已刷新</button></div></div>'
+            : '';
         return '' +
             '<div class="card oc-card">' +
                 '<div class="oc-card-title">第二步 · 一键创建涂鸦虚拟网关</div>' +
                 '<p class="oc-p">Tuya Cloud HA Bridge 已安装' +
-                    (S.justInstalled ? '，但需要先<b>重启 Home Assistant</b> 让它加载' : '') +
-                    '，还没有虚拟网关条目。点下方按钮在本页完成集成添加、API Key 提交和二维码绑定；完成后会自动刷新。</p>' +
+                    (S.justInstalled || !ready ? '，但需要先<b>重启 Home Assistant</b> 让它加载' : '') +
+                    '，还没有虚拟网关条目。' + (ready
+                        ? '点下方按钮在本页完成集成添加、API Key 提交和二维码绑定；完成后会自动刷新。'
+                        : '重启 Home Assistant 前，「一键添加集成」会返回 Invalid handler specified；请先完成重启并刷新本页。') + '</p>' +
+                notReady +
                 setupStepsHtml(false) +
                 '<div class="oc-btnrow">' +
-                    '<button class="btn btn-primary btn-sm" data-ty-action="add-integration"' + ((S.busy || S.loading) ? ' disabled' : '') + '>一键添加 Tuya Cloud HA Bridge 集成…</button>' +
+                    (ready ? '<button class="btn btn-primary btn-sm" data-ty-action="add-integration"' + ((S.busy || S.loading) ? ' disabled' : '') + '>一键添加 Tuya Cloud HA Bridge 集成…</button>' : '') +
                     '<button class="btn btn-ghost btn-sm" data-ty-action="open-integrations">打开 HA 集成页面（备用）</button>' +
                     '<button class="btn btn-ghost btn-sm" data-ty-action="refresh"' + (S.loading ? ' disabled' : '') + '>我已创建，刷新</button>' +
                 '</div>' +

@@ -29,11 +29,14 @@ class FakeHA:
         self.states: dict[str, dict] = {}
         self.calls: list[tuple[str, str, object]] = []
         self.fail_states = False
+        self.flow_handlers = ["tuya_cloud_ha_bridge"]
 
     def request(self, method: str, path: str, payload=None, *, timeout=None):
         self.calls.append((method, path, payload))
         if method == "GET" and path == "/config":
             return {"version": self.version}
+        if method == "GET" and path == "/config/config_entries/flow_handlers":
+            return list(self.flow_handlers)
         if method == "GET" and path == "/states":
             if self.fail_states:
                 raise agent_mod.AgentError("HA 状态接口暂不可用", 502, "ha_api_error")
@@ -286,6 +289,8 @@ def test_tuya_flow_wizard_submits_api_key_shows_qr_and_confirms_bind(tmp_path):
         calls.append((method, path, payload))
         if method == "GET" and path == "/config":
             return {"version": ha.version}
+        if method == "GET" and path == "/config/config_entries/flow_handlers":
+            return ["tuya_cloud_ha_bridge"]
         if method == "POST" and path == "/config/config_entries/flow":
             return {
                 "type": "form", "flow_id": "flow-tuya-1", "handler": "tuya_cloud_ha_bridge",
@@ -356,6 +361,8 @@ def test_tuya_flow_errors_cancel_and_qr_shapes(tmp_path):
         calls.append((method, path, payload))
         if method == "GET" and path == "/config":
             return {"version": ha.version}
+        if method == "GET" and path == "/config/config_entries/flow_handlers":
+            return ["tuya_cloud_ha_bridge"]
         if method == "DELETE":
             return {"message": "Flow aborted"}
         if method == "POST" and path == "/config/config_entries/flow":
@@ -380,6 +387,21 @@ def test_tuya_flow_errors_cancel_and_qr_shapes(tmp_path):
     assert agent_mod._find_qr_value({"type": "qr_code", "name": "qr_code", "config": {"data": "B"}}) == "B"
     assert agent_mod._find_qr_value({"type": "qr_code", "name": "qr_code", "data": "C"}) == "C"
     assert agent_mod._find_qr_value({"type": "string", "name": "api_key"}) is None
+
+
+def test_status_and_start_tuya_report_not_loaded_until_restart(tmp_path):
+    agent, ha, config = build_env(tmp_path)
+    _drop_tuya_entries(config)
+    ha.flow_handlers = []
+    bridge = agent.status()["bridge"]
+    assert bridge["installed"] is True
+    assert bridge["entries"] == []
+    assert bridge["config_flow_ready"] is False
+    assert "重启 Home Assistant" in bridge["config_flow_error"]
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.start_tuya_integration()
+    assert excinfo.value.code == "bridge_not_loaded"
+    assert "重启 Home Assistant" in excinfo.value.message
 
 
 def test_http_health_and_post_requires_ui_header_and_confirm(tmp_path):

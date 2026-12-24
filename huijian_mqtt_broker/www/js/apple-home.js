@@ -1,0 +1,1013 @@
+/*
+ * Apple Home 页签 —— 慧尖开窗器 × Home Assistant 内置 HomeKit Bridge
+ *
+ * 只调用加载项自己的 /api/apple-home/ 助手（nginx 反代到容器 127.0.0.1:11001），
+ * 不直接碰 HA Core，也不在浏览器保存 HomeKit secret/二维码。
+ * 创建桥走 HA config_flow；配对通知与二维码由助手经 HA WebSocket 读取后回传，
+ * 二维码 SVG 以 data URL 在页内显示，不连外部 QR 服务。
+ */
+(function () {
+    'use strict';
+
+    var S = {
+        status: null,
+        openers: null,
+        openersError: null,
+        loading: false,
+        error: null,
+        busy: false,
+        modal: null,          // null | 'add-bridge' | 'pairing' | 'options' | 'rename' | 'danger'
+        modalBusy: false,
+        modalError: null,
+        flowId: null,
+        domainOptions: [],
+        selectedDomains: new Set(),
+        pairing: null,
+        pairingEntry: null,
+        optionEntryId: null,
+        optionFlowId: null,
+        optionStepId: '',
+        optionFields: [],
+        optionValues: {},
+        renameEntryId: null,
+        renameValue: '',
+        dangerAction: null,
+        dangerEntry: null,
+        lastFocus: null,
+        initialized: false,
+    };
+
+    function esc(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+        });
+    }
+
+    function toast(message, type) {
+        if (typeof showToast === 'function') {
+            showToast(message, type || 'ok');
+        } else if (typeof console !== 'undefined') {
+            console.log('[apple-home]', message);
+        }
+    }
+
+    function apiBase() {
+        try {
+            return INGRESS_BASE + 'api/apple-home/';
+        } catch (e) {
+            return window.location.pathname.replace(/\/[^/]*$/, '/') + 'api/apple-home/';
+        }
+    }
+
+    async function request(path, options) {
+        options = options || {};
+        var controller = new AbortController();
+        var timer = setTimeout(function () { controller.abort(); }, options.timeout || 30000);
+        var headers = { 'X-Huijian-UI': '1' };
+        var init = { method: options.method || 'GET', cache: 'no-store', signal: controller.signal, headers: headers };
+        if (options.body) {
+            headers['Content-Type'] = 'application/json';
+            init.body = JSON.stringify(options.body);
+        }
+        try {
+            var response = await fetch(apiBase() + path, init);
+            var data = null;
+            try { data = await response.json(); } catch (e) { data = null; }
+            if (!response.ok) {
+                var message = (data && (data.error || data.message)) || ('请求失败（HTTP ' + response.status + '）');
+                var error = new Error(message);
+                error.status = response.status;
+                error.code = data && data.code;
+                throw error;
+            }
+            return data || { ok: true };
+        } catch (e) {
+            if (e && e.name === 'AbortError') {
+                throw new Error('请求超时，请稍后再试');
+            }
+            throw e;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    // ------------------------------------------------------------------ 数据
+
+    async function refresh() {
+        if (S.loading) return;
+        S.loading = true;
+        S.error = null;
+        render();
+        try {
+            var status = await request('status', { timeout: 30000 });
+            S.status = status;
+            if (status.ha_version_ok && status.homekit_available !== false) {
+                try {
+                    S.openers = await request('openers', { timeout: 25000 });
+                    S.openersError = null;
+                } catch (e) {
+                    S.openers = null;
+                    S.openersError = e.message || String(e);
+                }
+            } else {
+                S.openers = null;
+                S.openersError = null;
+            }
+        } catch (e) {
+            S.error = e.message || String(e);
+        } finally {
+            S.loading = false;
+            render();
+        }
+    }
+
+    function entryById(entryId) {
+        var entries = (S.status && S.status.entries) || [];
+        for (var i = 0; i < entries.length; i++) {
+            if (entries[i].entry_id === entryId) return entries[i];
+        }
+        return null;
+    }
+
+    async function openAddBridge() {
+        if (S.busy || S.modalBusy) return;
+        S.lastFocus = document.activeElement;
+        S.busy = true;
+        S.modal = 'add-bridge';
+        S.modalBusy = true;
+        S.modalError = null;
+        S.flowId = null;
+        S.domainOptions = [];
+        S.selectedDomains = new Set();
+        render();
+        renderModal();
+        try {
+            var result = await request('integration/flow/start', { method: 'POST', body: {}, timeout: 30000 });
+            S.flowId = result.flow_id || '';
+            S.domainOptions = result.options || [];
+            S.selectedDomains = new Set(result.recommended || []);
+        } catch (e) {
+            S.modalError = e.message || String(e);
+        } finally {
+            S.busy = false;
+            S.modalBusy = false;
+            render();
+            renderModal();
+        }
+    }
+
+    async function confirmCreateBridge() {
+        if (S.modalBusy || !S.flowId) return;
+        var domains = Array.from(S.selectedDomains);
+        if (!domains.length) {
+            S.modalError = '请至少选择一个要同步到 Apple Home 的域（推荐只勾 cover 开窗器）';
+            renderModal();
+            return;
+        }
+        S.modalBusy = true;
+        S.modalError = null;
+        renderModal();
+        try {
+            var result = await request('integration/create', {
+                method: 'POST',
+                body: { flow_id: S.flowId, include_domains: domains },
+                timeout: 180000,
+            });
+            S.flowId = null;
+            S.pairing = result.pairing || null;
+            S.pairingEntry = result.entry || null;
+            S.modalBusy = false;
+            if (S.pairing) {
+                S.modal = 'pairing';
+                renderModal();
+                toast('HomeKit Bridge 已创建，请用 iPhone / iPad 的「家庭」App 扫码配对', 'ok');
+                await refresh();
+            } else {
+                S.modal = null;
+                renderModal();
+                toast('HomeKit Bridge 已创建；暂未获取到配对通知，请在桥卡片点「刷新配对通知」', 'warn');
+                await refresh();
+            }
+        } catch (e) {
+            S.modalBusy = false;
+            S.modalError = e.message || String(e);
+        } finally {
+            S.modalBusy = false;
+            renderModal();
+            render();
+        }
+    }
+
+    async function refreshPairing(entryId, reload) {
+        if (S.busy || !entryId) return;
+        S.busy = true;
+        render();
+        try {
+            var result = await request('integration/pairing/refresh', {
+                method: 'POST',
+                body: { entry_id: entryId, reload: !!reload },
+                timeout: 120000,
+            });
+            if (result.pairing) {
+                S.pairing = result.pairing;
+                S.pairingEntry = entryById(entryId) || { entry_id: entryId, title: entryId };
+                S.modal = 'pairing';
+                S.modalBusy = false;
+                S.modalError = null;
+                renderModal();
+                toast('已获取配对二维码，请用 iPhone / iPad 的「家庭」App 扫码', 'ok');
+                await refresh();
+                renderModal();
+            } else {
+                toast(reload
+                    ? '已重载 HomeKit，但没有新的配对通知（该桥可能已经配对）'
+                    : '没有找到配对通知（该桥可能已经配对，或通知已被清理）', 'warn');
+            }
+        } catch (e) {
+            toast(e.message || String(e), 'err');
+        } finally {
+            S.busy = false;
+            render();
+        }
+    }
+
+    // ---- 高级管理：选项（过滤/模式）、改名、解除配对、删除 ----------------
+
+    function optionDefaults(fields) {
+        var values = {};
+        (fields || []).forEach(function (field) {
+            var d = field["default"];
+            if (field.type === 'entity') {
+                if (field.multiple) values[field.name] = Array.isArray(d) ? d.slice() : (d ? [d] : []);
+                else values[field.name] = Array.isArray(d) ? (d[0] || '') : (d || '');
+            } else if (field.type === 'multi_select') {
+                values[field.name] = Array.isArray(d) ? d.slice() : [];
+            } else if (field.type === 'select') {
+                values[field.name] = typeof d === 'string' ? d : '';
+            } else {
+                values[field.name] = d == null ? '' : d;
+            }
+        });
+        return values;
+    }
+
+    function entityLabel(entityId) {
+        var items = (S.openers && S.openers.items) || [];
+        for (var i = 0; i < items.length; i++) {
+            if (items[i].entity_id === entityId) {
+                return (items[i].name || entityId) + ' · ' + entityId;
+            }
+        }
+        return entityId;
+    }
+
+    function optionLabel(field, value) {
+        if (field.name === 'mode') {
+            if (value === 'bridge') return '桥模式（bridge，多配件）';
+            if (value === 'accessory') return '单配件模式（accessory）';
+        }
+        if (field.name === 'include_exclude_mode') {
+            if (value === 'include') return '包含所选的实体（include）';
+            if (value === 'exclude') return '排除所选的实体（exclude）';
+        }
+        var options = field.options || [];
+        for (var i = 0; i < options.length; i++) {
+            if (options[i].value === value) return options[i].label || value;
+        }
+        return value;
+    }
+
+    async function openEditOptions(entryId) {
+        if (S.busy || S.modalBusy) return;
+        S.lastFocus = document.activeElement;
+        S.busy = true;
+        S.modal = 'options';
+        S.modalBusy = true;
+        S.modalError = null;
+        S.optionEntryId = entryId;
+        S.optionFlowId = null;
+        S.optionStepId = '';
+        S.optionFields = [];
+        S.optionValues = {};
+        render();
+        renderModal();
+        try {
+            var result = await request('options/flow/start', {
+                method: 'POST', body: { entry_id: entryId }, timeout: 30000,
+            });
+            S.optionFlowId = result.flow_id || '';
+            S.optionStepId = result.step_id || '';
+            S.optionFields = result.fields || [];
+            S.optionValues = optionDefaults(S.optionFields);
+        } catch (e) {
+            S.modalError = e.message || String(e);
+        } finally {
+            S.busy = false;
+            S.modalBusy = false;
+            render();
+            renderModal();
+        }
+    }
+
+    async function submitOptions() {
+        if (S.modalBusy || !S.optionFlowId || !S.optionStepId) return;
+        var values = {};
+        (S.optionFields || []).forEach(function (field) {
+            var value = S.optionValues[field.name];
+            if (field.type === 'multi_select' || (field.type === 'entity' && field.multiple)) {
+                values[field.name] = Array.isArray(value) ? value.slice() : [];
+            } else {
+                values[field.name] = value == null ? '' : value;
+            }
+        });
+        if (S.optionStepId === 'init' && !values.mode) {
+            S.modalError = '请选择 HomeKit 模式';
+            renderModal();
+            return;
+        }
+        if (S.optionStepId === 'accessory' && !values.entities) {
+            S.modalError = '请选择一个要作为单配件暴露的实体';
+            renderModal();
+            return;
+        }
+        S.modalBusy = true;
+        S.modalError = null;
+        renderModal();
+        try {
+            var result = await request('options/flow/advance', {
+                method: 'POST',
+                body: {
+                    entry_id: S.optionEntryId,
+                    flow_id: S.optionFlowId,
+                    step_id: S.optionStepId,
+                    values: values,
+                },
+                timeout: 30000,
+            });
+            if (result.done) {
+                S.optionFlowId = null;
+                S.optionFields = [];
+                S.optionValues = {};
+                S.modal = null;
+                S.modalBusy = false;
+                toast('HomeKit Bridge 设置已保存；HomeKit 会自动重载', 'ok');
+                await refresh();
+            } else {
+                S.optionStepId = result.step_id || '';
+                S.optionFields = result.fields || [];
+                S.optionValues = optionDefaults(S.optionFields);
+                S.modalBusy = false;
+            }
+        } catch (e) {
+            S.modalBusy = false;
+            S.modalError = e.message || String(e);
+        } finally {
+            S.modalBusy = false;
+            renderModal();
+            render();
+        }
+    }
+
+    function openRenameBridge(entryId) {
+        if (S.busy || S.modalBusy) return;
+        var entry = entryById(entryId);
+        if (!entry) return;
+        S.lastFocus = document.activeElement;
+        S.renameEntryId = entryId;
+        S.renameValue = entry.name || entry.title || '';
+        S.modal = 'rename';
+        S.modalBusy = false;
+        S.modalError = null;
+        renderModal();
+    }
+
+    async function confirmRenameBridge() {
+        if (S.modalBusy || !S.renameEntryId) return;
+        var name = String(S.renameValue || '').trim();
+        if (!name) {
+            S.modalError = '请输入新名称';
+            renderModal();
+            return;
+        }
+        S.modalBusy = true;
+        S.modalError = null;
+        renderModal();
+        try {
+            var result = await request('integration/rename', {
+                method: 'POST',
+                body: { entry_id: S.renameEntryId, name: name },
+                timeout: 30000,
+            });
+            S.modal = null;
+            S.modalBusy = false;
+            toast('桥名称已改为「' + (result.name || name) + '」，HomeKit 会重载', 'ok');
+            await refresh();
+        } catch (e) {
+            S.modalBusy = false;
+            S.modalError = e.message || String(e);
+        } finally {
+            S.modalBusy = false;
+            renderModal();
+            render();
+        }
+    }
+
+    function openDanger(action, entryId) {
+        if (S.busy || S.modalBusy) return;
+        var entry = entryById(entryId);
+        if (!entry) return;
+        S.lastFocus = document.activeElement;
+        S.dangerAction = action;
+        S.dangerEntry = entry;
+        S.modal = 'danger';
+        S.modalBusy = false;
+        S.modalError = null;
+        renderModal();
+    }
+
+    async function confirmDanger() {
+        if (S.modalBusy || !S.dangerAction || !S.dangerEntry) return;
+        var action = S.dangerAction;
+        var entryId = S.dangerEntry.entry_id;
+        S.modalBusy = true;
+        S.modalError = null;
+        renderModal();
+        try {
+            if (action === 'unpair') {
+                var res = await request('integration/unpair', {
+                    method: 'POST', body: { entry_id: entryId }, timeout: 120000,
+                });
+                S.modal = null;
+                S.modalBusy = false;
+                if (res.pairing) {
+                    S.pairing = res.pairing;
+                    S.pairingEntry = entryById(entryId) || { entry_id: entryId, title: entryId };
+                    S.modal = 'pairing';
+                    renderModal();
+                    toast('已解除 Apple 家庭配对，并生成新的配对二维码', 'ok');
+                } else {
+                    toast('已请求解除配对；暂未获取到新配对通知，请点「刷新配对通知」', 'warn');
+                }
+                await refresh();
+            } else if (action === 'delete') {
+                await request('integration/delete', {
+                    method: 'POST', body: { entry_id: entryId }, timeout: 60000,
+                });
+                S.modal = null;
+                S.modalBusy = false;
+                toast('HomeKit Bridge 已删除', 'ok');
+                await refresh();
+            }
+        } catch (e) {
+            S.modalBusy = false;
+            S.modalError = e.message || String(e);
+        } finally {
+            S.modalBusy = false;
+            renderModal();
+            render();
+        }
+    }
+
+    // ------------------------------------------------------------------ 渲染
+
+    function heroHtml() {
+        var s = S.status;
+        var pillClass = 'oc-pill-neutral';
+        var pillText = '检测中';
+        if (s) {
+            if (!s.ha_version_ok) { pillClass = 'oc-pill-warn'; pillText = 'HA 版本不支持'; }
+            else if (s.homekit_available === false) { pillClass = 'oc-pill-warn'; pillText = 'HomeKit 不可用'; }
+            else if ((s.entries || []).length) { pillClass = 'oc-pill-ok'; pillText = '已有 ' + (s.entries || []).length + ' 个桥'; }
+            else { pillClass = 'oc-pill-neutral'; pillText = '可创建桥'; }
+        }
+        return '' +
+            '<div class="card oc-hero">' +
+                '<div class="oc-hero-main">' +
+                    '<div class="oc-eyebrow">APPLE HOME · HOMEKIT BRIDGE</div>' +
+                    '<h2 class="oc-title">Apple Home</h2>' +
+                    '<p class="oc-sub">通过 Home Assistant 内置 HomeKit Bridge，把慧尖开窗器本地接入 Apple 家庭 App / Siri。</p>' +
+                '</div>' +
+                '<span class="oc-pill ' + pillClass + '">' + esc(pillText) + '</span>' +
+            '</div>';
+    }
+
+    function heroBannerHtml() {
+        if (!S.error) return '';
+        return '<div class="oc-warn">读取 Apple Home 状态失败：' + esc(S.error) +
+            ' <button class="btn btn-ghost btn-sm" data-apple-action="refresh">重试</button></div>';
+    }
+
+    function gateHtml() {
+        var s = S.status || {};
+        return '<div class="card oc-card">' +
+            '<div class="oc-card-title">Apple Home</div>' +
+            '<p class="oc-p">HomeKit Bridge 需要 Home Assistant <b>' + esc(s.min_ha_version || '2026.3.0') + '</b> 或更高版本；当前 HA ' +
+            esc(s.ha_version || '未知') + '。</p></div>';
+    }
+
+    function statusCardHtml() {
+        var s = S.status;
+        var entries = s.entries || [];
+        return '' +
+            '<div class="card oc-card">' +
+                '<div class="oc-card-head">' +
+                    '<div class="oc-card-title">Apple Home · 状态</div>' +
+                    '<button class="btn btn-ghost btn-sm" data-apple-action="refresh"' + ((S.busy || S.loading) ? ' disabled' : '') + '>刷新</button>' +
+                '</div>' +
+                '<div class="oc-kv">' +
+                    '<div class="oc-kv-row"><span class="oc-k">Home Assistant</span><span class="oc-v">' + esc(s.ha_version || '未知') +
+                        '<span class="oc-ok">✓ 满足 ≥ ' + esc(s.min_ha_version || '2026.3.0') + '</span></span></div>' +
+                    '<div class="oc-kv-row"><span class="oc-k">HomeKit Bridge</span><span class="oc-v">' +
+                        (s.homekit_available === false ? '<span class="oc-warn-inline">未加载 homekit 组件</span>' : '内置可用') +
+                    '</span></div>' +
+                    '<div class="oc-kv-row"><span class="oc-k">已有 Bridge</span><span class="oc-v">' +
+                        (entries.length ? entries.length + ' 个（成功配对需在家庭 App 完成）' : '尚未创建') + '</span></div>' +
+                '</div>' +
+            '</div>';
+    }
+
+    function onboardingCardHtml() {
+        return '' +
+            '<div class="card oc-card">' +
+                '<div class="oc-card-title">第一步 · 创建 Apple Home Bridge</div>' +
+                '<p class="oc-p">当前 HA 还没有 HomeKit Bridge。点下方按钮会调用 HA 内置 HomeKit 配置流程创建桥，' +
+                    '默认只同步 <b>cover（开窗器）</b>；创建后本页会立即显示配对二维码和 PIN。</p>' +
+                '<ul class="oc-bullets">' +
+                    '<li><b>完全本地</b>：走 HomeKit HAP / mDNS，不用涂鸦、华为云或任何 Apple 账号；断网也可控。</li>' +
+                    '<li><b>远程控制 / 自动化</b>需要 Apple 家庭中枢（HomePod、Apple TV 等）。</li>' +
+                    '<li>Apple 家庭里只同步 <b>开 / 关 / 停 / 位置</b>（按机型能力）；<b>内倒、速度、力度、电量不同步</b>。</li>' +
+                    '<li>Apple 家庭最多约 150 个 accessory；HA 主机需允许 <b>UDP 5353</b> 与桥端口（默认从 TCP 21064 起）。</li>' +
+                '</ul>' +
+                '<div class="oc-btnrow">' +
+                    '<button class="btn btn-primary btn-sm" data-apple-action="add-bridge"' + ((S.busy || S.loading) ? ' disabled' : '') + '>创建 HomeKit Bridge…</button>' +
+                    '<button class="btn btn-ghost btn-sm" data-apple-action="open-integrations">打开 HA 集成页面（备用）</button>' +
+                '</div>' +
+                '<p class="oc-hint">创建后还需要在 iPhone / iPad 的「家庭」App 里扫码添加配件；扫码这一步无法由 Web 代替。</p>' +
+            '</div>';
+    }
+
+    function pairingBlockHtml(pairing, entry) {
+        if (!pairing) return '';
+        var name = (entry && (entry.name || entry.title)) || 'HomeKit Bridge';
+        var pin = pairing.pin || '';
+        var qrHtml = pairing.qr_data_url
+            ? '<div class="apple-qr-center"><img class="apple-qr-img" src="' + esc(pairing.qr_data_url) + '" alt="Apple 家庭配对二维码"></div>'
+            : '<div class="oc-warn">HA 暂未返回二维码图像；请用下面的 PIN 在「家庭」App 里手动输入配对码。</div>';
+        return '' +
+            '<div class="apple-pin-row"><span class="oc-muted">配对码</span>' +
+                '<span class="apple-pin">' + esc(pin || '—') + '</span></div>' +
+            qrHtml +
+            '<ol class="oc-steps">' +
+                '<li><b>同一局域网</b>：让 iPhone / iPad 与 HA 主机连在同一个 Wi-Fi / 局域网（跨 VLAN 需额外放行 mDNS）。</li>' +
+                '<li><b>打开「家庭」App</b>：右上角 + → 添加配件 → 扫描上面的二维码；或选择手动输入配对码，填 <b>' + esc(pin || 'PIN') + '</b>。</li>' +
+                '<li>按提示把 <b>' + esc(name) + '</b> 加入家庭。若提示未找到，确认 HomeKit Bridge 为 loaded，且 HA 主机 UDP 5353 与桥端口可达。</li>' +
+            '</ol>';
+    }
+
+    function bridgesCardHtml() {
+        var entries = (S.status && S.status.entries) || [];
+        var anyCover = entries.some(function (entry) { return entry.covers_included; });
+        var blocks = entries.map(function (entry) {
+            var title = entry.name || entry.title || 'HomeKit Bridge';
+               var domains = entry.include_domains || [];
+               var domainText = domains.length ? domains.join(', ') : '未读取到（旧配置或默认筛选）';
+               var modeText = entry.homekit_mode === 'accessory'
+                   ? '单配件（accessory）'
+                   : (entry.homekit_mode === 'bridge' ? '桥（bridge）' : '未读取（旧配置）');
+               var filterText = (entry.include_entities && entry.include_entities.length)
+                   ? '包含 ' + entry.include_entities.length + ' 个实体'
+                   : ((entry.exclude_entities && entry.exclude_entities.length)
+                       ? '排除 ' + entry.exclude_entities.length + ' 个实体'
+                       : '按域全部');
+            var coverBadge = entry.covers_included
+                ? '<span class="oc-tag">已包含 cover</span>'
+                : '<span class="oc-warn-inline">未包含 cover</span>';
+            var html = '' +
+                '<div class="apple-bridge-block">' +
+                    '<div class="apple-bridge-title"><b>' + esc(title) + '</b>' + coverBadge +
+                        '<span class="oc-muted">' + esc(entry.state || 'unknown') + (entry.port ? ' · 端口 ' + esc(entry.port) : '') + '</span></div>' +
+                    '<div class="oc-kv">' +
+                           '<div class="oc-kv-row"><span class="oc-k">条目</span><span class="oc-v"><code>' + esc(entry.title || '') + '</code></span></div>' +
+                           '<div class="oc-kv-row"><span class="oc-k">同步域</span><span class="oc-v">' + esc(domainText) + '</span></div>' +
+                           '<div class="oc-kv-row"><span class="oc-k">模式</span><span class="oc-v">' + esc(modeText) + '</span></div>' +
+                           '<div class="oc-kv-row"><span class="oc-k">实体过滤</span><span class="oc-v">' + esc(filterText) + '</span></div>' +
+                       '</div>';
+            if (entry.pairing) {
+                html += pairingBlockHtml(entry.pairing, entry);
+            } else {
+                html += '' +
+                    '<div class="apple-bridge-actions">' +
+                        '<button class="btn btn-primary btn-sm" data-apple-action="refresh-pairing" data-entry-id="' + esc(entry.entry_id) + '">刷新配对通知</button>' +
+                        '<button class="btn btn-ghost btn-sm" data-apple-action="reload-pairing" data-entry-id="' + esc(entry.entry_id) + '">重发配对通知（仅未配对桥）</button>' +
+                        '<button class="btn btn-ghost btn-sm" data-apple-action="open-integrations">打开 HA 集成页面</button>' +
+                    '</div>' +
+                       '<p class="oc-hint">只有尚未配对的桥才有配对二维码 / PIN；已配对的桥不会再显示通知。重发会 reload HomeKit 集成，仅对未配对桥有效。</p>';
+               }
+               html += '' +
+                   '<div class="apple-bridge-actions">' +
+                       '<button class="btn btn-ghost btn-sm" data-apple-action="edit-options" data-entry-id="' + esc(entry.entry_id) + '">编辑过滤 / 模式…</button>' +
+                       '<button class="btn btn-ghost btn-sm" data-apple-action="rename" data-entry-id="' + esc(entry.entry_id) + '">改名…</button>' +
+                       '<button class="btn btn-ghost btn-sm" data-apple-action="unpair" data-entry-id="' + esc(entry.entry_id) + '">解除配对…</button>' +
+                       '<button class="btn btn-ghost btn-sm" data-apple-action="delete" data-entry-id="' + esc(entry.entry_id) + '">删除桥…</button>' +
+                   '</div>';
+               html += '</div>';
+            return html;
+        }).join('');
+        var extra = '';
+        if (!anyCover) {
+            extra = '' +
+                '<div class="oc-warn">当前 HomeKit Bridge 的 <code>include_domains</code> 里没有看到 <b>cover</b>；慧尖开窗器不会出现在 Apple 家庭。' +
+                    '可以到 HA 的 HomeKit Bridge 选项里把 cover 加进去，或者新建一个只包含 cover 的专用桥。</div>' +
+                '<div class="oc-btnrow">' +
+                    '<button class="btn btn-primary btn-sm" data-apple-action="add-bridge"' + ((S.busy || S.loading) ? ' disabled' : '') + '>新建仅含 cover 的 Bridge…</button>' +
+                    '<button class="btn btn-ghost btn-sm" data-apple-action="open-integrations">打开 HA 集成页面</button>' +
+                '</div>' +
+                '<p class="oc-hint">新建第二个桥不会修改原桥，Apple 家庭里会多一个桥；端口会由 HA 自动分配下一个空闲端口。</p>';
+        }
+        return '' +
+            '<div class="card oc-card">' +
+                '<div class="oc-card-head">' +
+                    '<div class="oc-card-title">Apple Home Bridge<span class="oc-tag">' + entries.length + ' 个</span></div>' +
+                    '<button class="btn btn-ghost btn-sm" data-apple-action="open-integrations">打开 HA 集成页面</button>' +
+                '</div>' +
+                blocks + extra +
+            '</div>';
+    }
+
+    function openersCardHtml() {
+        if (!S.openers) {
+            return '<div class="card oc-card"><div class="oc-card-title">本机慧尖开窗器</div>' +
+                '<p class="oc-p">' + (S.openersError ? '读取开窗器失败：' + esc(S.openersError) : '正在读取慧尖开窗器…') + '</p></div>';
+        }
+        var items = S.openers.items || [];
+        var rows = items.map(function (item) {
+            var position = (item.position == null) ? '' : ' · 位置 ' + item.position + '%';
+            return '<div class="apple-opener-row"><b>' + esc(item.name || item.entity_id) + '</b>' +
+                '<code>' + esc(item.entity_id) + '</code>' +
+                '<span class="oc-muted">' + esc(item.state || 'unknown') + esc(position) + '</span></div>';
+        }).join('');
+        return '' +
+            '<div class="card oc-card">' +
+                '<div class="oc-card-title">本机慧尖开窗器<span class="oc-tag">' + items.length + ' 台</span></div>' +
+                '<p class="oc-p">以下开窗器都是慧尖集成提供的 <code>cover</code> 实体。只有 HomeKit Bridge 的同步域包含 <b>cover</b> 时，它们才会出现在 Apple 家庭。</p>' +
+                (rows ? '<div class="apple-openers">' + rows + '</div>' : '<div class="oc-empty">没有检测到慧尖开窗器实体。</div>') +
+            '</div>';
+    }
+
+    function boundaryCardHtml() {
+        return '' +
+            '<div class="card oc-card">' +
+                '<div class="oc-card-title">Apple Home 能力边界</div>' +
+                '<ul class="oc-bullets">' +
+                    '<li><b>本地：</b>HAP / mDNS，不用云账号；HA 主机与 iPhone/iPad 需同一局域网，放行 UDP 5353 与桥端口（默认 TCP 21064 起）。</li>' +
+                    '<li><b>远程 / 自动化：</b>需要 Apple 家庭中枢（HomePod / Apple TV）；HA 侧仍可在局域网控制。</li>' +
+                    '<li><b>能力：</b>Apple 家庭只同步开 / 关 / 停 / 位置（按机型）；<b>内倒、速度、力度、电量不同步</b>。</li>' +
+                    '<li><b>形态：</b>慧尖 cover 的 HA device_class 是 <code>curtain</code>，在 Apple 家庭里显示为窗帘形态（不是 Window 配件）；如果你的 homekit 配置没有自定义过滤，这是 HomeKit 的默认映射。</li>' +
+                    '<li><b>规模：</b>每个 HomeKit Bridge 最多约 150 个 accessory；当前本机开窗器 ' + ((S.openers && S.openers.total) || '—') + ' 台。</li>' +
+                '</ul>' +
+                '<p class="oc-hint">HomeKit Bridge 由 Home Assistant 内置集成提供；本页不安装第三方源码、不改慧尖固件。</p>' +
+            '</div>';
+    }
+
+    function render() {
+        var root = document.getElementById('appleRoot');
+        if (!root) return;
+        var html = heroHtml();
+        if (!S.status) {
+            if (S.error) {
+                html += heroBannerHtml();
+            } else {
+                html += '<div class="card oc-card"><div class="oc-loading"><span class="oc-spinner"></span>正在检测 Apple Home / HomeKit Bridge…</div></div>';
+            }
+            root.innerHTML = html;
+            return;
+        }
+        var s = S.status;
+        html += heroBannerHtml();
+        if (!s.ha_version_ok) {
+            html += gateHtml();
+            root.innerHTML = html;
+            return;
+        }
+        html += statusCardHtml();
+        if (s.homekit_available === false) {
+            html += '<div class="card oc-card"><div class="oc-card-title">HomeKit Bridge 不可用</div>' +
+                '<p class="oc-p">当前 HA 的 <code>components</code> 里没有 <code>homekit</code>。请确认 HA 已启用 HomeKit 集成并重启后重试。</p>' +
+                '<div class="oc-btnrow"><button class="btn btn-ghost btn-sm" data-apple-action="refresh">刷新</button>' +
+                '<button class="btn btn-ghost btn-sm" data-apple-action="open-integrations">打开 HA 集成页面</button></div></div>';
+            root.innerHTML = html;
+            return;
+        }
+        var entries = s.entries || [];
+        if (!entries.length) {
+            html += onboardingCardHtml();
+        } else {
+            html += bridgesCardHtml();
+            html += openersCardHtml();
+            html += boundaryCardHtml();
+        }
+        root.innerHTML = html;
+    }
+
+    // ------------------------------------------------------------------ 弹窗
+
+    function optionFieldHtml(field) {
+        var name = field.name;
+        var value = S.optionValues[name];
+        var isArray = field.type === 'multi_select' || (field.type === 'entity' && field.multiple);
+        var selected = isArray ? (Array.isArray(value) ? value : []) : value;
+        if (field.type === 'select' || (field.type === 'entity' && !field.multiple)) {
+            var opts = (field.options || []).map(function (item) {
+                var label = field.type === 'entity'
+                    ? entityLabel(item.value)
+                    : optionLabel(field, item.value);
+                return '<option value="' + esc(item.value) + '"' +
+                    (String(selected) === String(item.value) ? ' selected' : '') + '>' +
+                    esc(label) + '</option>';
+            }).join('');
+            return '<label class="oc-select-row">' +
+                (field.type === 'entity' ? '配件实体' : '') +
+                '<select class="oc-select" data-apple-change="option" data-field-name="' + esc(name) + '">' +
+                    opts + '</select></label>';
+        }
+        if (isArray) {
+            var optsHtml = (field.options || []).map(function (item) {
+                var checked = selected.indexOf(item.value) >= 0;
+                var label = field.type === 'entity' ? entityLabel(item.value) : optionLabel(field, item.value);
+                return '<label class="apple-domain">' +
+                    '<input type="checkbox" data-apple-change="option" data-field-name="' + esc(name) + '"' +
+                    ' value="' + esc(item.value) + '"' + (checked ? ' checked' : '') + '>' +
+                    '<span>' + esc(label) + '</span>' +
+                    (field.type === 'entity' ? '' : '<code>' + esc(item.value) + '</code>') +
+                    '</label>';
+            }).join('');
+            if (!optsHtml) return '<div class="oc-empty">没有可选项目</div>';
+            return '<div class="apple-domain-list">' + optsHtml + '</div>';
+        }
+        return '<input class="oc-select ty-key-input" type="text" data-apple-change="option"' +
+            ' data-field-name="' + esc(name) + '" value="' + esc(selected == null ? '' : String(selected)) + '">';
+    }
+
+    function optionStepHint(step) {
+        if (step === 'init') {
+            return '选择 HomeKit Bridge 的模式、包含/排除方式与同步域。默认桥模式（bridge）会暴露多个配件；accessory 模式只暴露一个实体。';
+        }
+        if (step === 'include') {
+            return '只把下面勾选的实体暴露到 Apple 家庭（未勾选的 cover 等不会出现在家庭 App）。';
+        }
+        if (step === 'exclude') {
+            return '下面勾选的实体不会暴露到 Apple 家庭；其余已选域里的实体会被暴露。';
+        }
+        if (step === 'accessory') {
+            return 'Accessory（单配件）模式只能选择一个实体；它将作为独立配件出现在 Apple 家庭。';
+        }
+        return '';
+    }
+
+    function renderModal() {
+        var host = document.getElementById('apModalRoot');
+        if (!host) return;
+        if (!S.modal) {
+            host.hidden = true;
+            host.innerHTML = '';
+            document.body.classList.remove('oc-modal-open');
+            return;
+        }
+        host.hidden = false;
+        document.body.classList.add('oc-modal-open');
+        var title = '';
+        var body = '';
+        var footer = '';
+        var busy = S.modalBusy;
+        var errorHtml = S.modalError ? '<div class="oc-warn">' + esc(S.modalError) + '</div>' : '';
+
+        if (S.modal === 'add-bridge') {
+            title = '创建 Apple Home Bridge';
+            if (busy) {
+                body = '<p class="oc-p">正在向 Home Assistant 申请 HomeKit Bridge 配置流程并创建桥…</p>' +
+                    '<div class="oc-loading"><span class="oc-spinner"></span>正在创建 HomeKit Bridge，HomeKit 会启动并生成配对通知…</div>';
+                footer = '<button class="btn btn-ghost btn-sm" data-apple-action="close-modal" disabled>取消</button>';
+            } else if (!S.flowId) {
+                body = errorHtml + '<p class="oc-p">未能取得 HomeKit Bridge 配置表单。请确认 HA 已加载 HomeKit 组件后重试。</p>';
+                footer = '<button class="btn btn-ghost btn-sm" data-apple-action="close-modal">取消</button>' +
+                    '<button class="btn btn-primary btn-sm" data-apple-action="add-bridge">重试</button>';
+            } else {
+                var options = (S.domainOptions || []).map(function (item) {
+                    var checked = S.selectedDomains.has(item.value);
+                    return '<label class="apple-domain">' +
+                        '<input type="checkbox" data-apple-change="domain" value="' + esc(item.value) + '"' + (checked ? ' checked' : '') + '>' +
+                        '<span>' + esc(item.label || item.value) + '</span><code>' + esc(item.value) + '</code></label>';
+                }).join('');
+                body = '' +
+                    '<p class="oc-p">HomeKit Bridge 是 HA 内置集成。请选择要同步到 Apple 家庭的域；<b>默认只勾选 cover（开窗器）</b>，可额外勾选灯光、开关、空调等。</p>' +
+                    '<div class="apple-domain-list">' + options + '</div>' +
+                    '<p class="oc-hint">建议只勾选 <b>cover</b>：勾选过多域会让 Apple 家庭出现大量配件，也可能达到每桥约 150 个 accessory 的上限。' +
+                        '创建后 HA 会自动分配下一个空闲端口（默认从 21064 起），本页会显示配对二维码与 PIN。</p>' +
+                    errorHtml;
+                footer = '<button class="btn btn-ghost btn-sm" data-apple-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
+                    '<button class="btn btn-primary btn-sm" data-apple-action="confirm-create-bridge"' + (busy ? ' disabled' : '') + '>创建 HomeKit Bridge 并生成二维码</button>';
+            }
+        } else if (S.modal === 'pairing') {
+            title = 'Apple 家庭 · 扫码配对';
+            body = pairingBlockHtml(S.pairing, S.pairingEntry) +
+                '<p class="oc-hint">若二维码过期或提示未找到，回到主页面点该桥的「刷新配对通知」/「重发配对通知（仅未配对桥）」。配对成功后通知会自动消失。</p>';
+            footer = '<button class="btn btn-primary btn-sm" data-apple-action="close-modal">完成</button>' +
+                '<button class="btn btn-ghost btn-sm" data-apple-action="open-integrations">打开 HA 集成页面</button>';
+        } else if (S.modal === 'options') {
+            var stepTitles = {
+                init: '编辑 HomeKit Bridge：模式与同步域',
+                include: '选择要包含的实体',
+                exclude: '选择要排除的实体',
+                accessory: '选择单配件模式实体',
+            };
+            title = stepTitles[S.optionStepId] || '编辑 HomeKit Bridge 设置';
+            if (busy) {
+                body = '<div class="oc-loading"><span class="oc-spinner"></span>正在保存 HomeKit 设置并等待 HomeKit 重载…</div>';
+                footer = '<button class="btn btn-ghost btn-sm" data-apple-action="close-modal" disabled>取消</button>';
+            } else if (!S.optionFlowId) {
+                body = errorHtml + '<p class="oc-p">未能打开 HomeKit 选项编辑流程，请关闭后重试。</p>';
+                footer = '<button class="btn btn-ghost btn-sm" data-apple-action="close-modal">取消</button>' +
+                    '<button class="btn btn-primary btn-sm" data-apple-action="edit-options" data-entry-id="' + esc(S.optionEntryId || '') + '">重试</button>';
+            } else {
+                var fieldsHtml = (S.optionFields || []).map(function (field) {
+                    return '<div class="apple-option-field">' + optionFieldHtml(field) + '</div>';
+                }).join('');
+                body = '<p class="oc-p">' + esc(optionStepHint(S.optionStepId)) + '</p>' +
+                    (fieldsHtml || '<div class="oc-empty">该步骤没有可编辑字段</div>') +
+                    (S.optionStepId === 'init'
+                        ? '<p class="oc-hint">默认桥模式（bridge）适合大多数场景，会按下方同步域和过滤规则暴露多个配件；accessory 模式只暴露一个配件。端口由 HA 自动分配（当前桥端口见主页桥卡片）。</p>'
+                        : '') +
+                    errorHtml;
+                footer = '<button class="btn btn-ghost btn-sm" data-apple-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
+                    '<button class="btn btn-primary btn-sm" data-apple-action="submit-options"' + (busy ? ' disabled' : '') + '>' +
+                    (S.optionStepId === 'init' ? '下一步：选择实体' : '保存并应用') + '</button>';
+            }
+        } else if (S.modal === 'rename') {
+            var renameEntry = entryById(S.renameEntryId) || {};
+            title = '重命名 HomeKit Bridge';
+            body = '' +
+                '<p class="oc-p">修改 Home Assistant 中该 HomeKit Bridge 的显示名称（实际 HomeKit 配件名以家庭 App 里显示为准）。</p>' +
+                '<label class="oc-p" for="appleRenameInput"><b>新名称</b></label>' +
+                '<input id="appleRenameInput" class="oc-select ty-key-input" type="text" maxlength="80"' +
+                    ' data-apple-change="rename-name" value="' + esc(S.renameValue) + '">' +
+                '<p class="oc-hint">端口 <b>' + esc(renameEntry.port || '') + '</b> 由 HA 自动分配，官方接口不支持在 Web 修改；重载 HomeKit 后新条目名会生效。</p>' +
+                errorHtml;
+            footer = '<button class="btn btn-ghost btn-sm" data-apple-action="close-modal">取消</button>' +
+                '<button class="btn btn-primary btn-sm" data-apple-action="confirm-rename">保存名称</button>';
+        } else if (S.modal === 'danger') {
+            var dangerEntry = S.dangerEntry || {};
+            var dangerName = dangerEntry.name || dangerEntry.title || dangerEntry.entry_id || '';
+            var isDelete = S.dangerAction === 'delete';
+            title = isDelete ? '删除 HomeKit Bridge' : '解除 Apple 家庭配对';
+            body = (isDelete
+                ? '<p class="oc-p">确认删除 HomeKit Bridge <b>' + esc(dangerName) + '</b>？</p>' +
+                    '<ul class="oc-bullets">' +
+                        '<li>会删除 HA 的 HomeKit Bridge 配置条目及其暴露的所有配件。</li>' +
+                        '<li>Apple 家庭里原来添加的桥/配件会失效，需要从家庭 App 移除后重新创建并配对。</li>' +
+                        '<li>此操作不可恢复；不会删除慧尖开窗器实体本身。</li>' +
+                    '</ul>'
+                : '<p class="oc-p">确认解除 HomeKit Bridge <b>' + esc(dangerName) + '</b> 在 Apple 家庭里的配对？</p>' +
+                    '<ul class="oc-bullets">' +
+                        '<li>会清除该桥的所有已配对客户端（iPhone/iPad 的「家庭」App 会失去控制）。</li>' +
+                        '<li>解除后 HA 会重新生成配对二维码；旧的家庭 App 里的桥需要先移除再重新添加。</li>' +
+                        '<li>不会删除 HA 配置条目与慧尖开窗器实体。</li>' +
+                    '</ul>') + errorHtml;
+            footer = '<button class="btn btn-ghost btn-sm" data-apple-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
+                '<button class="btn btn-primary btn-sm" data-apple-action="confirm-danger"' + (busy ? ' disabled' : '') + '>' +
+                (busy ? '处理中…' : (isDelete ? '确认删除桥' : '确认解除配对')) + '</button>';
+        }
+
+        host.innerHTML = '' +
+            '<div class="oc-modal-mask" data-apple-action="close-modal"></div>' +
+            '<div class="oc-modal-panel" role="dialog" aria-modal="true" aria-labelledby="apModalTitle">' +
+                '<div class="oc-modal-head">' +
+                    '<div class="oc-modal-title" id="apModalTitle">' + esc(title) + '</div>' +
+                    '<button class="oc-modal-x" data-apple-action="close-modal" aria-label="关闭"' + (busy ? ' disabled' : '') + '>×</button>' +
+                '</div>' +
+                '<div class="oc-modal-body">' + body + '</div>' +
+                '<div class="oc-modal-foot">' + footer + '</div>' +
+            '</div>';
+    }
+
+    function openIntegrations() {
+        window.open(window.location.origin + '/config/integrations/dashboard', '_blank', 'noopener');
+    }
+
+    function closeModal() {
+        if (S.modalBusy) return;
+        if (S.modal === 'add-bridge' && S.flowId) {
+            var flowId = S.flowId;
+            S.flowId = null;
+            request('integration/flow/cancel', {
+                method: 'POST', body: { flow_id: flowId }, timeout: 10000,
+            }).catch(function () {});
+        }
+        if (S.modal === 'options' && S.optionFlowId) {
+            var optionFlowId = S.optionFlowId;
+            S.optionFlowId = null;
+            request('options/flow/cancel', {
+                method: 'POST', body: { flow_id: optionFlowId }, timeout: 10000,
+            }).catch(function () {});
+        }
+        if (S.modal === 'pairing') {
+            S.pairing = null;
+            S.pairingEntry = null;
+        }
+        S.optionEntryId = null;
+        S.optionStepId = '';
+        S.optionFields = [];
+        S.optionValues = {};
+        S.renameEntryId = null;
+        S.renameValue = '';
+        S.dangerAction = null;
+        S.dangerEntry = null;
+        S.domainOptions = [];
+        S.selectedDomains = new Set();
+        S.modal = null;
+        S.modalError = null;
+        renderModal();
+        if (S.lastFocus && typeof S.lastFocus.focus === 'function') {
+            try { S.lastFocus.focus(); } catch (e) { /* ignore */ }
+        }
+    }
+
+    function onRootClick(event) {
+        var target = event.target.closest ? event.target.closest('[data-apple-action]') : null;
+        if (!target) return;
+        var action = target.getAttribute('data-apple-action');
+        if (action === 'refresh') refresh();
+        else if (action === 'add-bridge') openAddBridge();
+        else if (action === 'edit-options') openEditOptions(target.getAttribute('data-entry-id'));
+        else if (action === 'rename') openRenameBridge(target.getAttribute('data-entry-id'));
+        else if (action === 'unpair') openDanger('unpair', target.getAttribute('data-entry-id'));
+        else if (action === 'delete') openDanger('delete', target.getAttribute('data-entry-id'));
+        else if (action === 'refresh-pairing') refreshPairing(target.getAttribute('data-entry-id'), false);
+        else if (action === 'reload-pairing') refreshPairing(target.getAttribute('data-entry-id'), true);
+        else if (action === 'open-integrations') openIntegrations();
+    }
+
+    function onModalClick(event) {
+        var target = event.target.closest ? event.target.closest('[data-apple-action]') : null;
+        if (!target) return;
+        var action = target.getAttribute('data-apple-action');
+        if (action === 'close-modal') closeModal();
+        else if (action === 'confirm-create-bridge') confirmCreateBridge();
+        else if (action === 'add-bridge') openAddBridge();
+        else if (action === 'edit-options') openEditOptions(target.getAttribute('data-entry-id'));
+        else if (action === 'submit-options') submitOptions();
+        else if (action === 'confirm-rename') confirmRenameBridge();
+        else if (action === 'confirm-danger') confirmDanger();
+        else if (action === 'open-integrations') openIntegrations();
+    }
+
+    function onModalChange(event) {
+        var target = event.target;
+        if (!target || !target.getAttribute) return;
+        if (target.getAttribute('data-apple-change') === 'domain') {
+            if (target.checked) S.selectedDomains.add(target.value);
+            else S.selectedDomains.delete(target.value);
+        } else if (target.getAttribute('data-apple-change') === 'option') {
+            var fieldName = target.getAttribute('data-field-name');
+            var field = (S.optionFields || []).filter(function (item) { return item.name === fieldName; })[0];
+            if (!field) return;
+            if (field.type === 'multi_select' || (field.type === 'entity' && field.multiple)) {
+                var current = Array.isArray(S.optionValues[fieldName]) ? S.optionValues[fieldName].slice() : [];
+                if (target.checked) {
+                    if (current.indexOf(target.value) < 0) current.push(target.value);
+                } else {
+                    current = current.filter(function (value) { return value !== target.value; });
+                }
+                S.optionValues[fieldName] = current;
+            } else {
+                S.optionValues[fieldName] = target.value || '';
+            }
+        } else if (target.getAttribute('data-apple-change') === 'rename-name') {
+            S.renameValue = target.value || '';
+        }
+    }
+
+    function init() {
+        if (S.initialized) return;
+        S.initialized = true;
+        var host = document.createElement('div');
+        host.id = 'apModalRoot';
+        host.className = 'oc-modal-root';
+        host.hidden = true;
+        document.body.appendChild(host);
+        var root = document.getElementById('appleRoot');
+        if (root) root.addEventListener('click', onRootClick);
+        host.addEventListener('click', onModalClick);
+        host.addEventListener('change', onModalChange);
+        document.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape' && S.modal && !S.modalBusy) closeModal();
+        });
+    }
+
+    window.AppleHome = { init: init, refresh: refresh };
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+})();

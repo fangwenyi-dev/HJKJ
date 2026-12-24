@@ -32,11 +32,14 @@ class FakeHA:
         self.overview: dict = {"devices": []}
         self.calls: list[tuple[str, str, object]] = []
         self.on_press = None
+        self.flow_handlers = ["oneconnect_bridge", "homekit", "tuya_cloud_ha_bridge"]
 
     def request(self, method: str, path: str, payload=None, *, timeout=None):
         self.calls.append((method, path, payload))
         if method == "GET" and path == "/config":
             return {"version": self.version}
+        if method == "GET" and path == "/config/config_entries/flow_handlers":
+            return list(self.flow_handlers)
         if method == "GET" and path == "/states":
             return list(self.states.values())
         if method == "GET" and path == "/window_controller_gateway/ha_overview":
@@ -748,6 +751,8 @@ def test_integration_flow_creates_entry_with_lan_interface(tmp_path):
         calls.append((method, path, payload))
         if method == "GET" and path == "/config":
             return {"version": ha.version}
+        if method == "GET" and path == "/config/config_entries/flow_handlers":
+            return ["oneconnect_bridge"]
         if method == "POST" and path == "/config/config_entries/flow":
             return {
                 "type": "form", "flow_id": "flow-1", "handler": "oneconnect_bridge",
@@ -779,14 +784,20 @@ def test_integration_flow_creates_entry_with_lan_interface(tmp_path):
     assert [item["value"] for item in prepared["options"]] == [
         "172.30.232.1", "172.30.32.1", "100.74.29.12", "192.168.1.91",
     ]
-    flow_calls = [c for c in calls if c[1] != "/config"]
+    flow_calls = [
+        c for c in calls
+        if c[1] not in ("/config", "/config/config_entries/flow_handlers")
+    ]
     assert flow_calls[0] == ("POST", "/config/config_entries/flow", {"handler": "oneconnect_bridge"})
 
     completed = agent.complete_bridge_integration("flow-1", "192.168.1.91")
     assert completed["ok"] is True and completed["created"] is True
     assert completed["entry_id"] == "new-entry"
     assert completed["title"] == "NEWSERIAL"
-    flow_calls = [c for c in calls if c[1] != "/config"]
+    flow_calls = [
+        c for c in calls
+        if c[1] not in ("/config", "/config/config_entries/flow_handlers")
+    ]
     assert flow_calls[1] == (
         "POST", "/config/config_entries/flow/flow-1", {"interface_ip": "192.168.1.91"}
     )
@@ -806,6 +817,8 @@ def test_integration_flow_rejects_when_already_added_and_can_cancel(tmp_path):
         calls.append((method, path, payload))
         if method == "GET" and path == "/config":
             return {"version": ha.version}
+        if method == "GET" and path == "/config/config_entries/flow_handlers":
+            return ["oneconnect_bridge"]
         if method == "DELETE":
             return {"message": "Flow aborted"}
         raise AssertionError(f"unexpected HA request: {method} {path}")
@@ -821,6 +834,31 @@ def test_integration_flow_rejects_when_already_added_and_can_cancel(tmp_path):
         agent.complete_bridge_integration("flow-x", "")
     assert excinfo2.value.code == "interface_required"
     assert calls == [("GET", "/config", None)]
+
+
+def test_status_and_add_integration_report_bridge_not_loaded_until_restart(tmp_path):
+    """刚安装快照但 HA 未重启：不能显示可点的“一键添加”，应提示先重启。"""
+    agent, ha, config, _gw = build_env(tmp_path)
+    enable(agent)
+    entries_path = config / ".storage" / "core.config_entries"
+    data = json.loads(entries_path.read_text(encoding="utf-8"))
+    data["data"]["entries"] = [
+        e for e in data["data"]["entries"] if e.get("domain") != "oneconnect_bridge"
+    ]
+    entries_path.write_text(json.dumps(data), encoding="utf-8")
+    ha.flow_handlers = []
+
+    bridge = agent.status()["bridge"]
+    assert bridge["installed"] is True
+    assert bridge["entries"] == []
+    assert bridge["config_flow_ready"] is False
+    assert "重启 Home Assistant" in bridge["config_flow_error"]
+
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.prepare_bridge_integration()
+    assert excinfo.value.code == "bridge_not_loaded"
+    assert "重启 Home Assistant" in excinfo.value.message
+    assert "Invalid handler" not in excinfo.value.message
 
 
 def test_http_get_health_and_post_requires_ui_header(tmp_path):

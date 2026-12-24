@@ -754,6 +754,18 @@ class OneConnectAgent:
             )
         return entries
 
+    def _config_flow_handlers(self) -> list[str] | None:
+        """返回 HA 当前可用的 config flow handler 列表；读不到返回 None。"""
+        try:
+            handlers = self.ha.request(
+                "GET", "/config/config_entries/flow_handlers", timeout=15
+            )
+        except AgentError:
+            return None
+        if not isinstance(handlers, list):
+            return None
+        return [str(item) for item in handlers if isinstance(item, str)]
+
     # ---- 在 Web 里一键添加 OneConnect Bridge 集成 --------------------------
 
     def prepare_bridge_integration(self) -> dict[str, Any]:
@@ -764,6 +776,14 @@ class OneConnectAgent:
             raise AgentError(
                 "OneConnect Bridge 集成已存在，无需重复添加", 409, "already_configured"
             )
+        handlers = self._config_flow_handlers()
+        if handlers is not None and BRIDGE_DOMAIN not in handlers:
+            raise AgentError(
+                "Home Assistant 还没有加载 OneConnect Bridge（config flow handler 不可用）。"
+                "刚安装/同步 Bridge 后必须先完整重启 Home Assistant，再回来点「一键添加」。",
+                409,
+                "bridge_not_loaded",
+            )
         try:
             flow = self.ha.request(
                 "POST",
@@ -772,6 +792,13 @@ class OneConnectAgent:
                 timeout=30,
             )
         except AgentError as exc:
+            if "Invalid handler specified" in exc.message or "HTTP 404" in exc.message:
+                raise AgentError(
+                    "Home Assistant 还没有加载 OneConnect Bridge（config flow handler 不可用）。"
+                    "刚安装/同步 Bridge 后必须先完整重启 Home Assistant，再回来点「一键添加」。",
+                    409,
+                    "bridge_not_loaded",
+                ) from exc
             raise AgentError(
                 f"启动 OneConnect Bridge 配置流程失败：{exc.message}",
                 502,
@@ -1108,6 +1135,17 @@ class OneConnectAgent:
         vendor_matches_installed = bool(
             installed_digest and vendor.get("digest") and installed_digest == vendor["digest"]
         )
+        entries = snapshot["gateways"]
+        config_flow_ready = True
+        config_flow_error: str | None = None
+        if installed_manifest is not None and not entries:
+            handlers = self._config_flow_handlers()
+            if handlers is not None and BRIDGE_DOMAIN not in handlers:
+                config_flow_ready = False
+                config_flow_error = (
+                    "Home Assistant 还没有加载 OneConnect Bridge（config flow handler 不可用）。"
+                    "刚安装/同步 Bridge 后必须先完整重启 Home Assistant，再回来刷新本页。"
+                )
         return {
             "ok": True,
             "enabled": self.is_enabled(),
@@ -1141,7 +1179,9 @@ class OneConnectAgent:
                         or (vendor.get("digest") and not vendor_matches_installed)
                     )
                 ),
-                "entries": snapshot["gateways"],
+                "config_flow_ready": config_flow_ready,
+                "config_flow_error": config_flow_error,
+                "entries": entries,
             },
         }
 

@@ -66,6 +66,13 @@ RUN chmod +x /usr/bin/tuya_cloud_agent.py
 # 与 UPSTREAM.md）。仅作为「检测到未安装时」的可选内置安装来源；不会自动安装。
 COPY vendor/tuya_cloud_ha_bridge /usr/share/tuya_cloud_ha_bridge
 
+# Apple Home 助手（run.sh 看门狗拉起，监听 127.0.0.1:11001）
+#   * 只读 HA 状态/HomeKit 条目与本机慧尖开窗器；
+#   * 经 HA config flow 创建 HomeKit Bridge，经 HA WebSocket 读取配对通知并
+#     回传二维码/PIN（仅内存，不写日志/不落盘）。
+COPY apple_home_agent.py /usr/bin/apple_home_agent.py
+RUN chmod +x /usr/bin/apple_home_agent.py
+
 # 复制配置文件
 COPY mosquitto.conf /etc/mosquitto/mosquitto.conf
 COPY run.sh /run.sh

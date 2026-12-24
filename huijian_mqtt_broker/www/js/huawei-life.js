@@ -651,16 +651,25 @@
 
     function pairingCardHtml() {
         var b = S.status.bridge || {};
+        var ready = b.config_flow_ready !== false;
+        var notReady = !ready
+            ? '<div class="oc-warn"><b>Home Assistant 还没有加载 OneConnect Bridge。</b> ' +
+                esc(b.config_flow_error || '刚安装/同步 Bridge 后必须先完整重启 Home Assistant，再回来刷新本页。') +
+                '<div class="oc-btnrow"><button class="btn btn-primary btn-sm" data-oc-action="refresh"' + (S.loading ? ' disabled' : '') + '>重启后我已刷新</button></div></div>'
+            : '';
         return '' +
             '<div class="card oc-card">' +
                 '<div class="oc-card-title">第一步 · 完成父网关配对</div>' +
-                '<p class="oc-p">OneConnect Bridge 已安装' + (S.justInstalled ? '，但需要先<b>重启 Home Assistant</b> 让它加载' : '，但还没有父网关条目') +
-                    '。可点下方按钮由本页调用 HA 配置流程创建条目（自动选好局域网网卡），然后按配对向导用华为 App 完成配对。</p>' +
-                pairingStepsHtml(false) +
-                '<div class="oc-btnrow">' +
-                    '<button class="btn btn-primary btn-sm" data-oc-action="add-integration"' + ((S.busy || S.loading) ? ' disabled' : '') + '>一键添加 OneConnect Bridge 集成…</button>' +
-                    '<button class="btn btn-ghost btn-sm" data-oc-action="open-integrations">打开 HA 集成页面（备用）</button>' +
-                    '<button class="btn btn-ghost btn-sm" data-oc-action="open-pairing">打开配对向导</button>' +
+                '<p class="oc-p">OneConnect Bridge 已安装' + (S.justInstalled || !ready ? '，但需要先<b>重启 Home Assistant</b> 让它加载' : '，但还没有父网关条目') +
+                    '。' + (ready
+                        ? '可点下方按钮由本页调用 HA 配置流程创建条目（自动选好局域网网卡），然后按配对向导用华为 App 完成配对。'
+                        : '重启 Home Assistant 前，「一键添加集成」会返回 Invalid handler specified；请先完成重启并刷新本页。') + '</p>' +
+                   notReady +
+                   pairingStepsHtml(false) +
+                   '<div class="oc-btnrow">' +
+                       (ready ? '<button class="btn btn-primary btn-sm" data-oc-action="add-integration"' + ((S.busy || S.loading) ? ' disabled' : '') + '>一键添加 OneConnect Bridge 集成…</button>' : '') +
+                       '<button class="btn btn-ghost btn-sm" data-oc-action="open-integrations">打开 HA 集成页面（备用）</button>' +
+                       '<button class="btn btn-ghost btn-sm" data-oc-action="open-pairing">打开配对向导</button>' +
                     '<button class="btn btn-ghost btn-sm" data-oc-action="refresh"' + (S.loading ? ' disabled' : '') + '>我已配对，刷新</button>' +
                 '</div>' +
             '</div>';
@@ -1321,19 +1330,24 @@
         var isHuawei = tab === 'huawei';
         var isWeapp = tab === 'weapp';
         var isTuya = tab === 'tuya';
+        var isApple = tab === 'apple';
         document.body.classList.toggle('tab-huawei', isHuawei);
         document.body.classList.toggle('tab-weapp', isWeapp);
         document.body.classList.toggle('tab-tuya', isTuya);
+        document.body.classList.toggle('tab-apple', isApple);
         var panel = document.getElementById('huaweiPanel');
         if (panel) panel.hidden = !isHuawei;
         var weappPanel = document.getElementById('weappPanel');
         if (weappPanel) weappPanel.hidden = !isWeapp;
         var tuyaPanel = document.getElementById('tuyaPanel');
         if (tuyaPanel) tuyaPanel.hidden = !isTuya;
+        var applePanel = document.getElementById('applePanel');
+        if (applePanel) applePanel.hidden = !isApple;
         [
             ['tabHome', 'home'],
             ['tabHuawei', 'huawei'],
             ['tabTuya', 'tuya'],
+            ['tabApple', 'apple'],
             ['tabWeapp', 'weapp'],
         ].forEach(function (pair) {
             var el = document.getElementById(pair[0]);
@@ -1345,6 +1359,9 @@
         if (isHuawei && !S.status && !S.loading) refresh();
         if (isTuya && window.TuyaLife && typeof window.TuyaLife.refresh === 'function') {
             try { window.TuyaLife.refresh(); } catch (e) { /* 涂鸦助手不可用时保留页内错误提示 */ }
+        }
+        if (isApple && window.AppleHome && typeof window.AppleHome.refresh === 'function') {
+            try { window.AppleHome.refresh(); } catch (e) { /* Apple Home 助手不可用时保留页内错误提示 */ }
         }
         if (isWeapp && typeof window.loadRemoteControl === 'function') {
             try {
@@ -1372,10 +1389,12 @@
         var homeTab = document.getElementById('tabHome');
         var huaweiTab = document.getElementById('tabHuawei');
         var tuyaTab = document.getElementById('tabTuya');
+        var appleTab = document.getElementById('tabApple');
         var weappTab = document.getElementById('tabWeapp');
         if (homeTab) homeTab.addEventListener('click', function () { switchTab('home'); });
         if (huaweiTab) huaweiTab.addEventListener('click', function () { switchTab('huawei'); });
         if (tuyaTab) tuyaTab.addEventListener('click', function () { switchTab('tuya'); });
+        if (appleTab) appleTab.addEventListener('click', function () { switchTab('apple'); });
         if (weappTab) weappTab.addEventListener('click', function () { switchTab('weapp'); });
         document.addEventListener('keydown', function (event) {
             if (event.key === 'Escape' && S.modal && !S.modalBusy) closeModal();
