@@ -7,7 +7,7 @@ import logging
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 
-from .business.adapters import get_service_adapter
+from .business.adapters import get_service_adapter_for
 from .business.models import ChildPlan
 
 
@@ -121,8 +121,9 @@ class HAEntityBridge:
         result: dict[str, dict[str, object]] = {}
         services = {service.service_id: service for service in child.services}
         for binding in child.bindings:
-            data = await get_service_adapter(binding.service_id).read_state(
-                self._hass, services[binding.service_id], binding.entity_ids
+            service = services[binding.service_id]
+            data = await get_service_adapter_for(service).read_state(
+                self._hass, service, binding.entity_ids
             )
             if data:
                 result[binding.service_id] = data
@@ -141,9 +142,7 @@ class HAEntityBridge:
                 service_id,
             )
             return
-        await get_service_adapter(service_id).apply_command(
-            self._hass,
-            next(item for item in child.services if item.service_id == service_id),
-            binding.entity_ids,
-            payload,
+        service = next(item for item in child.services if item.service_id == service_id)
+        await get_service_adapter_for(service).apply_command(
+            self._hass, service, binding.entity_ids, payload
         )

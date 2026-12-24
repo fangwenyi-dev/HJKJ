@@ -7,7 +7,7 @@ import yaml
 
 from ..const import MAX_CHILD_DEVICES_PER_GATEWAY
 from ..storage import is_safe_child_key
-from .adapters import get_service_adapter
+from .adapters import get_service_adapter_for
 from .models import ChildPlan, GatewayPlan, ProductSpec, ServiceBinding, ServiceRef
 
 
@@ -176,12 +176,12 @@ def _parse_services(value: Any, child_key: str) -> tuple[ServiceRef, ...]:
             raise MappingConfigError(f"child {child_key} contains an incomplete service")
         if service_id in service_ids:
             raise MappingConfigError(f"child {child_key} selects service {service_id} twice")
-        try:
-            adapter = get_service_adapter(service_id)
-        except ValueError as error:
-            raise MappingConfigError(f"child {child_key} service {service_id} is not supported") from error
         contract = _parse_contract(raw_service.get("contract"), child_key, service_id)
         service = ServiceRef(service_type, service_id, contract)
+        try:
+            adapter = get_service_adapter_for(service)
+        except ValueError as error:
+            raise MappingConfigError(f"child {child_key} service {service_id} is not supported") from error
         try:
             adapter.validate_service(service)
         except ValueError as error:
@@ -255,9 +255,12 @@ def _validate_service_bindings(
             f"child {child_key} has bindings for unselected services: "
             f"{', '.join(unknown)}"
         )
+    services_by_id = {service.service_id: service for service in services}
     for binding in bindings:
         try:
-            get_service_adapter(binding.service_id).validate_entities(binding.entity_ids)
+            get_service_adapter_for(services_by_id[binding.service_id]).validate_entities(
+                binding.entity_ids
+            )
         except ValueError as error:
             raise MappingConfigError(
                 f"child {child_key} service {binding.service_id} is invalid: {error}"

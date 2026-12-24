@@ -3,6 +3,45 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.6.5] - 2026-12-24 · 2OY9 杜亚外开窗 + virtual 辅服务解锁 H5；下架 2ACW
+
+- **2ACW 下架（根因实证）**：2ACW/2C5R 的华为设备目录 Profile 缺
+  `accessType`、`uriInfo`、`voiceControl`、`autoUpdate`（对照 2R8R/2QKP/2OY9
+  的 `accessType=HARD` + `uriInfo` + H5）。2ACW 映射写入后网关子设备数
+  5→6（14:13:50），Bridge `devInfoSync/statusSync` 成功、无注册报错；但智慧
+  生活 App 不展示（你只在 14:13:48–14:14:15 留了 27 秒，但 Profile 的
+  `accessType=null / uriInfo=null` 使其不是可展示在架模型）。REA 静态分析
+  2ACW H5 bundle（220,851 字节）确认只有 `action`+`opener`、无 mask——
+  所以失败不在 H5 控制逻辑，而在云目录产品档案。`2C5R` 同样残缺，均下架。
+- **Fork 上游：新增 virtual 服务能力**（Apache-2.0 vendor 快照内增量）：
+  - 新增 `business/adapters/huijian_virtual.py`：`contract.virtual` 提供
+    内存级虚拟字段（`switch.on`、`mode.mode`、`travel.length/setLength`）；
+    `read_state` 返回虚拟值，`apply_command` 仅更新内存、不调 HA 服务；
+    reload/重启回落 contract 默认值。
+  - `business/adapters/__init__.py` 新增 `get_service_adapter_for(service)`：
+    contract 含 `virtual` 时优先路由 `huijianVirtual`，否则保持上游
+    `service_id` 查表；`mapping_config.py` / `ha_adapter.py` 的 4 个分派点
+    全部改用它。
+- **2OY9 重新上线**：`PRODUCT_MODELS` 加回 2OY9（prod_id 2OY9 / 02C /
+  manufacturer 012 / model KC1 / protocol_type 6），`build_child_plan` 在
+  action + opener 之外生成 3 个 virtual 服务：
+  `switch.on=1`、`mode.mode=1`、`travel.length=500`（H5 `isActive` 三项
+  全非 0 → 解除 mask）。**不再声明 battery / switchSpeed / torque /
+  openStatus**（语义不等价、参数不对）。
+- **Web/Agent**：2OY9 选项「杜亚外开窗」+ 实验提示；`travel.length` 可填
+  1..5000 毫米（默认 500，`save_mapping(..., travel_length=...)` 已接入 HTTP
+  `/mapping`）；模型选项 9MY5 智控窗帘 + 2OY9 杜亚外开窗；已下架提醒只剩
+  2R8R / 2QKP。2ACW/2C5R 不再可选。
+- **测试**：新增 `tests/test_oneconnect_virtual_adapter.py`（虚拟适配器
+  读写、隔离、非法 contract、分派结构门）；`test_oneconnect_bridge_agent.py`
+  断言 2OY9 生成 action/opener + 三个 virtual 服务、travel 可配置与边界、
+  2ACW/2R8R/2QKP `unknown_model`；9MY5 回归不变。版本统一升 **2.6.5**。
+- **验证**：网关全量 **2500 passed / 17 failed**（17 条为既有 Windows 基线红，
+  无新增）；语音全量 **3534 passed / 9 skipped**；真实 HA 金标复测
+  **PASS 26 / FAIL 0**；`node --check` / `py_compile` 通过。另用隔离的
+  synthetic package 加载 fork 的 `mapping_config`：2OY9 映射校验通过，
+  switch/mode/travel 三个服务确认路由到 `HuijianVirtualServiceAdapter`。
+
 ## [2.6.4] - 2026-12-24 · 修复华为 OEM 物模型「能看见不能控」+ 下架多服务模型 + 新增 2ACW 推窗器
 
 - **现象**：华为智慧生活里能看到 2R8R 承弦 / 2QKP 易慧家 / 2OY9 杜亚三个

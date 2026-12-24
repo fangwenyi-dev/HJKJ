@@ -231,14 +231,15 @@ def test_openers_expose_tilt_and_related_entity_ids(tmp_path):
 
 
 def test_removed_oem_models_are_rejected(tmp_path):
-    """2026-12-24：2R8R / 2QKP / 2OY9 下架，只保留 9MY5 与简化型 02C 2ACW。
+    """2026-12-24：2R8R / 2QKP 与残缺档 2ACW 均不可选。
 
-    根因：OEM H5 面板在 switch/mode/travel 未上报时盖 mask 拦操作，且 OEM
-    电量/档位语义与 HA 不等价（实测参数不对）。不允许旧前端再写这些模型。
+    2R8R/2QKP 的 H5 mask 依赖未满足；2ACW 缺 accessType/uriInfo 云目录
+    字段，注册成功但 App 不展示。2OY9 通过 virtual switch/mode/travel
+    解锁 H5，另行测试。
     """
     agent, _ha, _config, _gateway_dir = build_env(tmp_path)
     enable(agent)
-    for model in ("2R8R", "2QKP", "2OY9"):
+    for model in ("2R8R", "2QKP", "2ACW"):
         with pytest.raises(agent_mod.AgentError) as excinfo:
             agent.save_mapping(ENTRY_ID, [COVER_ID], model)
         assert excinfo.value.code == "unknown_model"
@@ -450,21 +451,21 @@ def test_openers_identified_by_integration_and_unique_id_not_name(tmp_path):
 def test_status_exposes_selectable_product_models(tmp_path):
     agent, _ha, _config, _gw = build_env(tmp_path)
     models = {item["id"]: item for item in agent.status()["models"]}
-    assert set(models) == {"9MY5", "2ACW"}
+    assert set(models) == {"9MY5", "2OY9"}
     assert models["9MY5"]["label"] == "智控窗帘"
     assert models["9MY5"]["exposure"] == "窗帘"
     assert models["9MY5"]["verified"] is True
-    assert models["2ACW"]["label"] == "推窗器"
-    assert models["2ACW"]["exposure"] == "开窗器"
-    assert models["2ACW"]["verified"] is False
+    assert models["2OY9"]["label"] == "杜亚外开窗"
+    assert models["2OY9"]["exposure"] == "开窗器"
+    assert models["2OY9"]["verified"] is False
 
 
-def test_2acw_window_opener_mapping_is_minimal_with_invert_true(tmp_path):
-    """2ACW 推窗器：真正 02C 开窗器类目，只有 action + opener，位置方向 invert。
+def test_2oy9_duya_mapping_adds_virtual_gate_services(tmp_path):
+    """2OY9 杜亚外开窗：action/opener + 虚拟 switch/mode/travel 解锁 H5 mask。
 
-    Profile: deviceTypeId=02C / manufacturerId=6b2 / deviceModel=WP56TS /
-    protocolType=WiFi。上游 opener 适配器文档记录 2ACW 实测需要 invert:true；
-    action 枚举 0=关/1=开/2=停止。不能再夹带 battery/速度/力度等附加服务。
+    H5 isActive 需要 switch.on / mode.mode / travel.length 非 0；慧尖没有
+    等价的 HA 实体，所以这三项用 contract.virtual 提供，不伪造 battery/
+    速度/力度等参数（那些已从映射里删除）。
     """
     agent, _ha, _config, gateway_dir = build_env(tmp_path)
     enable(agent)
@@ -472,31 +473,57 @@ def test_2acw_window_opener_mapping_is_minimal_with_invert_true(tmp_path):
     (gateway_dir / "children" / key).mkdir(parents=True)
     (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
 
-    result = agent.save_mapping(ENTRY_ID, [COVER_ID], "2ACW")
+    result = agent.save_mapping(ENTRY_ID, [COVER_ID], "2OY9")
     assert result["ok"] is True
-    assert result["model"] == "2ACW"
+    assert result["model"] == "2OY9"
     child = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))[
         "children"
     ][key]
     product = child["product"]
-    assert product["prod_id"] == "2ACW"
+    assert product["prod_id"] == "2OY9"
     assert product["sub_prod_id"] == "00"
     assert product["device_type"] == "02C"
-    assert product["manufacturer"] == "6b2"
-    assert product["model"] == "WP56TS"
-    assert product["protocol_type"] == 1
+    assert product["manufacturer"] == "012"
+    assert product["model"] == "KC1"
+    assert product["protocol_type"] == 6
     assert product["setup_type"] == 0
     assert product["known_fields_only"] is False
     services = {service["sid"]: service for service in product["services"]}
-    assert set(services) == {"action", "opener"}
+    assert set(services) == {"action", "opener", "switch", "mode", "travel"}
     assert services["action"]["st"] == "action"
     assert services["action"]["contract"] == {
         "commands": {0: "close", 1: "open", 2: "stop"},
     }
     assert services["opener"]["st"] == "opener"
-    assert services["opener"]["contract"] == {"invert": True}
+    assert services["opener"]["contract"] == {"invert": False}
+    assert services["switch"]["contract"] == {"virtual": {"on": 1}}
+    assert services["mode"]["contract"] == {"virtual": {"mode": 1}}
+    assert services["travel"]["contract"] == {
+        "virtual": {"length": 500, "setLength": 500},
+    }
+    # 不能再夹带之前“参数不对”的 battery / switchSpeed / torque / openStatus
+    assert not ({"battery", "switchSpeed", "torque", "openStatus"} & set(services))
     bindings = {binding["sid"]: binding["entities"] for binding in child["bindings"]}
-    assert bindings == {"action": [COVER_ID], "opener": [COVER_ID]}
+    assert bindings == {
+        "action": [COVER_ID],
+        "opener": [COVER_ID],
+        "switch": [COVER_ID],
+        "mode": [COVER_ID],
+        "travel": [COVER_ID],
+    }
+
+
+def test_2oy9_travel_length_is_configurable_and_bounded():
+    child = agent_mod.build_child_plan(COVER_ID, "下1 开窗器", "2OY9", travel_length=320)
+    travel = next(s for s in child["product"]["services"] if s["sid"] == "travel")
+    assert travel["contract"] == {"virtual": {"length": 320, "setLength": 320}}
+    # 不能是 0 / 负数 / 超范围 / 非数字：0 会让 H5 mask 一直不解除
+    for bad in (0, -1, 5001, "abc", True):
+        with pytest.raises(ValueError):
+            agent_mod.build_child_plan(COVER_ID, "下1 开窗器", "2OY9", travel_length=bad)
+    # 9MY5 无 travel 服务，忽略该参数
+    child9 = agent_mod.build_child_plan(COVER_ID, "测试 开窗器", "9MY5", travel_length=0)
+    assert {s["sid"] for s in child9["product"]["services"]} == {"leftAction", "opener"}
 
 
 def test_default_model_mapping_has_only_action_and_opener(tmp_path):

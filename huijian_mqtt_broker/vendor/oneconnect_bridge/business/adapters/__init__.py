@@ -69,4 +69,21 @@ def get_service_adapter(service_id: str) -> ServiceAdapter:
         raise ValueError(f"unknown Huawei service: {service_id}") from error
 
 
-__all__ = ["get_service_adapter"]
+def get_service_adapter_for(service) -> ServiceAdapter:
+    """Select the adapter for a ServiceRef.
+
+    Huijian extension: a service whose contract declares ``virtual`` is routed
+    to the virtual-state adapter (e.g. switch/mode/travel gates required by an
+    OEM H5 page). Services without ``virtual`` keep the original upstream
+    lookup by service_id, untouched.
+    """
+
+    if service.contract_value("virtual") is not None:
+        try:
+            return _ADAPTERS_BY_SERVICE_ID["huijianVirtual"]
+        except KeyError as error:  # pragma: no cover - adapter module missing
+            raise ValueError("virtual service adapter is not installed") from error
+    return get_service_adapter(service.service_id)
+
+
+__all__ = ["get_service_adapter", "get_service_adapter_for"]

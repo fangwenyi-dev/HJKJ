@@ -17,7 +17,8 @@
         haDevices: null,
         haError: null,
         haSelected: new Set(),
-        model: '9MY5',       // 物模型：只保留 9MY5 智控窗帘（华为 HA 专属；OEM 模型已下架）
+        model: '9MY5',       // 物模型：9MY5 智控窗帘 / 2OY9 杜亚外开窗（虚拟辅服务解锁 H5）
+        travelLength: '500', // 2OY9 H5 的 travel.length（毫米，仅用于解锁 H5；非 HA 实体）
         selected: new Set(),
         selectedEntryId: null,
         loading: false,
@@ -121,7 +122,7 @@
         if (models.length) return models;
         return [
             { id: '9MY5', label: '智控窗帘', note: '以窗帘暴露 · 华为 HA 专属物模型，控制/位置最稳', verified: true },
-            { id: '2ACW', label: '推窗器', note: '以开窗器 02C 暴露 · 开/关/停 + 位置（OEM 2ACW，待真机验收方向）', verified: false },
+            { id: '2OY9', label: '杜亚外开窗', note: '以开窗器 02C 暴露 · 开/关/停 + 位置（虚拟辅服务解锁 H5，实验）', verified: false },
         ];
     }
 
@@ -139,9 +140,15 @@
 
     function modelOptionsHtml() {
         var models = modelModels();
-        var hint = '<div class="oc-hint">多服务的 OEM 物模型（2R8R / 2QKP / 2OY9）已下架：H5 面板在缺少设备开关/运行模式/行程等状态时会盖 mask 拦住操作。' +
-            '2ACW「推窗器」是简化型 02C 模型（只有 action + opener，无上述 mask）；它没有电池/速度/力度/内倒/状态。' +
-            '要最稳就用 9MY5 智控窗帘；要华为显示成开窗器类目，试 2ACW 推窗器。</div>';
+        var hint = '<div class="oc-hint">多服务 OEM 物模型（2R8R / 2QKP）已下架。2OY9 杜亚外开窗以 02C 开窗器类目暴露：自动补 virtual switch / mode / travel（不显示电池/速度/力度），解锁 H5 控制面板；9MY5 仍是最稳的帘类兜底。</div>';
+        var travelRow = '';
+        if (S.model === '2OY9') {
+            travelRow = '<label class="oc-select-row oc-travel-row">H5 行程参数' +
+                '<input class="oc-select oc-travel-input" type="number" min="1" max="5000" step="1"' +
+                ' data-oc-change="travel-length" value="' + esc(S.travelLength) + '"' +
+                (S.busy ? ' disabled' : '') + '>' +
+                '<span>毫米（仅用于解锁 2OY9 H5 的行程掩码，不是 HA 实体）</span></label>';
+        }
         return '' +
             '<div class="oc-model-row" role="radiogroup" aria-label="子设备物模型">' +
                 '<span class="oc-model-label">物模型</span>' +
@@ -157,7 +164,7 @@
                             '</label>';
                     }).join('') +
                 '</div>' +
-            '</div>' + hint;
+            '</div>' + travelRow + hint;
     }
 
     function mappingDeleteButtonsHtml(mapped, deviceName) {
@@ -174,18 +181,18 @@
     }
 
     function retiredModelsWarningHtml(children) {
-        // 2026-12-24：OEM 物模型 2R8R / 2QKP / 2OY9 已下架（H5 控制面板会因
-        // 缺 switch/mode/travel 状态盖 mask；battery/档位等参数也与 HA 不等价）。
+        // 2026-12-24：多服务 OEM 物模型 2R8R / 2QKP 已下架；2OY9 重新上线并
+        // 通过 virtual switch/mode/travel 解锁 H5（仍为实验模型）。
         // 旧映射不会自动删除（删除会动用户的华为云子设备），这里点名提醒用户手动删。
         var retired = (children || []).filter(function (child) {
-            return ['2R8R', '2QKP', '2OY9'].indexOf(child.product_id) >= 0;
+            return ['2R8R', '2QKP'].indexOf(child.product_id) >= 0;
         });
         if (!retired.length) return '';
         return '<div class="oc-warn"><b>已下架的 OEM 物模型：</b>' +
             retired.map(function (child) {
                 return esc(child.friendly_name || child.key) + '（' + esc(child.product_id) + '）';
             }).join('、') +
-            '。这些设备控制不了/参数不对，请点对应设备的「删除映射」，再以 9MY5 智控窗帘重新接入。</div>';
+            '。这些设备控制不了/参数不对，请点对应设备的「删除映射」，再按 9MY5 或 2OY9 重新接入。</div>';
     }
 
     // ------------------------------------------------------------------ 数据
@@ -300,7 +307,8 @@
         try {
             var result = await request('mapping', {
                 method: 'POST',
-                body: { entry_id: gateway.entry_id, entity_ids: ids, model: S.model },
+                body: { entry_id: gateway.entry_id, entity_ids: ids, model: S.model,
+                        travel_length: S.travelLength },
                 timeout: 200000,
             });
             S.lastResult = result;
@@ -1116,6 +1124,8 @@
         } else if (kind === 'model') {
             S.model = target.value || '9MY5';
             render();
+        } else if (kind === 'travel-length') {
+            S.travelLength = target.value || '';
         }
     }
 

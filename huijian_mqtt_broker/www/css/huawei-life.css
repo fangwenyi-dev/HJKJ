@@ -265,6 +265,8 @@ body.tab-huawei #roomBar { display: none !important; }
     max-width: 100%;
 }
 .oc-select:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 1px; }
+.oc-travel-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 10px; }
+.oc-travel-input { width: 110px; }
 
 .oc-model-row {
     display: flex;

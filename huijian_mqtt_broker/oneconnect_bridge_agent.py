@@ -58,11 +58,15 @@ MANAGED_KEY_PREFIX = "huijian_opener_"
 # 附加服务各自有 OEM 语义（电量估算、档位、行程），与慧尖 HA 实体并不等价，
 # 实测「电池和其他 HA 参数都不对」。这些自定义物模型已下架。
 #
-# 2ACW「推窗器」是另一类 02C OEM 模型：Profile 只有 action（0=关/1=开/2=停止）
-# 与 opener（target/current 0..100）两个服务；官方 H5 是通用「开合帘」页面，
-# 不含 travel/mode/switch 掩码，也不带 battery/档位等附加服务。上游 opener
-# 适配器文档记录 2ACW 已实测、位置方向需要 invert:true。它不依赖任何新适配器，
-# 只作为 9MY5 之外的可选「开窗器」模板，等待慧尖真机验收 action/位置方向。
+# 2ACW/2C5R 的 Profile 缺 accessType/uriInfo 等目录字段，Bridge 虽注册成功但
+# 智慧生活 App 不展示（2026-12-24 实测），不要再加回。
+#
+# 2OY9「杜亚外开窗」：02C OEM Profile（HARD + uriInfo），H5 面板的启用条件是
+#   isActive = travel.length != 0 && mode.mode != 0 && switch.on != 0
+# 缺少 switch/mode/travel 时页面盖 mask。这里给这三项建 virtual 服务（值由
+# 本地虚拟适配器提供、不影响真实 cover）；battery / switchSpeed / torque 等
+# 与 HA 语义不等价的参数不声明，避免“参数不对”。
+DEFAULT_TRAVEL_LENGTH = 500
 DEFAULT_PRODUCT_MODEL = "9MY5"
 PRODUCT_MODELS: dict[str, dict[str, Any]] = {
     "9MY5": {
@@ -78,24 +82,34 @@ PRODUCT_MODELS: dict[str, dict[str, Any]] = {
         "opener_contract": None,
         "features": (),
     },
-    "2ACW": {
-        "label": "推窗器",
-        "note": "以开窗器 02C 暴露 · 开/关/停 + 位置（OEM 2ACW，待真机验收方向）",
+    "2OY9": {
+        "label": "杜亚外开窗",
+        "note": "以开窗器 02C 暴露 · 开/关/停 + 位置（虚拟开关/模式/行程解锁 H5，实验）",
         "exposure": "开窗器",
         "verified": False,
         "product": {
-            "prod_id": "2ACW",
+            "prod_id": "2OY9",
             "sub_prod_id": "00",
             "device_type": "02C",
-            "manufacturer": "6b2",
-            "model": "WP56TS",
-            "protocol_type": 1,  # Profile: WiFi -> IotcProtType.IOTC_PROT_TYPE_WIFI
+            "manufacturer": "012",
+            "model": "KC1",
+            "protocol_type": 6,  # Profile: Mesh -> IotcProtType.IOTC_PROT_TYPE_BLE_MESH
             "setup_type": 0,
             "known_fields_only": False,
         },
         "action_sid": "action",
-        "opener_contract": {"invert": True},
+        "opener_contract": {"invert": False},  # Profile: 100=全开，与 HA 0=关/100=开同向
         "features": (),
+        "virtual_services": [
+            {"st": "switch", "sid": "switch", "virtual": {"on": 1}},
+            {"st": "mode", "sid": "mode", "virtual": {"mode": 1}},
+            {
+                "st": "travel",
+                "sid": "travel",
+                "virtual": {"length": DEFAULT_TRAVEL_LENGTH,
+                            "setLength": DEFAULT_TRAVEL_LENGTH},
+            },
+        ],
     },
 }
 
@@ -211,13 +225,15 @@ def build_child_plan(
     entity_id: str,
     friendly_name: str,
     model: str = DEFAULT_PRODUCT_MODEL,
+    *,
+    travel_length: Any = None,
 ) -> dict[str, Any]:
-    """OneConnect Bridge mapping.yaml 的一个 children 条目（9MY5 / 2ACW）。"""
+    """OneConnect Bridge mapping.yaml 的一个 children 条目（9MY5 / 2OY9）。"""
 
     spec = PRODUCT_MODELS.get(model)
     if spec is None:
         raise ValueError(f"unsupported product model: {model!r}")
-    # 9MY5 leftAction / 2ACW action 枚举都是 0=关 1=开 2=停；Bridge 的 action
+    # 9MY5 leftAction / 2OY9 action 枚举都是 0=关 1=开 2=停；Bridge 的 action
     # 默认契约是 0=开 1=关，必须显式覆盖。不带 battery / switchSpeed / torque /
     # openStatus 等私有语义服务（实测值不对，且多服务 OEM 的 H5 会因缺辅状态上 mask）。
     action_contract: dict[str, Any] = {"commands": {0: "close", 1: "open", 2: "stop"}}
@@ -236,11 +252,45 @@ def build_child_plan(
         {"sid": spec["action_sid"], "entities": [entity_id]},
         {"sid": "opener", "entities": [entity_id]},
     ]
+    for raw_virtual in spec.get("virtual_services", []):
+        virtual_values = dict(raw_virtual["virtual"])
+        if raw_virtual["sid"] == "travel":
+            length = _resolve_travel_length(travel_length)
+            virtual_values["length"] = length
+            virtual_values["setLength"] = length
+        services.append(
+            {
+                "st": raw_virtual["st"],
+                "sid": raw_virtual["sid"],
+                "contract": {"virtual": virtual_values},
+            }
+        )
+        bindings.append(
+            {"sid": raw_virtual["sid"], "entities": [entity_id]}
+        )
     product["services"] = services
     return {
         "product": product,
         "bindings": bindings,
     }
+
+
+def _resolve_travel_length(value: Any) -> int:
+    """2OY9 H5 的 travel.length 必须 >0；默认 500，可用户在 Web 中修改。"""
+    if value is None or value == "":
+        return DEFAULT_TRAVEL_LENGTH
+    if isinstance(value, bool):
+        raise ValueError("travel_length 必须是 1..5000 的整数（毫米）")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("travel_length 必须是 1..5000 的整数（毫米）") from exc
+    if not number.is_integer():
+        raise ValueError("travel_length 必须是 1..5000 的整数（毫米）")
+    result = int(number)
+    if not 1 <= result <= 5000:
+        raise ValueError("travel_length 必须是 1..5000 的整数（毫米）")
+    return result
 
 
 def managed_child_key(device_sn: str) -> str:
@@ -860,7 +910,7 @@ class OneConnectAgent:
             )
 
     def save_mapping(
-        self, entry_id: str, entity_ids: Any, model: Any = None
+        self, entry_id: str, entity_ids: Any, model: Any = None, travel_length: Any = None
     ) -> dict[str, Any]:
         if not isinstance(entity_ids, list) or not entity_ids or any(
             not isinstance(item, str) or not item for item in entity_ids
@@ -929,7 +979,9 @@ class OneConnectAgent:
                     suffix += 1
                     key = f"{managed_child_key(item['device_sn'])}_{suffix}"
                 try:
-                    new_children[key] = build_child_plan(entity_id, item["name"], model)
+                    new_children[key] = build_child_plan(
+                        entity_id, item["name"], model, travel_length=travel_length
+                    )
                 except ValueError as exc:
                     raise AgentError(str(exc), 400, "plan_invalid") from exc
                 new_order.append(key)
@@ -1744,7 +1796,10 @@ class _OneConnectHandler(BaseHTTPRequestHandler):
                 self._send(
                     200,
                     self.agent.save_mapping(
-                        body.get("entry_id"), body.get("entity_ids"), body.get("model")
+                        body.get("entry_id"),
+                        body.get("entity_ids"),
+                        body.get("model"),
+                        body.get("travel_length"),
                     ),
                 )
             elif path == "/reload":
