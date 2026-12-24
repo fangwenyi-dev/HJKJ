@@ -9,10 +9,34 @@ body.tab-apple #statusCard,
 body.tab-apple #roomBar { display: none !important; }
 
 .apple-wrap[hidden] { display: none !important; }
-.apple-wrap { display: block; }
-.apple-root { display: flex; flex-direction: column; gap: 14px; }
+.apple-wrap { display: block; width: 100%; max-width: 100%; min-width: 0; overflow-x: clip; }
+.apple-root { display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 100%; min-width: 0; }
+.apple-root > * { min-width: 0; }
 .apple-root .card { margin-bottom: 0; }
+.apple-root .card { min-width: 0; max-width: 100%; box-sizing: border-box; }
 .apple-root .oc-p a { color: var(--primary-light); text-decoration: underline; text-underline-offset: 2px; }
+
+/* v2.7.0：卡片信息改成“标签 + 左对齐值”的网格，不再把值推到最右侧。
+   旧布局的右对齐 .oc-v 在窄屏/长文本时会被挤到卡片外（截图里只剩标签、右上按钮也消失），
+   这里让值在标签旁换行，长 entity_id / 域列表也不会把整列撑宽。 */
+.apple-root .oc-kv-row {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: start;
+    justify-content: stretch;
+    gap: 12px;
+}
+.apple-root .oc-kv-row .oc-v {
+    text-align: left;
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+.apple-root .oc-v code { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+    .apple-root .oc-kv-row { gap: 8px; }
+}
 
 .apple-bridge-block {
     border: 1px solid rgba(255, 255, 255, .08);
@@ -55,7 +79,9 @@ body.tab-apple #roomBar { display: none !important; }
 .apple-opener-row {
     display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline;
     padding: 6px 0; border-bottom: 1px solid rgba(255, 255, 255, .06); font-size: 12px;
+    min-width: 0; max-width: 100%;
 }
+.apple-opener-row > * { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 .apple-opener-row:last-child { border-bottom: 0; }
 .apple-opener-row b { color: var(--text-primary); font-weight: 600; }
 .apple-opener-row code { color: var(--text-secondary); font-size: 11px; }

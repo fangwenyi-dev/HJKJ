@@ -3,6 +3,31 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.7.0] - 2026-12-25 · 修复 Apple Home 桥卡片字段显示不全
+
+- **现象**：Apple Home 已有桥卡片上「条目 / 同步域 / 模式 / 实体过滤」只剩标签，
+  右侧值不见，卡片右上角「打开 HA 集成页面」按钮也被挤出截图。
+- **根因（不是字段丢失）**：`apple-home.js` 实际已返回并渲染这些字段（发布镜像层
+  与本地重渲染均带值）；问题在 `.apple-root` 纵向 flex 的子项没有 `min-width:0`，
+  `.oc-kv-row` 又用 `justify-content:space-between` 把 `.oc-v` 推到卡片最右侧。
+  当任一卡片内容的最小内容宽度超过视口（长实体 ID / 宽表）时，flex 子项会按
+  min-content 撑宽，整张 Bridge 卡片宽度溢出视口：右对齐的值和右上按钮被裁掉，
+  左侧标签仍可见；窄屏/缩放时更明显。
+- **修复**：
+  - `apple-home.css`：`.apple-wrap` / `.apple-root` / 卡片与 opener 行全部补
+    `min-width:0; max-width:100%`，长文本 `overflow-wrap:anywhere`；
+  - Apple 页的 `.oc-kv-row` 改为 `86px + minmax(0,1fr)` 网格，值在标签旁**左对齐换行**，
+    不再依赖最右侧对齐，长同步域 / entity_id 不会把整列撑宽；
+  - 手机宽度网格 70px + 1fr；`apple-opener-row` 子项也允许任意断行/收缩；
+  - bump 版本到 **2.7.0**（2.6.9 是补丁位上限，按版本号规则直接进 2.7.0），
+    所有静态资源 query 同步 `?v=2.7.0`，强制浏览器拿新 CSS/JS。
+- **说明**：本版只改展示布局/样式与版本号，不改 Apple Home 后端接口和各管理功能。
+- **验证**：网关全量 **2521 passed / 17 failed**（17 条既有 Windows 基线红）；
+  语音 **3534 passed / 9 skipped**；真实 HA 金标 **PASS 26 / FAIL 0**；
+  `node --check`、`py_compile`、`bash -n run.sh`、`compileall` 通过；本地 Edge
+  无头渲染（1470 宽 / 600 宽，12 台开窗器数据）确认 Bridge 卡片四项值与
+  右上按钮完整显示。
+
 ## [2.6.9] - 2026-12-24 · 新增 Web 第 5 个页签「Apple Home」（HomeKit Bridge）
 
 - **新增「Apple Home」页签**（位于「涂鸦/智能生活」之后）：复用 Home Assistant 内置
