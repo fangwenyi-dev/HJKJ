@@ -2,6 +2,13 @@
 
 本目录除上游源码外，包含以下慧尖专用增量（应用时需随上游升级一起复核）：
 
+> 2026-12-24（2.6.4）：2R8R / 2QKP / 2OY9 三个 OEM 物模型已下架——其官方 H5
+> 面板依赖 switch/mode/travel 状态才解除操作 mask，且 battery/switchSpeed/torque
+> 语义与 HA 实体不等价。以下适配器能力（tilt、gear、battery、openStatus）
+> 仍保留在 Bridge 源码中以备未来有真实等价实体时再用；Web 端只生成 9MY5
+> 的 leftAction + opener，或简化型 02C 2ACW 的 action + opener（invert:true），
+> 不再写入这些服务。
+
 ## 修改
 
 | 文件 | 变更 | 目的 |

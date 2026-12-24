@@ -17,7 +17,7 @@
         haDevices: null,
         haError: null,
         haSelected: new Set(),
-        model: '9MY5',       // 物模型：9MY5 窗帘 / 2R8R 慧尖内开窗 / 2QKP 慧尖内倒窗 / 2OY9 杜亚外开窗
+        model: '9MY5',       // 物模型：只保留 9MY5 智控窗帘（华为 HA 专属；OEM 模型已下架）
         selected: new Set(),
         selectedEntryId: null,
         loading: false,
@@ -113,22 +113,15 @@
     }
 
     function modelSelectionProblem() {
-        if (S.model !== '2QKP') return '';
-        var bad = Array.from(S.selected).map(openerById).filter(function (item) {
-            return item && !item.tilt_capable;
-        });
-        if (!bad.length) return '';
-        return '2QKP 只适用于带内倒的 5005 机型：' + bad.map(function (item) { return item.name; }).join('、');
+        return '';
     }
 
     function modelModels() {
         var models = (S.status && S.status.models) || [];
         if (models.length) return models;
         return [
-            { id: '9MY5', label: '智控窗帘', note: '以窗帘暴露 · HA 专属，最稳', verified: true },
-            { id: '2R8R', label: '慧尖内开窗', note: '以开窗器暴露 · 电池/速度/力度/状态', verified: false },
-            { id: '2QKP', label: '慧尖内倒窗', note: '以开窗器暴露 · 支持内倒', verified: false },
-            { id: '2OY9', label: '杜亚外开窗', note: '以开窗器暴露 · 电池/速度/力度', verified: false },
+            { id: '9MY5', label: '智控窗帘', note: '以窗帘暴露 · 华为 HA 专属物模型，控制/位置最稳', verified: true },
+            { id: '2ACW', label: '推窗器', note: '以开窗器 02C 暴露 · 开/关/停 + 位置（OEM 2ACW，待真机验收方向）', verified: false },
         ];
     }
 
@@ -146,9 +139,9 @@
 
     function modelOptionsHtml() {
         var models = modelModels();
-        var hint = S.model === '2QKP'
-            ? '<div class="oc-hint">2QKP 只适用于带内倒的 5005 机型（设备卡上标有「支持内倒」）；其它机型请选 2R8R / 2OY9 / 9MY5。</div>'
-            : '';
+        var hint = '<div class="oc-hint">多服务的 OEM 物模型（2R8R / 2QKP / 2OY9）已下架：H5 面板在缺少设备开关/运行模式/行程等状态时会盖 mask 拦住操作。' +
+            '2ACW「推窗器」是简化型 02C 模型（只有 action + opener，无上述 mask）；它没有电池/速度/力度/内倒/状态。' +
+            '要最稳就用 9MY5 智控窗帘；要华为显示成开窗器类目，试 2ACW 推窗器。</div>';
         return '' +
             '<div class="oc-model-row" role="radiogroup" aria-label="子设备物模型">' +
                 '<span class="oc-model-label">物模型</span>' +
@@ -178,6 +171,21 @@
                 ' data-child-key="' + esc(m.key) + '"' +
                 ' data-device-name="' + esc(deviceName || '') + '">删除映射</button>';
         }).join('');
+    }
+
+    function retiredModelsWarningHtml(children) {
+        // 2026-12-24：OEM 物模型 2R8R / 2QKP / 2OY9 已下架（H5 控制面板会因
+        // 缺 switch/mode/travel 状态盖 mask；battery/档位等参数也与 HA 不等价）。
+        // 旧映射不会自动删除（删除会动用户的华为云子设备），这里点名提醒用户手动删。
+        var retired = (children || []).filter(function (child) {
+            return ['2R8R', '2QKP', '2OY9'].indexOf(child.product_id) >= 0;
+        });
+        if (!retired.length) return '';
+        return '<div class="oc-warn"><b>已下架的 OEM 物模型：</b>' +
+            retired.map(function (child) {
+                return esc(child.friendly_name || child.key) + '（' + esc(child.product_id) + '）';
+            }).join('、') +
+            '。这些设备控制不了/参数不对，请点对应设备的「删除映射」，再以 9MY5 智控窗帘重新接入。</div>';
     }
 
     // ------------------------------------------------------------------ 数据
@@ -593,6 +601,7 @@
                         '<span class="oc-muted">子设备 ' + esc(count) + ' / 64</span>' +
                     '</div>' +
                     (chips ? '<div class="oc-chips">' + chips + '</div>' : '<div class="oc-hint">还没有已注册的子设备。</div>') +
+                    retiredModelsWarningHtml(children) +
                     '<div class="oc-meta">映射文件：<code>' + esc(gateway.mapping_path) + '</code></div>' +
                     (gateway.mapping_error ? '<div class="oc-warn">' + esc(gateway.mapping_error) + '</div>' : '') +
                     (!gateway.reload_entity_id ? '<div class="oc-hint">未找到重载按钮实体：父网关离线时无法重载，请稍后再试。</div>' : '') +
@@ -1097,11 +1106,6 @@
             var entityId = target.getAttribute('data-entity-id');
             if (!entityId) return;
             var selectedOpener = openerById(entityId);
-            if (target.checked && S.model === '2QKP' && selectedOpener && !selectedOpener.tilt_capable) {
-                target.checked = false;
-                toast('2QKP 只适用于带内倒的 5005 机型，该开窗器没有内倒按钮', 'warn');
-                return;
-            }
             if (target.checked) S.selected.add(entityId); else S.selected.delete(entityId);
             updateSelectionUi();
         } else if (kind === 'ha-select') {
@@ -1111,12 +1115,6 @@
             updateHaSelectionUi();
         } else if (kind === 'model') {
             S.model = target.value || '9MY5';
-            if (S.model === '2QKP') {
-                Array.from(S.selected).forEach(function (entityId) {
-                    var item = openerById(entityId);
-                    if (!item || !item.tilt_capable) S.selected.delete(entityId);
-                });
-            }
             render();
         }
     }

@@ -230,66 +230,18 @@ def test_openers_expose_tilt_and_related_entity_ids(tmp_path):
     assert item["status_entity_id"] == "sensor.test_status"
 
 
-def test_2r8r_full_features_load_battery_speed_torque_and_status(tmp_path):
-    agent, ha, _config, gateway_dir = build_env(tmp_path)
+def test_removed_oem_models_are_rejected(tmp_path):
+    """2026-12-24：2R8R / 2QKP / 2OY9 下架，只保留 9MY5 与简化型 02C 2ACW。
+
+    根因：OEM H5 面板在 switch/mode/travel 未上报时盖 mask 拦操作，且 OEM
+    电量/档位语义与 HA 不等价（实测参数不对）。不允许旧前端再写这些模型。
+    """
+    agent, _ha, _config, _gateway_dir = build_env(tmp_path)
     enable(agent)
-    add_related_entities(tmp_path, ha)
-    key = agent_mod.managed_child_key("5007343c0003")
-    (gateway_dir / "children" / key).mkdir(parents=True)
-    (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
-
-    result = agent.save_mapping(ENTRY_ID, [COVER_ID], "2R8R")
-    assert result["ok"] is True
-    product = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))[
-        "children"
-    ][key]["product"]
-    services = {service["sid"]: service for service in product["services"]}
-    assert set(services) == {"action", "opener", "battery", "switchSpeed", "torque", "openStatus"}
-    assert services["battery"]["st"] == "battery"
-    assert services["battery"]["contract"] == {"voltage_min": 9.5, "voltage_max": 12.6}
-    assert services["switchSpeed"]["contract"] == {"max_gear": 9}
-    assert services["torque"]["contract"] == {"max_gear": 9}
-    assert services["openStatus"]["st"] == "status"
-    assert services["openStatus"]["contract"]["states"] == {"closed": 0, "open": 1}
-    bindings = {
-        binding["sid"]: binding["entities"][0]
-        for binding in yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))[
-            "children"
-        ][key]["bindings"]
-    }
-    assert bindings["battery"] == "sensor.test_battery"
-    assert bindings["switchSpeed"] == "number.test_speed"
-    assert bindings["torque"] == "number.test_strength"
-    assert bindings["openStatus"] == "sensor.test_status"
-
-
-def test_2qkp_tilt_requires_tilt_button_and_maps_102_to_tilt(tmp_path):
-    agent, ha, _config, gateway_dir = build_env(tmp_path)
-    enable(agent)
-    with pytest.raises(agent_mod.AgentError) as excinfo:
-        agent.save_mapping(ENTRY_ID, [COVER_ID], "2QKP")
-    assert excinfo.value.code == "tilt_required"
-
-    add_related_entities(tmp_path, ha)
-    key = agent_mod.managed_child_key("5007343c0003")
-    (gateway_dir / "children" / key).mkdir(parents=True)
-    (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
-    result = agent.save_mapping(ENTRY_ID, [COVER_ID], "2QKP")
-    assert result["ok"] is True
-    child = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))[
-        "children"
-    ][key]
-    product = child["product"]
-    assert product["prod_id"] == "2QKP"
-    assert product["manufacturer"] == "fzy"
-    assert product["model"] == "CB3CPKVH"
-    assert product["protocol_type"] == 1
-    action = product["services"][0]
-    assert action["sid"] == "action"
-    assert action["contract"]["commands"][102] == "tilt"
-    assert action["contract"]["commands"][0] == "close"
-    assert action["contract"]["tilt_entity"] == "button.test_tilt"
-    assert "battery" not in {service["sid"] for service in product["services"]}
+    for model in ("2R8R", "2QKP", "2OY9"):
+        with pytest.raises(agent_mod.AgentError) as excinfo:
+            agent.save_mapping(ENTRY_ID, [COVER_ID], model)
+        assert excinfo.value.code == "unknown_model"
 
 
 def test_build_ha_child_plan_for_light_climate_switch():
@@ -375,7 +327,7 @@ def test_remove_mapping_deletes_managed_child_keeps_manual_and_reloads(tmp_path)
     key = agent_mod.managed_child_key("5007343c0003")
     (gateway_dir / "children" / key).mkdir(parents=True)
     (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
-    assert agent.save_mapping(ENTRY_ID, [COVER_ID], "2R8R")["ok"] is True
+    assert agent.save_mapping(ENTRY_ID, [COVER_ID])["ok"] is True
 
     # The Bridge's reload handler removes the child directory after cloud deletion.
     ha.on_press = lambda _payload: shutil.rmtree(gateway_dir / "children" / key, ignore_errors=True)
@@ -428,7 +380,7 @@ def test_remove_mapping_smb_probe_error_after_successful_reload_does_not_false_f
     key = agent_mod.managed_child_key("5007343c0003")
     (gateway_dir / "children" / key).mkdir(parents=True)
     (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
-    assert agent.save_mapping(ENTRY_ID, [COVER_ID], "2R8R")["ok"] is True
+    assert agent.save_mapping(ENTRY_ID, [COVER_ID])["ok"] is True
 
     original_is_file = Path.is_file
 
@@ -498,17 +450,61 @@ def test_openers_identified_by_integration_and_unique_id_not_name(tmp_path):
 def test_status_exposes_selectable_product_models(tmp_path):
     agent, _ha, _config, _gw = build_env(tmp_path)
     models = {item["id"]: item for item in agent.status()["models"]}
-    assert set(models) == {"9MY5", "2R8R", "2QKP", "2OY9"}
-    assert models["2R8R"]["label"] == "慧尖内开窗"
-    assert models["2R8R"]["exposure"] == "开窗器"
+    assert set(models) == {"9MY5", "2ACW"}
+    assert models["9MY5"]["label"] == "智控窗帘"
     assert models["9MY5"]["exposure"] == "窗帘"
-    assert models["2QKP"]["label"] == "慧尖内倒窗"
-    assert models["2OY9"]["label"] == "杜亚外开窗"
-    assert models["2OY9"]["exposure"] == "开窗器"
-    assert models["2R8R"]["verified"] is False
+    assert models["9MY5"]["verified"] is True
+    assert models["2ACW"]["label"] == "推窗器"
+    assert models["2ACW"]["exposure"] == "开窗器"
+    assert models["2ACW"]["verified"] is False
 
 
-def test_2oy9_duya_open_window_fields_battery_speed_torque_no_status(tmp_path):
+def test_2acw_window_opener_mapping_is_minimal_with_invert_true(tmp_path):
+    """2ACW 推窗器：真正 02C 开窗器类目，只有 action + opener，位置方向 invert。
+
+    Profile: deviceTypeId=02C / manufacturerId=6b2 / deviceModel=WP56TS /
+    protocolType=WiFi。上游 opener 适配器文档记录 2ACW 实测需要 invert:true；
+    action 枚举 0=关/1=开/2=停止。不能再夹带 battery/速度/力度等附加服务。
+    """
+    agent, _ha, _config, gateway_dir = build_env(tmp_path)
+    enable(agent)
+    key = agent_mod.managed_child_key("5007343c0003")
+    (gateway_dir / "children" / key).mkdir(parents=True)
+    (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
+
+    result = agent.save_mapping(ENTRY_ID, [COVER_ID], "2ACW")
+    assert result["ok"] is True
+    assert result["model"] == "2ACW"
+    child = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))[
+        "children"
+    ][key]
+    product = child["product"]
+    assert product["prod_id"] == "2ACW"
+    assert product["sub_prod_id"] == "00"
+    assert product["device_type"] == "02C"
+    assert product["manufacturer"] == "6b2"
+    assert product["model"] == "WP56TS"
+    assert product["protocol_type"] == 1
+    assert product["setup_type"] == 0
+    assert product["known_fields_only"] is False
+    services = {service["sid"]: service for service in product["services"]}
+    assert set(services) == {"action", "opener"}
+    assert services["action"]["st"] == "action"
+    assert services["action"]["contract"] == {
+        "commands": {0: "close", 1: "open", 2: "stop"},
+    }
+    assert services["opener"]["st"] == "opener"
+    assert services["opener"]["contract"] == {"invert": True}
+    bindings = {binding["sid"]: binding["entities"] for binding in child["bindings"]}
+    assert bindings == {"action": [COVER_ID], "opener": [COVER_ID]}
+
+
+def test_default_model_mapping_has_only_action_and_opener(tmp_path):
+    """下架 OEM 后，唯一物模型 9MY5 的生成结果只剩 leftAction + opener。
+
+    以前 2R8R/2OY9 映射会附带 battery/switchSpeed/torque/openStatus；这些
+    OEM 参数实测值不对，已被本次一并删除，防止任何残留服务再被写回。
+    """
     agent, ha, _config, gateway_dir = build_env(tmp_path)
     enable(agent)
     add_related_entities(tmp_path, ha)
@@ -516,36 +512,23 @@ def test_2oy9_duya_open_window_fields_battery_speed_torque_no_status(tmp_path):
     (gateway_dir / "children" / key).mkdir(parents=True)
     (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
 
-    result = agent.save_mapping(ENTRY_ID, [COVER_ID], "2OY9")
+    result = agent.save_mapping(ENTRY_ID, [COVER_ID])
     assert result["ok"] is True
     child = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))[
         "children"
     ][key]
     product = child["product"]
-    assert product["prod_id"] == "2OY9"
-    assert product["sub_prod_id"] == "00"
-    assert product["device_type"] == "02C"
-    assert product["manufacturer"] == "012"
-    assert product["model"] == "KC1"
-    assert product["protocol_type"] == 6
-    assert product["known_fields_only"] is False
+    assert product["prod_id"] == "9MY5"
     services = {service["sid"]: service for service in product["services"]}
-    assert set(services) == {"action", "opener", "battery", "switchSpeed", "torque"}
-    assert "openStatus" not in services
-    assert services["action"]["contract"]["commands"] == {
-        0: "close", 1: "open", 2: "stop",
+    assert set(services) == {"leftAction", "opener"}
+    assert services["leftAction"]["contract"] == {
+        "commands": {0: "close", 1: "open", 2: "stop"},
     }
-    assert services["opener"]["contract"] == {"invert": False}
-    assert services["battery"]["contract"] == {"voltage_min": 9.5, "voltage_max": 12.6}
-    assert services["switchSpeed"]["contract"] == {"max_gear": 9}
-    assert services["torque"]["contract"] == {"max_gear": 9}
+    assert "contract" not in services["opener"]  # 9MY5 用 Bridge 默认（invert=false）
     bindings = {
         binding["sid"]: binding["entities"][0] for binding in child["bindings"]
     }
-    assert bindings["battery"] == "sensor.test_battery"
-    assert bindings["switchSpeed"] == "number.test_speed"
-    assert bindings["torque"] == "number.test_strength"
-    assert "openStatus" not in bindings
+    assert set(bindings) == {"leftAction", "opener"}
 
 
 def test_version_gate_blocks_enable_and_status_shows_gate(tmp_path):
@@ -606,49 +589,11 @@ def test_save_rejects_already_mapped_entity(tmp_path):
     assert excinfo.value.code == "already_mapped"
 
 
-def test_save_2r8r_writes_custom_product_fields_and_invert_false(tmp_path):
-    agent, ha, _config, gateway_dir = build_env(tmp_path)
-    enable(agent)
-    key = agent_mod.managed_child_key("5007343c0003")
-    child_dir = gateway_dir / "children" / key
-    child_dir.mkdir(parents=True)
-    (child_dir / "material.json").write_text("{}", encoding="utf-8")
-
-    result = agent.save_mapping(ENTRY_ID, [COVER_ID], "2R8R")
-    assert result["ok"] is True
-    assert result["model"] == "2R8R"
-    mapping = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))
-    product = mapping["children"][key]["product"]
-    assert product["prod_id"] == "2R8R"
-    assert product["sub_prod_id"] == "00"
-    assert product["device_type"] == "02C"
-    assert product["manufacturer"] == "fzy"
-    assert product["model"] == "BWN4PYH"
-    # Profile protocolType = "Mesh" -> IotcProtType.IOTC_PROT_TYPE_BLE_MESH = 6
-    assert product["protocol_type"] == 6
-    assert product["setup_type"] == 0
-    assert product["known_fields_only"] is False
-    action = product["services"][0]
-    opener = product["services"][1]
-    assert action["sid"] == "action"
-    assert action["contract"]["commands"] == {0: "close", 1: "open", 2: "stop"}
-    # 2R8R Profile: target descCh "100是全开" → 与 HA 同向，必须不是 invert:true
-    assert opener["sid"] == "opener"
-    assert opener["contract"] == {"invert": False}
-    bindings = mapping["children"][key]["bindings"]
-    assert [b["sid"] for b in bindings] == ["action", "opener"]
-    assert any(
-        method == "POST" and path == "/services/button/press"
-        and payload == {"entity_id": RELOAD_ENTITY}
-        for method, path, payload in ha.calls
-    )
-
-
 def test_save_rejects_unknown_product_model(tmp_path):
     agent, _ha, _config, _gw = build_env(tmp_path)
     enable(agent)
     with pytest.raises(agent_mod.AgentError) as excinfo:
-        agent.save_mapping(ENTRY_ID, [COVER_ID], "2ACW")
+        agent.save_mapping(ENTRY_ID, [COVER_ID], "2ZZZ")
     assert excinfo.value.code == "unknown_model"
 
 

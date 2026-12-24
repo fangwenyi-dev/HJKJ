@@ -49,25 +49,25 @@ MANAGED_KEY_PREFIX = "huijian_opener_"
 
 # 可选物模型。9MY5 是华为为 Home Assistant 构建的专属物模型：注册字段由
 # Bridge 用固定默认值补齐（subProdId=00 / manu=002 / protType=6 / setupType=0），
-# 最不容易被云端拒绝；2R8R 是开窗器物模型（Profile: 02C / fzy / BWN4PYH /
-# Mesh），属于自定义物模型，注册字段全部显式写出。它对应华为云目录里已有的
-# 第三方产品档案；这里只改我们页面的展示叫法，不改 prodId/manufacturer/model
-# （这些字段必须与云测定义一致，否则会注册失败）。
+# 面板也只有 leftAction + opener 两个服务，是与 Home Assistant 对齐的形态。
 #
-# 2R8R 的 protocol_type=6：Profile 写的是 "Mesh"，对应上游 OneConnect SDK
-# `IotcProtType.IOTC_PROT_TYPE_BLE_MESH`（enum: 0 INVALID, 1 WIFI, 2 Z_WAVE,
-# 3 ZIGBEE, 4 BLE, 5 PLC, 6 BLE_MESH）。是否被华为云投影接受仍以实测为准。
+# 2026-12-24 实测结论：2R8R / 2QKP / 2OY9 这类第三方 OEM 物模型虽然能注册成功、
+# 设备也能在华为智慧生活里看到，但它们的官方 H5 控制面板在
+#   isActive = travel.length != 0 && mode.mode != 0 && switch.on != 0
+# 不成立时会盖一层 mask 拦截全部操作；同时 battery / switchSpeed / torque 等
+# 附加服务各自有 OEM 语义（电量估算、档位、行程），与慧尖 HA 实体并不等价，
+# 实测「电池和其他 HA 参数都不对」。这些自定义物模型已下架。
 #
-# 两个模型的 `opener` 方向不同：
-#   * 9MY5 按 Bridge 示例不设 invert（默认 false）；
-#   * 2R8R 的 Profile 明确写 target descCh = "100是全开"，与 HA 的 0=关 / 100=开
-#     同向，所以显式 invert: false（不能套用 Bridge 文档里那 5 个需 invert:true 的
-#     窗帘类 Profile 的结论）。
+# 2ACW「推窗器」是另一类 02C OEM 模型：Profile 只有 action（0=关/1=开/2=停止）
+# 与 opener（target/current 0..100）两个服务；官方 H5 是通用「开合帘」页面，
+# 不含 travel/mode/switch 掩码，也不带 battery/档位等附加服务。上游 opener
+# 适配器文档记录 2ACW 已实测、位置方向需要 invert:true。它不依赖任何新适配器，
+# 只作为 9MY5 之外的可选「开窗器」模板，等待慧尖真机验收 action/位置方向。
 DEFAULT_PRODUCT_MODEL = "9MY5"
 PRODUCT_MODELS: dict[str, dict[str, Any]] = {
     "9MY5": {
         "label": "智控窗帘",
-        "note": "以窗帘暴露 · HA 专属，最稳",
+        "note": "以窗帘暴露 · 华为 HA 专属物模型，控制/位置最稳",
         "exposure": "窗帘",
         "verified": True,
         "product": {
@@ -77,70 +77,25 @@ PRODUCT_MODELS: dict[str, dict[str, Any]] = {
         "action_sid": "leftAction",
         "opener_contract": None,
         "features": (),
-        "tilt": False,
     },
-    "2R8R": {
-        "label": "慧尖内开窗",
-        "note": "以开窗器暴露 · 电池/速度/力度/状态",
+    "2ACW": {
+        "label": "推窗器",
+        "note": "以开窗器 02C 暴露 · 开/关/停 + 位置（OEM 2ACW，待真机验收方向）",
         "exposure": "开窗器",
         "verified": False,
         "product": {
-            "prod_id": "2R8R",
+            "prod_id": "2ACW",
             "sub_prod_id": "00",
             "device_type": "02C",
-            "manufacturer": "fzy",
-            "model": "BWN4PYH",
-            "protocol_type": 6,
-            "setup_type": 0,
-            "known_fields_only": False,
-        },
-        "action_sid": "action",
-        "opener_contract": {"invert": False},
-        "features": ("battery", "switchSpeed", "torque", "openStatus"),
-        "tilt": False,
-    },
-    "2QKP": {
-        "label": "慧尖内倒窗",
-        "note": "以开窗器暴露 · 支持内倒",
-        "exposure": "开窗器",
-        "verified": False,
-        "product": {
-            "prod_id": "2QKP",
-            "sub_prod_id": "00",
-            "device_type": "02C",
-            "manufacturer": "fzy",
-            "model": "CB3CPKVH",
+            "manufacturer": "6b2",
+            "model": "WP56TS",
             "protocol_type": 1,  # Profile: WiFi -> IotcProtType.IOTC_PROT_TYPE_WIFI
             "setup_type": 0,
             "known_fields_only": False,
         },
         "action_sid": "action",
-        "opener_contract": {"invert": False},
-        "features": ("switchSpeed", "torque"),
-        "tilt": True,
-    },
-    "2OY9": {
-        "label": "杜亚外开窗",
-        "note": "以开窗器暴露 · 电池/速度/力度（无状态/内倒）",
-        "exposure": "开窗器",
-        "verified": False,
-        "product": {
-            "prod_id": "2OY9",
-            "sub_prod_id": "00",
-            "device_type": "02C",
-            "manufacturer": "012",
-            "model": "KC1",
-            "protocol_type": 6,  # Profile: Mesh -> IotcProtType.IOTC_PROT_TYPE_BLE_MESH
-            "setup_type": 0,
-            "known_fields_only": False,
-        },
-        "action_sid": "action",
-        "opener_contract": {"invert": False},
-        "features": ("battery", "switchSpeed", "torque"),
-        # 保持与现有已安装 Bridge 的 battery 适配器契约兼容（不依赖新增 level_min）；
-        # 现行 2OY9 Profile 的 level 下限为 1，正常电压区间换算值都 ≥1。
-        "battery_contract": {"voltage_min": 9.5, "voltage_max": 12.6},
-        "tilt": False,
+        "opener_contract": {"invert": True},
+        "features": (),
     },
 }
 
@@ -256,25 +211,16 @@ def build_child_plan(
     entity_id: str,
     friendly_name: str,
     model: str = DEFAULT_PRODUCT_MODEL,
-    *,
-    feature_entities: dict[str, str] | None = None,
-    tilt_entity: str | None = None,
 ) -> dict[str, Any]:
-    """OneConnect Bridge mapping.yaml 的一个 children 条目（9MY5 / 2R8R / 2QKP / 2OY9）。"""
+    """OneConnect Bridge mapping.yaml 的一个 children 条目（9MY5 / 2ACW）。"""
 
     spec = PRODUCT_MODELS.get(model)
     if spec is None:
         raise ValueError(f"unsupported product model: {model!r}")
-    # 两个模型的 action 枚举都是 0=关 1=开 2=停（2R8R 还有 3-5 的组合动作，
-    # 我们只声明基本开关停）。Bridge 的 action 默认契约是 0=开 1=关，必须显式覆盖。
-    commands: dict[int, str] = {0: "close", 1: "open", 2: "stop"}
-    action_contract: dict[str, Any] = {"commands": commands}
-    if spec.get("tilt"):
-        if not isinstance(tilt_entity, str) or not tilt_entity.startswith("button."):
-            raise ValueError("2QKP (tilt model) requires a tilt button entity")
-        commands[102] = "tilt"
-        # Upstream action adapter extension: `tilt` role presses this HA button.
-        action_contract["tilt_entity"] = tilt_entity
+    # 9MY5 leftAction / 2ACW action 枚举都是 0=关 1=开 2=停；Bridge 的 action
+    # 默认契约是 0=开 1=关，必须显式覆盖。不带 battery / switchSpeed / torque /
+    # openStatus 等私有语义服务（实测值不对，且多服务 OEM 的 H5 会因缺辅状态上 mask）。
+    action_contract: dict[str, Any] = {"commands": {0: "close", 1: "open", 2: "stop"}}
     service_action = {
         "st": "action",
         "sid": spec["action_sid"],
@@ -290,34 +236,6 @@ def build_child_plan(
         {"sid": spec["action_sid"], "entities": [entity_id]},
         {"sid": "opener", "entities": [entity_id]},
     ]
-    feature_entities = feature_entities or {}
-    if "battery" in spec["features"] and feature_entities.get("battery"):
-        services.append(
-            {
-                "st": "battery",
-                "sid": "battery",
-                # 12V 电池电压 -> 0..100 线性估算；可在 mapping 手改量程。
-                "contract": dict(
-                    spec.get("battery_contract")
-                    or {"voltage_min": 9.5, "voltage_max": 12.6}
-                ),
-            }
-        )
-        bindings.append({"sid": "battery", "entities": [feature_entities["battery"]]})
-    for sid in ("switchSpeed", "torque"):
-        if sid in spec["features"] and feature_entities.get(sid):
-            services.append({"st": "action", "sid": sid, "contract": {"max_gear": 9}})
-            bindings.append({"sid": sid, "entities": [feature_entities[sid]]})
-    if "openStatus" in spec["features"] and feature_entities.get("openStatus"):
-        services.append(
-            {
-                "st": "status",
-                "sid": "openStatus",
-                # 慧尖的状态 sensor 只有 closed/open；内倒态（2）暂无可靠来源。
-                "contract": {"states": {"closed": 0, "open": 1}, "fallback": 1},
-            }
-        )
-        bindings.append({"sid": "openStatus", "entities": [feature_entities["openStatus"]]})
     product["services"] = services
     return {
         "product": product,
@@ -1010,26 +928,8 @@ class OneConnectAgent:
                 while key in children or key in new_children:
                     suffix += 1
                     key = f"{managed_child_key(item['device_sn'])}_{suffix}"
-                if model == "2QKP" and not item.get("tilt_entity_id"):
-                    raise AgentError(
-                        f"{item['name']} 没有内倒按钮（仅 5005 内开内倒机型支持 2QKP）",
-                        400,
-                        "tilt_required",
-                    )
-                feature_entities = {
-                    "battery": item.get("battery_entity_id"),
-                    "switchSpeed": item.get("speed_entity_id"),
-                    "torque": item.get("strength_entity_id"),
-                    "openStatus": item.get("status_entity_id"),
-                }
                 try:
-                    new_children[key] = build_child_plan(
-                        entity_id,
-                        item["name"],
-                        model,
-                        feature_entities=feature_entities,
-                        tilt_entity=item.get("tilt_entity_id"),
-                    )
+                    new_children[key] = build_child_plan(entity_id, item["name"], model)
                 except ValueError as exc:
                     raise AgentError(str(exc), 400, "plan_invalid") from exc
                 new_order.append(key)
@@ -1512,7 +1412,7 @@ class OneConnectAgent:
 
         ``plans`` items: ``{"base_key", "child", "entity_id", "name", "template"?}``.
         Used by the "other HA devices" path; the opener path keeps its dedicated
-        implementation above so its 9MY5/2R8R/2QKP field contract stays explicit.
+        implementation above so its 9MY5 field contract stays explicit.
         """
 
         if not plans:

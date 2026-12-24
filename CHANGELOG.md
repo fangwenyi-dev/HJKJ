@@ -3,6 +3,44 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.6.4] - 2026-12-24 · 修复华为 OEM 物模型「能看见不能控」+ 下架多服务模型 + 新增 2ACW 推窗器
+
+- **现象**：华为智慧生活里能看到 2R8R 承弦 / 2QKP 易慧家 / 2OY9 杜亚三个
+  自定义物模型设备，但按钮控制不动；同时电量、速度、力度等参数与 HA 不符。
+- **根因（实证）**：三个 OEM 物模型的华为官方 H5 控制面板都有启用掩码：
+  `isActive = travel.length != 0 && mode.mode != 0 && switch.on != 0`；
+  不成立时模板渲染 `<div class="mask">` 盖住操作区（读取 2OY9 官方 H5
+  `main.*.js` 的 OperateCard 模板确认）。慧尖映射只报了 action/opener 及
+  battery/switchSpeed/torque/openStatus，没有 `switch`（设备开关）、
+  `mode`（运行模式）、`travel`（行程）三项状态，H5 默认 0 ⇒ 掩码挡住
+  开/关/暂停与位置滑块。另外 `battery.level` 是按电压线性估算、`switchSpeed`
+  / `torque` 是 OEM 档位，均与 HA 实体的真实语义不等价，所以参数也不对。
+- **修复（下架 2R8R / 2QKP / 2OY9）**：`oneconnect_bridge_agent.py` 的
+  `PRODUCT_MODELS` 移除 2R8R / 2QKP / 2OY9 与 `tilt` 角色分支。
+  `build_child_plan` 只生成 action（0=关/1=开/2=停）+ `opener` 两个服务，
+  不再向任何模型注入 battery / switchSpeed / torque / openStatus。
+  旧前端再提交 2R8R / 2QKP / 2OY9 会得到 `unknown_model`。
+- **新增 2ACW「推窗器」模板（方案 A，不 fork）**：华为设备目录里另有简化型
+  02C 开窗器 Profile —— `2ACW`（推窗器，manufacturer 6b2 / model WP56TS /
+  protocolType WiFi / deviceType 02C），**只有 action（0=关/1=开/2=停止）+
+  opener**，无 battery/档位/行程等附加服务。其华为 H5 是通用「开合帘」
+  页面（REA 静态分析 220,851 字节 bundle：仅有 `{action:{action}}` 与
+  `{opener:{target}}` 调用，无 2OY9 的 `isActive`/mask 依赖）。按上游
+  opener 适配器文档（2ACW 已实测）使用 `contract: {invert: true}`。
+  Web 模型选项增加「2ACW 推窗器（开窗器类目）」；9MY5 仍为默认/兜底。
+  此项为 **POC，verified=false**，还需慧尖真机验收开/关/停与位置方向。
+- **Web**：模型单选 9MY5 智控窗帘 + 2ACW 推窗器；删掉 2QKP 内倒/
+  `tilt_capable` 选择校验与旧模型兜底列表；网关卡新增「已下架 OEM 物模型」
+  提醒——存量 2R8R/2QKP/2OY9 映射不会被自动删除（那会动华为云端设备与
+  用户数据），提醒用户点对应设备的「删除映射」，再按 9MY5/2ACW 重新接入。
+- **测试**：`test_oneconnect_bridge_agent.py` 断言可选项为 9MY5 + 2ACW、
+  旧模型全部 `unknown_model`、9MY5 生成 leftAction+opener、2ACW 生成
+  action+opener 且 `invert: true`；删除 2R8R 六服务、2QKP tilt、2OY9 五服务
+  测试。版本号统一升 **2.6.4**。
+- **验证**：网关全量 **2496 passed / 17 failed**（17 条既有 Windows 基线红，
+  无新增）；语音全量 **3534 passed / 9 skipped**；真实 HA 金标复测
+  **PASS 26 / FAIL 0**；`node --check`、`py_compile` 通过。
+
 ## [2.6.3] - 2026-12-23 · 新增「涂鸦 / 智能生活」页签
 
 - **Web 新增「涂鸦 / 智能生活」页签**（在「华为智慧生活」之后）：复用 oc-* 通用
