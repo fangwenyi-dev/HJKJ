@@ -22,10 +22,12 @@
         loading: false,
         error: null,
         busy: false,
-        modal: null,          // null | 'install' | 'setup' | 'add-integration'
+        modal: null,          // null | 'install' | 'setup' | 'add-integration' | 'sync'
         modalBusy: false,
         modalError: null,
         installConfirm: false,
+        syncConfirm: false,
+        restartNotice: '',
         integrationFlow: null,
         integrationStep: '',  // 'api_key' | 'bind_gateway'
         integrationApiKey: '',
@@ -129,10 +131,11 @@
         S.modalError = null;
         renderModal();
         try {
-            var result = await request('install', { method: 'POST', body: { confirm: true }, timeout: 60000 });
-            S.installConfirm = false;
-            S.justInstalled = true;
-            S.modal = null;
+               var result = await request('install', { method: 'POST', body: { confirm: true }, timeout: 60000 });
+               S.installConfirm = false;
+               S.justInstalled = true;
+               S.restartNotice = '已安装 Tuya Cloud HA Bridge v' + (result.version || '') + '，请重启 Home Assistant 让新代码生效';
+               S.modal = null;
             S.modalBusy = false;
             toast('已安装 Tuya Cloud HA Bridge v' + (result.version || '') + '，请重启 Home Assistant', 'ok');
             await refresh();
@@ -143,10 +146,38 @@
             S.modalBusy = false;
             renderModal();
             render();
-        }
-    }
+           }
+       }
 
-    async function openAddIntegration() {
+       async function confirmSyncTuya() {
+           if (!S.syncConfirm || S.modalBusy) return;
+           S.modalBusy = true;
+           S.modalError = null;
+           renderModal();
+           try {
+               var result = await request('bridge/sync', { method: 'POST', body: { confirm: true }, timeout: 60000 });
+               S.syncConfirm = false;
+               if (result.changed === false) {
+                   S.restartNotice = '';
+                   toast('Tuya Cloud HA Bridge 已是内置快照版本，无需同步', 'ok');
+               } else {
+                   S.restartNotice = '已同步 Tuya Cloud HA Bridge v' + (result.version || '') + ' 内置补丁，请重启 Home Assistant 让新代码生效';
+                   toast('已同步内置 Tuya Bridge 补丁，请重启 Home Assistant', 'ok');
+               }
+               S.modal = null;
+               S.modalBusy = false;
+               await refresh();
+           } catch (e) {
+               S.modalBusy = false;
+               S.modalError = e.message || String(e);
+           } finally {
+               S.modalBusy = false;
+               renderModal();
+               render();
+           }
+       }
+
+       async function openAddIntegration() {
         if (S.busy || S.modalBusy) return;
         S.lastFocus = document.activeElement;
         S.busy = true;
@@ -315,9 +346,13 @@
                 (s.ha_api_error ? '<div class="oc-warn">读取 HA Core 状态失败：' + esc(s.ha_api_error) + '</div>' : '') +
                 (s.registry_error ? '<div class="oc-warn">读取 HA 实体注册表失败：' + esc(s.registry_error) + '</div>' : '') +
                 (installed && b.update_available
-                    ? '<div class="oc-hint">提示：本页内置快照 v' + esc(b.vendor_version) + ' 与已安装 v' + esc(b.version) + ' 不同；本页不会自动覆盖已装版本。</div>'
+                    ? '<div class="oc-warn">本页内置快照 <b>v' + esc(b.vendor_version) + '</b> 与已安装 <b>v' + esc(b.version) +
+                        '</b> 不同（同版本也可能是补丁差异）。可点「同步内置补丁…」在 Web 内更新，保留涂鸦凭据/网关绑定；同步后需重启 HA。' +
+                        '<div class="oc-btnrow"><button class="btn btn-primary btn-sm" data-ty-action="open-sync"' + ((S.busy || S.loading) ? ' disabled' : '') +
+                        '>同步内置补丁…</button></div></div>'
                     : '') +
-            '</div>';
+                (S.restartNotice ? '<div class="oc-warn">' + esc(S.restartNotice) + '</div>' : '') +
+                '</div>';
     }
 
     function installCardHtml() {
@@ -378,7 +413,6 @@
                 setupStepsHtml(false) +
                 '<div class="oc-btnrow">' +
                     (ready ? '<button class="btn btn-primary btn-sm" data-ty-action="add-integration"' + ((S.busy || S.loading) ? ' disabled' : '') + '>一键添加 Tuya Cloud HA Bridge 集成…</button>' : '') +
-                    '<button class="btn btn-ghost btn-sm" data-ty-action="open-integrations">打开 HA 集成页面（备用）</button>' +
                     '<button class="btn btn-ghost btn-sm" data-ty-action="refresh"' + (S.loading ? ' disabled' : '') + '>我已创建，刷新</button>' +
                 '</div>' +
                 '<p class="oc-hint">安装与添加集成后，如果仍提示未创建：确认 HA 已重启，且该集成没有被禁用。</p>' +
@@ -396,12 +430,15 @@
             '<div class="card oc-card">' +
                 '<div class="oc-card-head">' +
                     '<div class="oc-card-title">虚拟网关<span class="oc-tag">' + entries.length + ' 个</span></div>' +
-                    '<button class="btn btn-ghost btn-sm" data-ty-action="open-integrations">打开 HA 集成页面</button>' +
                 '</div>' +
                 '<p class="oc-p">已在 HA 配置条目里找到这些 Tuya Cloud HA Bridge 网关。' +
                     '网关的在线状态与已添加的子设备列表由涂鸦云/App 管理，本页只能读到 HA 侧的条目。</p>' +
                 '<div class="oc-chips">' + chips + '</div>' +
-                setupStepsHtml(true) +
+                '<details class="oc-details" style="margin-top:8px"><summary>高级 / 故障排查（HA 集成页面备用）</summary>' +
+                    '<p class="oc-hint">安装/同步 Bridge、添加集成、API Key 提交、二维码绑定、回本页提交绑定，全部可在本页完成。' +
+                        '只有需要查看 HA 原始集成条目、或涂鸦上游要求进 HA 排查时，才需要打开 HA 集成页面。</p>' +
+                    '<button class="btn btn-ghost btn-sm" data-ty-action="open-integrations">打开 HA 集成页面（备用）</button>' +
+                '</details>' +
             '</div>';
     }
 
@@ -574,6 +611,25 @@
                 footer = '<button class="btn btn-ghost btn-sm" data-ty-action="close-modal">取消</button>' +
                     '<button class="btn btn-primary btn-sm" data-ty-action="confirm-add-integration">提交 API Key 并获取二维码</button>';
             }
+        } else if (S.modal === 'sync') {
+            var syncBridge = S.status.bridge || {};
+            title = '同步内置 Tuya Bridge 补丁';
+            body = '' +
+                '<p class="oc-p">将把加载项内置的 Tuya Cloud HA Bridge 快照（<b>v' + esc(syncBridge.vendor_version || '?') + '</b>）' +
+                    '同步到已安装副本（<code>/config/custom_components/tuya_cloud_ha_bridge/</code>，当前 v' + esc(syncBridge.version || '?') + '）。</p>' +
+                '<ul class="oc-bullets">' +
+                    '<li>会替换 <b>custom_components/tuya_cloud_ha_bridge</b> 的代码为加载项内置快照（含同版本补丁差异）。</li>' +
+                    '<li><b>不会动</b>涂鸦 API Key、虚拟网关绑定、已添加子设备与 .storage 数据。</li>' +
+                    '<li>覆盖前会备份已安装代码到加载项数据目录；旧代码仍在运行，<b>完成后必须重启 Home Assistant</b>。</li>' +
+                '</ul>' +
+                '<label class="oc-check-row"><input type="checkbox" data-ty-change="sync-confirm"' + (S.syncConfirm ? ' checked' : '') + '>' +
+                    '<span>我已确认要把内置 Tuya Bridge 快照同步到 HA 配置目录，并会重启 Home Assistant</span></label>' +
+                errorHtml +
+                (busy ? '<div class="oc-loading"><span class="oc-spinner"></span>正在备份并同步 Tuya Cloud HA Bridge…</div>' : '');
+            footer = '' +
+                '<button class="btn btn-ghost btn-sm" data-ty-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
+                '<button class="btn btn-primary btn-sm" data-ty-action="confirm-sync"' + ((busy || !S.syncConfirm) ? ' disabled' : '') + '>' +
+                    (busy ? '同步中…' : '确认同步') + '</button>';
         } else if (S.modal === 'install') {
             title = '安装 Tuya Cloud HA Bridge（内置快照）';
             body = '' +
@@ -637,6 +693,7 @@
         S.modalBusy = false;
         S.modalError = null;
         S.installConfirm = false;
+        S.syncConfirm = false;
         renderModal();
     }
 
@@ -657,6 +714,7 @@
         S.modal = null;
         S.modalError = null;
         S.installConfirm = false;
+        S.syncConfirm = false;
         renderModal();
         if (S.lastFocus && typeof S.lastFocus.focus === 'function') {
             try { S.lastFocus.focus(); } catch (e) { /* ignore */ }
@@ -675,6 +733,7 @@
         var action = target.getAttribute('data-ty-action');
         if (action === 'refresh') refresh();
         else if (action === 'install') openModal('install');
+        else if (action === 'open-sync') openModal('sync');
         else if (action === 'open-setup') openModal('setup');
         else if (action === 'add-integration') openAddIntegration();
         else if (action === 'open-integrations') openIntegrations();
@@ -686,6 +745,7 @@
         var action = target.getAttribute('data-ty-action');
         if (action === 'close-modal') closeModal();
         else if (action === 'confirm-install') confirmInstall();
+        else if (action === 'confirm-sync') confirmSyncTuya();
         else if (action === 'confirm-add-integration') confirmAddIntegration();
         else if (action === 'add-integration') openAddIntegration();
         else if (action === 'open-integrations') openIntegrations();
@@ -698,6 +758,10 @@
             S.installConfirm = !!target.checked;
             var button = document.querySelector('#tyModalRoot [data-ty-action="confirm-install"]');
             if (button) button.disabled = S.modalBusy || !S.installConfirm;
+        } else if (target.getAttribute('data-ty-change') === 'sync-confirm') {
+            S.syncConfirm = !!target.checked;
+            var syncButton = document.querySelector('#tyModalRoot [data-ty-action="confirm-sync"]');
+            if (syncButton) syncButton.disabled = S.modalBusy || !S.syncConfirm;
         } else if (target.getAttribute('data-ty-change') === 'integration-api-key') {
             S.integrationApiKey = target.value || '';
         }

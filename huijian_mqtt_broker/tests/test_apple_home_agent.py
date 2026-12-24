@@ -319,8 +319,13 @@ def test_options_flow_normalises_and_auto_completes(tmp_path):
         {"value": "cover.b", "label": "cover.b"},
     ]
 
-    done = agent.advance_options(
+    next_step2 = agent.advance_options(
         ENTRY_ID, "opt-1", "include", {"entities": ["cover.b"]}
+    )
+    assert next_step2["step_id"] == "bridged_device_triggers"
+    assert next_step2["fields"][0]["name"] == "devices"
+    done = agent.advance_options(
+        ENTRY_ID, "opt-1", "bridged_device_triggers", {"devices": ["dev-1"]}
     )
     assert done["done"] is True
     assert option_calls == [

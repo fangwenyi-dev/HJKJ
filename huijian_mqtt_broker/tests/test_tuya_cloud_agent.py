@@ -227,6 +227,46 @@ def test_status_reports_missing_registry_without_raising(tmp_path):
     assert agent.openers()["total"] == 0
 
 
+def test_sync_bridge_updates_patch_and_preserves_tuya_storage(tmp_path):
+    """Tuya 页也应能在 Web 内同步内置补丁；同步不能动涂鸦凭据/绑定存储。"""
+    agent, _ha, config = build_env(tmp_path)
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "manifest.json").write_text(
+        json.dumps({"domain": "tuya_cloud_ha_bridge", "version": "1.1.2"}), encoding="utf-8"
+    )
+    (vendor / "hello.py").write_text("# patched\n", encoding="utf-8")
+    agent.vendor_dir = vendor
+    store = config / ".storage" / "tuya_cloud_ha_bridge"
+    store.mkdir(parents=True)
+    credential = store / "credentials.json"
+    credential.write_text('{"api_key":"keep-me"}', encoding="utf-8")
+
+    before = agent.status()["bridge"]
+    assert before["installed"] is True
+    assert before["update_available"] is True
+
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.sync_bridge(False)
+    assert excinfo.value.code == "confirm_required"
+
+    result = agent.sync_bridge(True)
+    target = config / "custom_components" / "tuya_cloud_ha_bridge"
+    assert result["ok"] is True
+    assert result["changed"] is True
+    assert result["restart_required"] is True
+    assert (target / "hello.py").read_text(encoding="utf-8") == "# patched\n"
+    assert Path(result["backup"]).is_dir()
+    assert (Path(result["backup"]) / "manifest.json").is_file()
+    assert credential.read_text(encoding="utf-8") == '{"api_key":"keep-me"}'
+
+    after = agent.status()["bridge"]
+    assert after["update_available"] is False
+    again = agent.sync_bridge(True)
+    assert again["changed"] is False
+    assert again["restart_required"] is False
+
+
 def test_install_bridge_requires_confirmation_and_never_overwrites(tmp_path):
     agent, _ha, config = build_env(tmp_path, installed=False)
     vendor = tmp_path / "vendor"

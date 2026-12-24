@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v2.7.0：新增「Apple Home」页签（Web + HomeKit Bridge 助手）的静态契约。"""
+"""v2.7.1：新增「Apple Home」页签（Web + HomeKit Bridge 助手）的静态契约。"""
 
 from pathlib import Path
 
@@ -25,8 +25,8 @@ def test_apple_home_tab_and_panel_are_in_index():
     # 旧四张主平台页签都还在
     for tab in ("tabHome", "tabHuawei", "tabTuya", "tabWeapp"):
         assert f'id="{tab}"' in INDEX
-    assert 'css/apple-home.css?v=2.7.0"' in INDEX
-    assert 'js/apple-home.js?v=2.7.0"' in INDEX
+    assert 'css/apple-home.css?v=2.7.1"' in INDEX
+    assert 'js/apple-home.js?v=2.7.1"' in INDEX
 
 
 def test_apple_home_tab_is_wired_into_shared_switch_tab():
@@ -40,7 +40,7 @@ def test_apple_home_tab_is_wired_into_shared_switch_tab():
     assert "body.tab-apple #statusCard" in CSS
     assert "body.tab-apple .layout" in CSS
     assert ".apple-wrap[hidden]" in CSS
-    # v2.7.0：值不再右对齐到卡片外，改用标签 + 左对齐值网格并允许长文本换行
+    # v2.7.1：值不再右对齐到卡片外，改用标签 + 左对齐值网格并允许长文本换行
     assert ".apple-root .oc-kv-row" in CSS
     assert "grid-template-columns: max-content minmax(0, 1fr)" in CSS
     assert "overflow-wrap: anywhere" in CSS

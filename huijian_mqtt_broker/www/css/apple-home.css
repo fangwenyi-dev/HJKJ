@@ -74,6 +74,7 @@ body.tab-apple #roomBar { display: none !important; }
 .apple-domain input { flex: 0 0 auto; }
 .apple-domain code { color: var(--primary-light); font-size: 11px; margin-left: auto; }
 .apple-option-field { margin: 8px 0; }
+.apple-option-label { display: block; font-size: 12px; color: var(--text-secondary); margin: 4px 0; }
 .apple-option-field > .oc-select { width: 100%; box-sizing: border-box; }
 .apple-openers { display: flex; flex-direction: column; gap: 6px; }
 .apple-opener-row {

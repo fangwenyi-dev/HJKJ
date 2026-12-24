@@ -540,7 +540,6 @@
                 '</ul>' +
                 '<div class="oc-btnrow">' +
                     '<button class="btn btn-primary btn-sm" data-apple-action="add-bridge"' + ((S.busy || S.loading) ? ' disabled' : '') + '>创建 HomeKit Bridge…</button>' +
-                    '<button class="btn btn-ghost btn-sm" data-apple-action="open-integrations">打开 HA 集成页面（备用）</button>' +
                 '</div>' +
                 '<p class="oc-hint">创建后还需要在 iPhone / iPad 的「家庭」App 里扫码添加配件；扫码这一步无法由 Web 代替。</p>' +
             '</div>';
@@ -599,7 +598,6 @@
                     '<div class="apple-bridge-actions">' +
                         '<button class="btn btn-primary btn-sm" data-apple-action="refresh-pairing" data-entry-id="' + esc(entry.entry_id) + '">刷新配对通知</button>' +
                         '<button class="btn btn-ghost btn-sm" data-apple-action="reload-pairing" data-entry-id="' + esc(entry.entry_id) + '">重发配对通知（仅未配对桥）</button>' +
-                        '<button class="btn btn-ghost btn-sm" data-apple-action="open-integrations">打开 HA 集成页面</button>' +
                     '</div>' +
                        '<p class="oc-hint">只有尚未配对的桥才有配对二维码 / PIN；已配对的桥不会再显示通知。重发会 reload HomeKit 集成，仅对未配对桥有效。</p>';
                }
@@ -617,10 +615,9 @@
         if (!anyCover) {
             extra = '' +
                 '<div class="oc-warn">当前 HomeKit Bridge 的 <code>include_domains</code> 里没有看到 <b>cover</b>；慧尖开窗器不会出现在 Apple 家庭。' +
-                    '可以到 HA 的 HomeKit Bridge 选项里把 cover 加进去，或者新建一个只包含 cover 的专用桥。</div>' +
+                    '点该桥的「编辑过滤 / 模式…」把 cover 加进去，或者新建一个只包含 cover 的专用桥。</div>' +
                 '<div class="oc-btnrow">' +
                     '<button class="btn btn-primary btn-sm" data-apple-action="add-bridge"' + ((S.busy || S.loading) ? ' disabled' : '') + '>新建仅含 cover 的 Bridge…</button>' +
-                    '<button class="btn btn-ghost btn-sm" data-apple-action="open-integrations">打开 HA 集成页面</button>' +
                 '</div>' +
                 '<p class="oc-hint">新建第二个桥不会修改原桥，Apple 家庭里会多一个桥；端口会由 HA 自动分配下一个空闲端口。</p>';
         }
@@ -628,7 +625,6 @@
             '<div class="card oc-card">' +
                 '<div class="oc-card-head">' +
                     '<div class="oc-card-title">Apple Home Bridge<span class="oc-tag">' + entries.length + ' 个</span></div>' +
-                    '<button class="btn btn-ghost btn-sm" data-apple-action="open-integrations">打开 HA 集成页面</button>' +
                 '</div>' +
                 blocks + extra +
             '</div>';
@@ -665,8 +661,13 @@
                     '<li><b>形态：</b>慧尖 cover 的 HA device_class 是 <code>curtain</code>，在 Apple 家庭里显示为窗帘形态（不是 Window 配件）；如果你的 homekit 配置没有自定义过滤，这是 HomeKit 的默认映射。</li>' +
                     '<li><b>规模：</b>每个 HomeKit Bridge 最多约 150 个 accessory；当前本机开窗器 ' + ((S.openers && S.openers.total) || '—') + ' 台。</li>' +
                 '</ul>' +
-                '<p class="oc-hint">HomeKit Bridge 由 Home Assistant 内置集成提供；本页不安装第三方源码、不改慧尖固件。</p>' +
-            '</div>';
+                   '<p class="oc-hint">HomeKit Bridge 由 Home Assistant 内置集成提供；本页不安装第三方源码、不改慧尖固件。</p>' +
+                   '<details class="oc-details" style="margin-top:8px"><summary>高级 / 故障排查（HA 集成页面备用）</summary>' +
+                       '<p class="oc-hint">常规创建、域/实体过滤、模式、改名、解除配对、删除桥都可在本页完成。' +
+                           '只有 YAML 管理的 HomeKit 条目、端口修改、或 HA 的 HomeKit 集成本身异常时，才需要打开 HA 集成页面。</p>' +
+                       '<button class="btn btn-ghost btn-sm" data-apple-action="open-integrations">打开 HA 集成页面（备用）</button>' +
+                   '</details>' +
+               '</div>';
     }
 
     function render() {
@@ -716,6 +717,17 @@
         var value = S.optionValues[name];
         var isArray = field.type === 'multi_select' || (field.type === 'entity' && field.multiple);
         var selected = isArray ? (Array.isArray(value) ? value : []) : value;
+        var fieldLabels = {
+            mode: 'HomeKit 模式',
+            include_exclude_mode: '包含 / 排除方式',
+            domains: '同步域',
+            entities: field.type === 'entity' && !field.multiple ? '单配件实体' : '实体（可多选）',
+            devices: '桥接触发设备',
+            camera_copy: '支持视频复制（cameras with copy）',
+            camera_audio: '支持音频（cameras with audio）',
+            camera_mode: '摄像头模式',
+        };
+        var fieldLabel = fieldLabels[name] || name;
         if (field.type === 'select' || (field.type === 'entity' && !field.multiple)) {
             var opts = (field.options || []).map(function (item) {
                 var label = field.type === 'entity'
@@ -726,7 +738,7 @@
                     esc(label) + '</option>';
             }).join('');
             return '<label class="oc-select-row">' +
-                (field.type === 'entity' ? '配件实体' : '') +
+                '<span class="apple-option-label">' + esc(fieldLabel) + '</span>' +
                 '<select class="oc-select" data-apple-change="option" data-field-name="' + esc(name) + '">' +
                     opts + '</select></label>';
         }
@@ -742,9 +754,11 @@
                     '</label>';
             }).join('');
             if (!optsHtml) return '<div class="oc-empty">没有可选项目</div>';
-            return '<div class="apple-domain-list">' + optsHtml + '</div>';
+            return '<div class="apple-option-label">' + esc(fieldLabel) + '</div>' +
+                '<div class="apple-domain-list">' + optsHtml + '</div>';
         }
-        return '<input class="oc-select ty-key-input" type="text" data-apple-change="option"' +
+        return '<div class="apple-option-label">' + esc(fieldLabel) + '</div>' +
+            '<input class="oc-select ty-key-input" type="text" data-apple-change="option"' +
             ' data-field-name="' + esc(name) + '" value="' + esc(selected == null ? '' : String(selected)) + '">';
     }
 
@@ -760,6 +774,15 @@
         }
         if (step === 'accessory') {
             return 'Accessory（单配件）模式只能选择一个实体；它将作为独立配件出现在 Apple 家庭。';
+        }
+        if (step === 'cameras') {
+            return '为已包含的摄像头选择视频复制 / 音频 / 摄像头模式；不选则保持 HA/HomeKit 的默认行为。';
+        }
+        if (step === 'climate') {
+            return '为已包含的空调/温控实体选择在 Apple 家庭里的配件类型；默认自动即可适配大多数设备。';
+        }
+        if (step === 'bridged_device_triggers') {
+            return '选择允许通过该桥暴露的「桥接设备触发器」；保持默认即可。';
         }
         return '';
     }
@@ -812,13 +835,16 @@
             body = pairingBlockHtml(S.pairing, S.pairingEntry) +
                 '<p class="oc-hint">若二维码过期或提示未找到，回到主页面点该桥的「刷新配对通知」/「重发配对通知（仅未配对桥）」。配对成功后通知会自动消失。</p>';
             footer = '<button class="btn btn-primary btn-sm" data-apple-action="close-modal">完成</button>' +
-                '<button class="btn btn-ghost btn-sm" data-apple-action="open-integrations">打开 HA 集成页面</button>';
+                '';
         } else if (S.modal === 'options') {
             var stepTitles = {
                 init: '编辑 HomeKit Bridge：模式与同步域',
                 include: '选择要包含的实体',
                 exclude: '选择要排除的实体',
                 accessory: '选择单配件模式实体',
+                cameras: 'HomeKit 摄像头 / 音频选项',
+                climate: 'HomeKit 空调配件类型',
+                bridged_device_triggers: 'HomeKit 桥接设备触发器',
             };
             title = stepTitles[S.optionStepId] || '编辑 HomeKit Bridge 设置';
             if (busy) {
@@ -835,12 +861,12 @@
                 body = '<p class="oc-p">' + esc(optionStepHint(S.optionStepId)) + '</p>' +
                     (fieldsHtml || '<div class="oc-empty">该步骤没有可编辑字段</div>') +
                     (S.optionStepId === 'init'
-                        ? '<p class="oc-hint">默认桥模式（bridge）适合大多数场景，会按下方同步域和过滤规则暴露多个配件；accessory 模式只暴露一个配件。端口由 HA 自动分配（当前桥端口见主页桥卡片）。</p>'
+                        ? '<p class="oc-hint">默认桥模式（bridge）适合大多数场景，会按下方同步域和过滤规则暴露多个配件；accessory 模式只暴露一个配件。后续若出现摄像头/空调/桥接设备触发器选项，也会继续在本弹窗按步骤完成。端口由 HA 自动分配（当前桥端口见主页桥卡片）。</p>'
                         : '') +
                     errorHtml;
                 footer = '<button class="btn btn-ghost btn-sm" data-apple-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
                     '<button class="btn btn-primary btn-sm" data-apple-action="submit-options"' + (busy ? ' disabled' : '') + '>' +
-                    (S.optionStepId === 'init' ? '下一步：选择实体' : '保存并应用') + '</button>';
+                    (S.optionStepId === 'init' ? '下一步：选择实体' : '保存并继续') + '</button>';
             }
         } else if (S.modal === 'rename') {
             var renameEntry = entryById(S.renameEntryId) || {};

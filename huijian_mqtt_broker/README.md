@@ -1,6 +1,6 @@
 # 慧尖 LoRa 网关一体化插件
 
-[![version](https://img.shields.io/badge/version-v2.7.0-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.7.0)
+[![version](https://img.shields.io/badge/version-v2.7.1-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.7.1)
 
 慧尖开窗器 LoRa 网关的 Home Assistant 一体化插件：**内置 Mosquitto Broker（端口 2022）+ mDNS 广播 + 网关集成 + 管理 Web UI + 小程序局域网直连 + 华为智慧生活（OneConnect Bridge）**，装一个插件即可获得全部能力，无需再装官方 MQTT 加载项。
 
@@ -73,18 +73,18 @@ Web「**华为智慧生活**」页签可把慧尖开窗器接入华为智慧生�
 1. 进入 Web「华为智慧生活」，确认风险说明并开启功能。
 2. 未安装 Bridge：点「**从内置快照安装…**」→ **重启 Home Assistant**（升级后如需同步补丁，点「**同步内置 Bridge 补丁…**」→ 重启 HA）。
 3. 刷新页面，点「**一键添加 OneConnect Bridge 集成…**」→ 选择与手机同一局域网的 IPv4 网卡 → 确认添加（自动调用 HA 配置流程）。
-4. 按页面配对向导，用华为智慧生活 App 输入 HA 通知里的 **PIN** 完成父网关配对。
+4. 按页面配对向导，用华为智慧生活 App 输入 Web 父网关卡片/配对弹窗直接显示的 **PIN** 完成父网关配对；Pin 由助手从 HA 通知读取，过期可「刷新配对 PIN」/「重新生成配对 PIN…」；已添加父网关时向导会自动跳过添加集成步骤，并可在「更改网卡…」修改局域网网卡。
 5. 回到 Web 选择开窗器 → 推荐 **9MY5 智控窗帘**（最稳）或 **2OY9 杜亚外开窗**（02C 开窗器类目、10 档速度/力度 10–100%、电压估算电量）→ 生成映射并重载。
 
 > 加载项升级**不会自动覆盖** `/config/custom_components/oneconnect_bridge`。请用 Web 的安装/同步入口，不要从 HACS 单独安装上游原版；2R8R / 2QKP / 2ACW / 2C5R 模型已下架。完整说明与边界见根仓 [README.md](../README.md#华为智慧生活oneconnect-bridge)。
 
 ## 涂鸦 / 智能生活（Tuya Cloud HA Bridge）
 
-Web「**涂鸦 / 智能生活**」页签可安装涂鸦官方集成并一键添加 `Tuya Cloud HA Bridge` 条目：粘贴 `tuya.ai` 的 API Key → 页面本地展示绑定二维码 → 涂鸦智能 / 智能生活 App（≥7.6.0）扫码 → 回本页提交绑定。API Key 只在本次请求转发给 HA 配置流程，不保存、不写日志；扫码和添加子设备在涂鸦 App 完成。完整说明见根仓 [README.md](../README.md#涂鸦--智能生活tuya-cloud-ha-bridge)。
+Web「**涂鸦 / 智能生活**」页签可安装/同步涂鸦官方集成并一键添加 `Tuya Cloud HA Bridge` 条目：粘贴 `tuya.ai` 的 API Key → 页面本地展示绑定二维码 → 涂鸦智能 / 智能生活 App（≥7.6.0）扫码 → 回本页提交绑定。API Key 只在本次请求转发给 HA 配置流程，不保存、不写日志；扫码和添加子设备在涂鸦 App 完成。桥接代码按内容指纹检测内置补丁差异，可在本页「同步内置补丁…」备份并替换（保留涂鸦凭据/虚拟网关绑定，同步后重启 HA）。完整说明见根仓 [README.md](../README.md#涂鸦--智能生活tuya-cloud-ha-bridge)。
 
 ## Apple Home（HomeKit Bridge）
 
-Web 第 5 个页签「**Apple Home**」通过 HA 内置 HomeKit Bridge 把慧尖开窗器接入 Apple 家庭 App：无 Bridge 时可一键创建（默认只同步 `cover` 开窗器），页内直接展示配对二维码与 PIN；已有 Bridge 时展示桥名/端口/同步域，不重复创建。已有 Bridge 还支持页内「编辑过滤 / 模式…」（bridge/accessory、include/exclude、域与实体级过滤）、刷新/重发配对通知、改名、解除配对、删除桥；端口由 HA 自动分配，Web 只读展示。二维码/PIN 由助手经 HA WebSocket 读取 HomeKit Pairing 通知后回传，仅内存中转、不落盘不写日志。完整说明见根仓 [README.md](../README.md#apple-homehomekit-bridge)。
+Web 第 5 个页签「**Apple Home**」通过 HA 内置 HomeKit Bridge 把慧尖开窗器接入 Apple 家庭 App：无 Bridge 时可一键创建（默认只同步 `cover` 开窗器），页内直接展示配对二维码与 PIN；已有 Bridge 时展示桥名/端口/同步域，不重复创建。已有 Bridge 还支持页内「编辑过滤 / 模式…」（bridge/accessory、include/exclude、域与实体级过滤，以及摄像头/音频、空调配件类型、桥接设备触发器）、刷新/重发配对通知、改名、解除配对、删除桥；端口由 HA 自动分配，Web 只读展示。二维码/PIN 由助手经 HA WebSocket 读取 HomeKit Pairing 通知后回传，仅内存中转、不落盘不写日志。完整说明见根仓 [README.md](../README.md#apple-homehomekit-bridge)。
 
 ## 与其他 MQTT 加载项共存（zigbee2mqtt / ESPHome / Tasmota…）
 

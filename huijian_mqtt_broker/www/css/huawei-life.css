@@ -150,6 +150,12 @@ body.tab-huawei #roomBar { display: none !important; }
 .oc-bullets { margin: 10px 0 0; padding-left: 18px; }
 .oc-bullets li { font-size: 12px; line-height: 1.85; color: var(--text-secondary); margin-bottom: 3px; }
 .oc-bullets b { color: var(--text-primary); }
+.oc-pairing-pin {
+    font-family: "SF Mono", Consolas, Menlo, monospace;
+    font-size: 22px; font-weight: 700; letter-spacing: .08em;
+    color: var(--text-primary); background: rgba(255, 255, 255, .08);
+    padding: 2px 8px; border-radius: 6px;
+}
 
 .oc-kv { display: flex; flex-direction: column; }
 .oc-kv-row {

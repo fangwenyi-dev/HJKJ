@@ -98,10 +98,11 @@ LoRa 网关 (MQTT 客户端)
 1. 安装/启动本加载项，打开 Web →「**华为智慧生活**」→ 勾选确认风险并开启功能。
 2. 若还没安装 Bridge，点「**从内置快照安装…**」（复制慧尖适配版到 `/config/custom_components/oneconnect_bridge`）→ **重启 Home Assistant**。
 3. 重启后刷新页面，点「**一键添加 OneConnect Bridge 集成…**」→ 选择与华为手机同一局域网的 IPv4 网卡（页面会自动推荐，跳过 docker0 / hassio / tailscale）→ 确认添加。
-4. HA 会立即启动 OneConnect Bridge 并在持久通知中给出配对 **PIN**（约 5 分钟有效）；按页面配对向导，在华为智慧生活 App 中添加网关并输入 PIN。
+4. HA 会立即启动 OneConnect Bridge；**网页会直接从 HA 通知读取配对 PIN（约 5 分钟有效）并显示在父网关/配对弹窗**，无需去 HA 通知中心或集成页。按页面配对向导，在华为智慧生活 App 中添加网关并输入 PIN；未配对时可点「重新生成配对 PIN…」，已添加父网关后向导会自动跳过“添加集成”步骤。
 5. 父网关在线后回到 Web，勾选开窗器 → 选择物模型 →「生成映射并重载」。
 
 > 加载项升级**不会自动覆盖** HA 里的 `custom_components/oneconnect_bridge`。Web「连接状态」会按代码内容指纹（同 manifest 版本号也会比较）提示差异，点「**同步内置 Bridge 补丁…**」备份并替换，再**重启 HA**。不要用 HACS 单独装上游原版——原版没有慧尖 virtual 补丁，2OY9 会变成“能看见但不能控”。
+> 父网关的局域网 IPv4 网卡可在 Web 父网关卡片点「**更改网卡…**」直接修改（HA options flow），保存后 HA 自动重载；常用配对、重发 PIN、网卡、映射与重载都无需跳到 HA 集成页。
 
 ### 当前物模型
 
@@ -125,6 +126,8 @@ LoRa 网关 (MQTT 客户端)
 4. 扫码确认后回到本页点「我已扫码，提交绑定」；成功后自动刷新。随后在涂鸦 App 的虚拟网关面板里添加子设备，勾选本页慧尖开窗器即可。
 
 > API Key 只在本次请求中转发给本地助手和 HA 配置流程，页面不保存、不写日志；涂鸦 App 扫码和添加子设备仍需在手机上完成。涂鸦官方桥把 HA `cover` 实体按其规则暴露到涂鸦，慧尖开窗器在涂鸦 App 中的显示/能力以真实账号验收为准。
+
+> 本页支持从加载项内置快照安装 Tuya Bridge，并在安装后按**代码内容指纹**提示内置补丁差异（同 manifest 版本号也检测）。连接状态出现「**同步内置补丁…**」时可在 Web 内备份并替换已安装代码；不会动涂鸦 API Key、虚拟网关绑定和 `.storage/tuya_cloud_ha_bridge` 凭据。同步完成后必须**重启 Home Assistant**。
 
 ## Apple Home（HomeKit Bridge）
 

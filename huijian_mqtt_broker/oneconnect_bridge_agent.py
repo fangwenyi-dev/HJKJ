@@ -31,6 +31,11 @@ from urllib import error as urlerror
 from urllib import request as urlrequest
 from urllib.parse import urlparse
 
+try:  # 加载项镜像同时带 apple_home_agent（独立 stdlib WebSocket 客户端）
+    from apple_home_agent import ws_command
+except Exception:  # pragma: no cover - 独立部署/测试时允许缺失
+    ws_command = None  # type: ignore[assignment]
+
 try:  # 加载项镜像 requirements.txt 里装了 PyYAML
     import yaml
 except ImportError:  # pragma: no cover - 仅在依赖缺失时走到
@@ -223,6 +228,42 @@ def _recommend_interface(options: list[dict[str, str]]) -> str:
         return rank
 
     return str(min(options, key=score).get("value") or "")
+
+
+def _pairing_from_notifications(
+    serial: str, notifications: Any
+) -> dict[str, str] | None:
+    """从 HA 持久通知里取 OneConnect Bridge 的配对 PIN。"""
+    if not isinstance(notifications, list) or not serial:
+        return None
+    wanted = f"{BRIDGE_DOMAIN}_{serial}_pairing"
+    for notification in notifications:
+        if not isinstance(notification, dict):
+            continue
+        notification_id = str(notification.get("notification_id") or "")
+        if notification_id and notification_id != wanted:
+            continue
+        message = str(notification.get("message") or "")
+        match = re.search(r"PIN\s*[：:]\s*\**\s*(\d{4,8})", message, re.IGNORECASE)
+        if not match:
+            continue
+        return {
+            "pin": match.group(1),
+            "title": str(notification.get("title") or "OneConnect Bridge pairing"),
+            "notification_id": notification_id,
+            "expires_hint": "约 5 分钟",
+        }
+    return None
+
+
+def _interface_default(schema: Any) -> str:
+    if not isinstance(schema, list):
+        return ""
+    for field in schema:
+        if isinstance(field, dict) and field.get("name") == "interface_ip":
+            default = field.get("default")
+            return str(default) if default is not None else ""
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -743,6 +784,7 @@ class OneConnectAgent:
             if not isinstance(raw, dict) or raw.get("domain") != BRIDGE_DOMAIN:
                 continue
             data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+            options = raw.get("options") if isinstance(raw.get("options"), dict) else {}
             serial = str(data.get("serial") or raw.get("title") or raw.get("unique_id") or "")
             entries.append(
                 {
@@ -750,6 +792,9 @@ class OneConnectAgent:
                     "title": str(raw.get("title") or serial),
                     "serial": serial,
                     "disabled": bool(raw.get("disabled_by")),
+                    "interface_ip": str(
+                        options.get("interface_ip") or data.get("interface_ip") or ""
+                    ),
                 }
             )
         return entries
@@ -765,6 +810,146 @@ class OneConnectAgent:
         if not isinstance(handlers, list):
             return None
         return [str(item) for item in handlers if isinstance(item, str)]
+
+    # ---- 配对 PIN（经 HA WebSocket 读 persistent notification） -----------
+
+    def _pairing_notifications(self) -> list[dict[str, Any]]:
+        if ws_command is None or not isinstance(self.ha, HAClient):
+            return []
+        try:
+            result = ws_command(
+                self.ha.base_url,
+                self.ha.token,
+                {"type": "persistent_notification/get"},
+                timeout=8.0,
+            )
+        except Exception:  # noqa: BLE001 - 读不到通知不影响状态页
+            return []
+        return [item for item in result if isinstance(item, dict)] if isinstance(result, list) else []
+
+    def refresh_pairing(self, entry_id: Any, reload: bool = False) -> dict[str, Any]:
+        if not isinstance(entry_id, str) or not entry_id:
+            raise AgentError("缺少 entry_id")
+        entry = self._entry_by_id(entry_id)
+        if reload:
+            self._require_mutation_allowed()
+            try:
+                self.ha.request(
+                    "POST",
+                    f"/config/config_entries/entry/{entry_id}/reload",
+                    timeout=60,
+                )
+            except AgentError as exc:
+                raise AgentError(
+                    f"重新发起 OneConnect Bridge 配对失败：{exc.message}",
+                    502,
+                    "pairing_reload_failed",
+                ) from exc
+            time.sleep(1.2)
+        pairing = _pairing_from_notifications(
+            str(entry.get("serial") or ""), self._pairing_notifications()
+        )
+        if reload and not pairing:
+            for _ in range(8):
+                time.sleep(0.5)
+                pairing = _pairing_from_notifications(
+                    str(entry.get("serial") or ""), self._pairing_notifications()
+                )
+                if pairing:
+                    break
+        return {
+            "ok": True,
+            "entry_id": entry_id,
+            "pairing": pairing,
+            "pairing_available": bool(pairing),
+        }
+
+    # ---- 修改父网关网卡（HA options flow） --------------------------------
+
+    def start_interface_options(self, entry_id: Any) -> dict[str, Any]:
+        if not isinstance(entry_id, str) or not entry_id:
+            raise AgentError("缺少 entry_id")
+        self._require_mutation_allowed()
+        self._entry_by_id(entry_id)
+        try:
+            result = self.ha.request(
+                "POST",
+                "/config/config_entries/options/flow",
+                {"handler": entry_id},
+                timeout=30,
+            )
+        except AgentError as exc:
+            raise AgentError(
+                f"启动父网关网卡编辑失败：{exc.message}", 502, "options_flow_failed"
+            ) from exc
+        if not isinstance(result, dict) or result.get("type") != "form" or not result.get("flow_id"):
+            raise AgentError(
+                f"HA 未返回 OneConnect Bridge 网卡选项：{result!r}",
+                502,
+                "options_flow_failed",
+            )
+        options = _extract_interface_options(result.get("data_schema"))
+        if not options:
+            self.cancel_options_flow(result.get("flow_id"))
+            raise AgentError("HA 主机没有可用的 IPv4 局域网接口", 409, "no_interface")
+        return {
+            "ok": True,
+            "entry_id": entry_id,
+            "flow_id": str(result["flow_id"]),
+            "step_id": str(result.get("step_id") or "init"),
+            "options": options,
+            "current": _interface_default(result.get("data_schema")),
+        }
+
+    def save_interface_options(self, flow_id: Any, interface_ip: Any) -> dict[str, Any]:
+        self._require_mutation_allowed()
+        if not isinstance(flow_id, str) or not flow_id:
+            raise AgentError("缺少 flow_id")
+        if not isinstance(interface_ip, str) or not interface_ip.strip():
+            raise AgentError("请选择 IPv4 网卡")
+        try:
+            result = self.ha.request(
+                "POST",
+                f"/config/config_entries/options/flow/{flow_id}",
+                {"interface_ip": interface_ip.strip()},
+                timeout=30,
+            )
+        except AgentError as exc:
+            raise AgentError(
+                f"保存 OneConnect Bridge 网卡失败：{exc.message}",
+                502,
+                "options_flow_failed",
+            ) from exc
+        if isinstance(result, dict) and result.get("errors"):
+            raise AgentError(
+                f"保存 OneConnect Bridge 网卡失败：{result['errors']}",
+                400,
+                "options_flow_invalid",
+            )
+        if not isinstance(result, dict) or result.get("type") not in ("create_entry", "form", "abort"):
+            raise AgentError(
+                f"OneConnect Bridge 网卡选项响应异常：{result!r}",
+                502,
+                "options_flow_failed",
+            )
+        if result.get("type") == "abort":
+            raise AgentError(
+                f"OneConnect Bridge 网卡选项流程已中止：{result.get('reason')}",
+                409,
+                "options_flow_aborted",
+            )
+        return {"ok": True, "saved": True, "interface_ip": interface_ip.strip()}
+
+    def cancel_options_flow(self, flow_id: Any) -> dict[str, Any]:
+        if not isinstance(flow_id, str) or not flow_id:
+            return {"ok": True, "cancelled": False}
+        try:
+            self.ha.request(
+                "DELETE", f"/config/config_entries/options/flow/{flow_id}", timeout=10
+            )
+            return {"ok": True, "cancelled": True}
+        except AgentError:
+            return {"ok": True, "cancelled": False}
 
     # ---- 在 Web 里一键添加 OneConnect Bridge 集成 --------------------------
 
@@ -927,6 +1112,7 @@ class OneConnectAgent:
             "title": entry["title"],
             "serial": serial,
             "disabled": entry["disabled"],
+            "interface_ip": entry.get("interface_ip") or "",
             "online": None,
             "ha_child_count": None,
             "mapping_ready": False,
@@ -1136,6 +1322,11 @@ class OneConnectAgent:
             installed_digest and vendor.get("digest") and installed_digest == vendor["digest"]
         )
         entries = snapshot["gateways"]
+        notifications = self._pairing_notifications() if entries else []
+        for entry in entries:
+            entry["pairing"] = _pairing_from_notifications(
+                str(entry.get("serial") or ""), notifications
+            )
         config_flow_ready = True
         config_flow_error: str | None = None
         if installed_manifest is not None and not entries:
@@ -2239,6 +2430,24 @@ class _OneConnectHandler(BaseHTTPRequestHandler):
                 )
             elif path == "/integration/flow/cancel":
                 self._send(200, self.agent.cancel_bridge_flow(body.get("flow_id")))
+            elif path == "/pairing/refresh":
+                self._send(
+                    200,
+                    self.agent.refresh_pairing(
+                        body.get("entry_id"), body.get("reload") is True
+                    ),
+                )
+            elif path == "/options/start":
+                self._send(200, self.agent.start_interface_options(body.get("entry_id")))
+            elif path == "/options/save":
+                self._send(
+                    200,
+                    self.agent.save_interface_options(
+                        body.get("flow_id"), body.get("interface_ip")
+                    ),
+                )
+            elif path == "/options/cancel":
+                self._send(200, self.agent.cancel_options_flow(body.get("flow_id")))
             else:
                 self._send(404, {"ok": False, "error": "unknown endpoint"})
         except AgentError as exc:

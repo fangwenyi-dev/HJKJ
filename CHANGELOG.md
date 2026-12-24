@@ -3,6 +3,46 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.7.1] - 2026-12-25 · 涂鸦 / 华为 / Apple 配置尽量收进 Web
+
+- **目标**：三个页签都能在本页完成安装/同步 Bridge、添加集成、配对/绑定、基础配置与
+  日常管理，不再一上来就把用户送去 HA「设备与服务」；确实需要 HA 官方页面（YAML、
+  端口等无公开 API 的项）只放在折叠的「高级 / 故障排查」里。
+- **根因清理**：
+  - **华为配对向导仍是静态首次使用文案**：已添加父网关后仍说「在 HA 里添加父网关」、
+    底部仍是「去 HA 添加集成」；PIN 只在 HA 持久通知里，Web 看不到。现在：
+    - 主卡片/配对弹窗根据 `S.status.bridge.entries` 自动切换「已添加，无需再添加集成」；
+    - OneConnect 助手经 HA WebSocket `persistent_notification/get` 读取
+      `oneconnect_bridge_{serial}_pairing` 通知里的 PIN，`status` 按父网关附带
+      `pairing`，Web 在网关卡片和配对弹窗直接显示 PIN（约 5 分钟）；
+    - 新增 `POST /pairing/refresh`：可刷新 PIN；`reload:true` 重载未配对父网关重新发 PIN；
+    - 新增 Web「重新生成配对 PIN…」确认弹窗，不再需要去 HA 通知中心/集成页；
+    - 新增 `POST /options/start|save|cancel`（HA options flow）与「更改网卡…」弹窗，
+      在本页修改 OneConnect 父网关的局域网 IPv4 网卡，保存后 HA 自动重载；
+    - 配对向导步骤 1 改为本页一键添加（未添加时）或「已添加，无需重复添加」（已添加时），
+      删除主区域「打开 HA 集成页面（备用）」按钮。
+  - **涂鸦无法在 Web 同步内置补丁，且检测不到同版本号补丁差异**：Tuya 助手缺少
+    `sync_bridge` 与内容指纹比对；已移植与 OneConnect 同款的 SHA-256 指纹、
+    `sync_bridge`（覆盖前备份到数据目录，保留 `.storage/tuya_cloud_ha_bridge` 凭据与绑定）
+    与 `POST /bridge/sync`；Web 状态卡片显示「同步内置补丁…」确认弹窗（需勾选确认，重启 HA）；
+    同时保留重启提示。
+  - **涂鸦已配置后仍显示首次步骤 + HA 链接**：`gatewayCardHtml` 不再调用
+    `setupStepsHtml(true)`；安装/一键添加主区域去掉「打开 HA 集成页面（备用）」，
+    只在折叠「高级 / 故障排查」保留备用链接。
+  - **Apple Home 仍有 5 处「打开 HA 集成页面」主按钮**：保留一处高级折叠备用链接
+    （HomeKit 集成不可用时的兜底除外）；创建、刷新/重发通知、配对弹窗不再放 HA 跳转按钮；
+    「未包含 cover」文案改为先在 Web「编辑过滤 / 模式…」加 cover。
+  - **Apple HomeKit options 只到实体选择为止**：此前助手实体步骤后用 schema 默认值
+    自动走完 cameras/climate/bridged_device_triggers，用户无法在 Web 改摄像头/音频/
+    空调配件类型/桥接触发器。现在 `advance_options` 把这些步骤也返回给页面，逐页渲染
+    字段并提交，直到 `create_entry`；Web 增加对应步骤标题、字段中文标签与提示。
+- **测试**：新增 `test_web_only_setup_v271.py`（静态契约）、OneConnect PIN/网卡选项、
+  Tuya 补丁同步与存储保留、HomeKit options 多步交互测试；网关全量与金标结果见验证行。
+- **验证**：网关全量 **2526 passed / 17 failed**（17 条既有 Windows 基线红）；
+  语音 **3534 passed / 9 skipped**；真实 HA 金标 **PASS 26 / FAIL 0**；
+  `node --check`（apple-home.js / huawei-life.js / tuya-life.js）、`py_compile`、
+  `bash -n run.sh`、`compileall` 通过。
+
 ## [2.7.0] - 2026-12-25 · 修复 Apple Home 桥卡片字段显示不全
 
 - **现象**：Apple Home 已有桥卡片上「条目 / 同步域 / 模式 / 实体过滤」只剩标签，

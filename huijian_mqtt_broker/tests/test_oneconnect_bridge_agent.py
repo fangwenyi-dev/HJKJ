@@ -861,6 +861,69 @@ def test_status_and_add_integration_report_bridge_not_loaded_until_restart(tmp_p
     assert "Invalid handler" not in excinfo.value.message
 
 
+def test_pairing_pin_and_interface_options_are_available_in_web(tmp_path):
+    agent, ha, _config, _gw = build_env(tmp_path)
+    enable(agent)
+    notification = {
+        "notification_id": f"oneconnect_bridge_{SERIAL}_pairing",
+        "title": "OneConnect Bridge 配对",
+        "message": f"网关：**`{SERIAL}`** 正在等待配对。\n\n# PIN：654321\n\n请打开华为智慧生活。",
+    }
+    agent._pairing_notifications = lambda: [notification]
+    gateway = agent.status()["bridge"]["entries"][0]
+    assert gateway["pairing"]["pin"] == "654321"
+    assert gateway["interface_ip"] == "192.168.1.91"
+    refreshed = agent.refresh_pairing(ENTRY_ID, False)
+    assert refreshed["pairing_available"] is True
+    assert refreshed["pairing"]["pin"] == "654321"
+
+    calls = []
+    original = ha.request
+
+    def fake_request(method, path, payload=None, *, timeout=None):
+        calls.append((method, path, payload))
+        if method == "POST" and path == "/config/config_entries/options/flow":
+            assert payload == {"handler": ENTRY_ID}
+            return {
+                "type": "form", "flow_id": "opt-iface", "step_id": "init",
+                "data_schema": [{
+                    "type": "select", "name": "interface_ip", "required": True,
+                    "default": "192.168.1.91",
+                    "options": [
+                        ["192.168.1.91", "enp2s0 — 192.168.1.91"],
+                        ["172.30.232.1", "docker0 — 172.30.232.1"],
+                    ],
+                }],
+            }
+        if method == "POST" and path == "/config/config_entries/options/flow/opt-iface":
+            return {"type": "create_entry", "title": ""}
+        if method == "POST" and path == f"/config/config_entries/entry/{ENTRY_ID}/reload":
+            return []
+        if method == "DELETE" and path == "/config/config_entries/options/flow/opt-iface":
+            return {"message": "Flow aborted"}
+        return original(method, path, payload, timeout=timeout)
+
+    ha.request = fake_request  # type: ignore[method-assign]
+    started = agent.start_interface_options(ENTRY_ID)
+    assert started["current"] == "192.168.1.91"
+    assert [item["value"] for item in started["options"]] == [
+        "192.168.1.91", "172.30.232.1",
+    ]
+    saved = agent.save_interface_options("opt-iface", "172.30.232.1")
+    assert saved["saved"] is True
+    assert calls[-1] == (
+        "POST", "/config/config_entries/options/flow/opt-iface",
+        {"interface_ip": "172.30.232.1"},
+    )
+    assert agent.cancel_options_flow("opt-iface")["cancelled"] is True
+    reloaded = agent.refresh_pairing(ENTRY_ID, True)
+    assert reloaded["pairing"]["pin"] == "654321"
+    assert any(
+        method == "POST" and path == f"/config/config_entries/entry/{ENTRY_ID}/reload"
+        for method, path, _payload in calls
+    )
+
+
 def test_http_get_health_and_post_requires_ui_header(tmp_path):
     agent, _ha, _config, _gw = build_env(tmp_path)
     server = agent_mod.make_server(agent, "127.0.0.1", 0)

@@ -1149,7 +1149,9 @@ class AppleHomeAgent:
                     raise AgentError("实体列表无效", 400, "options_invalid")
                 payload = {"entities": list(dict.fromkeys(entities))}
         else:
-            raise AgentError("不支持的 HomeKit 选项步骤", 400, "options_invalid")
+            # cameras / climate / bridged_device_triggers 等后续步骤：
+            # 由页面渲染字段并按 HA 返回的 schema 回填，原样提交即可。
+            payload = dict(values)
 
         try:
             result = self.ha.request(
@@ -1184,44 +1186,22 @@ class AppleHomeAgent:
                 "options_flow_failed",
             )
 
-        # 实体/配件选择后，HA 仍可能经过 cameras / climate / bridged_device_triggers
-        # 等步骤；用各字段默认值回填以保留现有配置，直至 create_entry。
-        for _ in range(10):
-            flow_type = result.get("type")
-            if flow_type == "create_entry":
-                return {"ok": True, "entry_id": entry_id, "flow_id": flow_id, "done": True}
-            if flow_type == "abort":
-                raise AgentError(
-                    f"HomeKit 选项流程已中止：{result.get('reason')}",
-                    409,
-                    "options_flow_aborted",
-                )
-            if flow_type != "form":
-                raise AgentError(
-                    f"HomeKit 选项流程返回异常：{result!r}", 502, "options_flow_failed"
-                )
-            next_step = str(result.get("step_id") or "")
-            if next_step not in ("cameras", "climate", "bridged_device_triggers"):
-                raise AgentError(
-                    f"HomeKit 选项流程进入未支持步骤：{next_step}", 502, "options_flow_failed"
-                )
-            auto_payload = _default_form_values(result.get("data_schema"))
-            try:
-                result = self.ha.request(
-                    "POST",
-                    f"/config/config_entries/options/flow/{flow_id}",
-                    auto_payload,
-                    timeout=30,
-                )
-            except AgentError as exc:
-                raise AgentError(
-                    f"提交 HomeKit 选项失败：{exc.message}", 502, "options_flow_failed"
-                ) from exc
-            if not isinstance(result, dict):
-                raise AgentError(
-                    f"HomeKit 选项流程返回异常：{result!r}", 502, "options_flow_failed"
-                )
-        raise AgentError("HomeKit 选项流程步骤过多", 502, "options_flow_failed")
+        # 后续步骤（cameras / climate / bridged_device_triggers 等）也返回给
+        # 页面渲染，由用户修改后继续提交，直至 create_entry。
+        flow_type = result.get("type")
+        if flow_type == "create_entry":
+            return {"ok": True, "entry_id": entry_id, "flow_id": flow_id, "done": True}
+        if flow_type == "form":
+            return self._options_form_payload(result, entry_id, flow_id)
+        if flow_type == "abort":
+            raise AgentError(
+                f"HomeKit 选项流程已中止：{result.get('reason')}",
+                409,
+                "options_flow_aborted",
+            )
+        raise AgentError(
+            f"HomeKit 选项流程返回异常：{result!r}", 502, "options_flow_failed"
+        )
 
     def cancel_options(self, flow_id: Any) -> dict[str, Any]:
         return {"ok": True, "cancelled": self._abort_options_flow(flow_id)}

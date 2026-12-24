@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import os
 import re
@@ -40,6 +41,7 @@ _MIN_HA_VERSION_TUPLE = (2026, 3, 0)
 DEFAULT_HTTP_PORT = 11000
 DEFAULT_HA_API = "http://supervisor/core/api"
 VENDOR_DIR_DEFAULT = "/usr/share/tuya_cloud_ha_bridge"
+BRIDGE_DIGEST_SUFFIXES = (".py", ".json", ".yaml", ".yml")
 COVER_FEATURE_SET_POSITION = 4
 MAX_BODY_BYTES = 64 * 1024
 
@@ -235,10 +237,17 @@ class TuyaCloudAgent:
         *,
         ha: HAClient | None = None,
         vendor_dir: Path | None = None,
+        data_dir: Path | None = None,
     ) -> None:
         self.config_dir = Path(config_dir)
         self.ha = ha or HAClient(DEFAULT_HA_API, os.environ.get("SUPERVISOR_TOKEN", ""))
         self.vendor_dir = Path(vendor_dir) if vendor_dir else None
+        if data_dir is not None:
+            self.data_dir = Path(data_dir)
+        elif Path("/data").is_dir():
+            self.data_dir = Path("/data")
+        else:
+            self.data_dir = self.config_dir / ".huijian_tuya"
         self._lock = threading.RLock()
 
     # ---- HA 事实来源（文件 + REST） --------------------------------------
@@ -296,13 +305,43 @@ class TuyaCloudAgent:
     def _installed_dir(self) -> Path:
         return self.config_dir / "custom_components" / BRIDGE_DOMAIN
 
+    def _dir_digest(self, directory: Path | None) -> str | None:
+        """对运行相关文件做稳定指纹，识别同版本号但补丁不同的已安装 Bridge。"""
+        if directory is None or not directory.is_dir():
+            return None
+        digest = hashlib.sha256()
+        found = False
+        try:
+            paths = sorted(directory.rglob("*"))
+        except OSError:
+            return None
+        for path in paths:
+            if not path.is_file():
+                continue
+            relative = path.relative_to(directory)
+            if "__pycache__" in relative.parts:
+                continue
+            if path.suffix.lower() not in BRIDGE_DIGEST_SUFFIXES:
+                continue
+            try:
+                data = path.read_bytes()
+            except OSError:
+                return None
+            found = True
+            digest.update(relative.as_posix().encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(data)
+            digest.update(b"\0")
+        return digest.hexdigest() if found else None
+
     def _vendor_info(self) -> dict[str, Any]:
         manifest = self._manifest(self.vendor_dir)
         if not manifest:
-            return {"available": False, "version": None}
+            return {"available": False, "version": None, "digest": None}
         return {
             "available": True,
             "version": str(manifest.get("version") or ""),
+            "digest": self._dir_digest(self.vendor_dir),
         }
 
     def _bridge_entries(self) -> list[dict[str, Any]]:
@@ -604,6 +643,14 @@ class TuyaCloudAgent:
             str(installed_manifest.get("version") or "") if installed_manifest else None
         )
         vendor = self._vendor_info()
+        installed_digest = (
+            self._dir_digest(self._installed_dir()) if installed_manifest else None
+        )
+        vendor_matches_installed = bool(
+            installed_digest
+            and vendor.get("digest")
+            and installed_digest == vendor["digest"]
+        )
         entries = snapshot["entries"]
         config_flow_ready = True
         config_flow_error: str | None = None
@@ -628,10 +675,14 @@ class TuyaCloudAgent:
                 "version": installed_version,
                 "vendor_available": vendor["available"],
                 "vendor_version": vendor["version"],
+                "vendor_matches_installed": vendor_matches_installed,
                 "update_available": bool(
                     installed_version
                     and vendor.get("version")
-                    and vendor["version"] != installed_version
+                    and (
+                        vendor["version"] != installed_version
+                        or (vendor.get("digest") and not vendor_matches_installed)
+                    )
                 ),
                 "config_flow_ready": config_flow_ready,
                 "config_flow_error": config_flow_error,
@@ -764,6 +815,98 @@ class TuyaCloudAgent:
             "restart_required": True,
         }
 
+    def sync_bridge(self, confirm: Any) -> dict[str, Any]:
+        """把加载项内置的 Tuya Bridge 快照同步到已安装副本（保留涂鸦凭据/绑定）。"""
+        if confirm is not True:
+            raise AgentError("同步前需要显式确认（confirm: true）", 400, "confirm_required")
+        if not version_is_supported(self._read_ha_version()):
+            raise AgentError(
+                f"当前 HA 版本低于 {MIN_HA_VERSION}，不开放此功能", 409, "ha_version_too_old"
+            )
+        vendor_manifest = self._manifest(self.vendor_dir)
+        if not vendor_manifest:
+            raise AgentError(
+                "本次镜像未内置 Tuya Cloud HA Bridge 快照，无法同步", 409, "vendor_missing"
+            )
+        with self._lock:
+            target = self._installed_dir()
+            installed_manifest = self._manifest(target)
+            if installed_manifest is None:
+                if target.exists():
+                    raise AgentError(
+                        "已安装的 Tuya Cloud HA Bridge 目录不完整（缺 manifest.json），请先修复或重装",
+                        409,
+                        "installed_invalid",
+                    )
+                raise AgentError(
+                    "尚未安装 Tuya Cloud HA Bridge，请先使用「从内置快照安装」",
+                    409,
+                    "not_installed",
+                )
+            vendor_digest = self._dir_digest(self.vendor_dir)
+            installed_digest = self._dir_digest(target)
+            version = str(vendor_manifest.get("version") or "")
+            if not vendor_digest or vendor_digest == installed_digest:
+                return {
+                    "ok": True,
+                    "changed": False,
+                    "version": version,
+                    "installed_to": str(target),
+                    "restart_required": False,
+                }
+
+            backup_root = self.data_dir / "tuya_cloud_ha_bridge_backups"
+            backup_root.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            backup = backup_root / f"tuya_cloud_ha_bridge-{stamp}"
+            counter = 1
+            while backup.exists():
+                counter += 1
+                backup = backup_root / f"tuya_cloud_ha_bridge-{stamp}-{counter}"
+
+            temporary = target.parent / f".{BRIDGE_DOMAIN}.syncing-{os.getpid()}"
+            retired = target.parent / f".{BRIDGE_DOMAIN}.old-{os.getpid()}"
+            for stale in (temporary, retired):
+                if stale.exists():
+                    shutil.rmtree(stale, ignore_errors=True)
+            ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+            try:
+                shutil.copytree(target, backup, ignore=ignore)
+                shutil.copytree(self.vendor_dir, temporary, ignore=ignore)
+                os.replace(target, retired)
+                try:
+                    os.replace(temporary, target)
+                except OSError:
+                    # 新目录换不进去就把旧目录放回原位，避免 Bridge 代码目录丢失
+                    os.replace(retired, target)
+                    raise
+                shutil.rmtree(retired, ignore_errors=True)
+            except OSError as exc:
+                shutil.rmtree(temporary, ignore_errors=True)
+                if retired.exists() and not target.exists():
+                    try:
+                        os.replace(retired, target)
+                    except OSError:
+                        pass
+                raise AgentError(
+                    f"同步 Tuya Cloud HA Bridge 失败：{exc}", 500, "sync_failed"
+                ) from exc
+            try:
+                os.chmod(target, 0o755)
+            except OSError:
+                pass
+        LOGGER.info(
+            "已同步内置 Tuya Cloud HA Bridge %s → %s（备份 %s）", version, target, backup
+        )
+        return {
+            "ok": True,
+            "changed": True,
+            "version": version,
+            "installed_to": str(target),
+            "backup": str(backup),
+            "restart_required": True,
+        }
+
 
 # ---------------------------------------------------------------------------
 # HTTP 层
@@ -841,6 +984,8 @@ class _TuyaHandler(BaseHTTPRequestHandler):
             body = self._read_json()
             if path == "/install":
                 self._send(200, self.agent.install_bridge(body.get("confirm")))
+            elif path == "/bridge/sync":
+                self._send(200, self.agent.sync_bridge(body.get("confirm")))
             elif path == "/integration/flow/start":
                 self._send(200, self.agent.start_tuya_integration())
             elif path == "/integration/flow/submit-api-key":

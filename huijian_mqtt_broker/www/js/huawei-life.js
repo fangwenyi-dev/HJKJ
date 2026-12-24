@@ -25,7 +25,7 @@
         error: null,
         busy: false,
         lastResult: null,
-        modal: null,          // null | 'save' | 'save-ha' | 'install' | 'pairing'
+        modal: null,          // null | 'save' | 'save-ha' | 'install' | 'pairing' | 'pairing-resend' | 'interface'
         modalBusy: false,
         modalError: null,
         modalResult: null,
@@ -35,6 +35,10 @@
         integrationFlow: null,
         integrationOptions: [],
         integrationIface: '',
+        interfaceFlowId: null,
+        interfaceEntryId: null,
+        interfaceOptions: [],
+        interfaceValue: '',
         justInstalled: false,
         lastFocus: null,
         initialized: false,
@@ -637,11 +641,17 @@
             '</div>';
     }
 
-    function pairingStepsHtml(compact) {
+    function pairingStepsHtml(compact, existing) {
+        var stepOne = existing
+            ? '<li><b>父网关集成已添加</b>：无需再去 HA「设备与服务」重复添加；配对 PIN 会显示在本页。</li>'
+            : '<li><b>在本页添加父网关</b>：点「一键添加 OneConnect Bridge 集成…」→ 选择与手机同一网段的 IPv4 网卡；无需去 HA 设置页搜索。</li>';
+        var stepTwo = existing
+            ? '<li><b>记下配对 PIN</b>：本页显示的 PIN 约 5 分钟有效；未显示时点「刷新配对 PIN」或「重新生成配对 PIN」。</li>'
+            : '<li><b>记下配对 PIN</b>：添加完成后本页会自动显示 PIN（约 5 分钟有效），无需去 HA 通知中心查看。</li>';
         var steps = '' +
             '<ol class="oc-steps">' +
-                '<li><b>在 HA 里添加父网关</b>：设置 → 设备与服务 → 添加集成 → 搜索「OneConnect Bridge」→ 选择与手机同一网段的 IPv4 网卡。</li>' +
-                '<li><b>记下 PIN</b>：完成后 HA 的持久通知会出现一个 PIN（约 5 分钟有效）。</li>' +
+                stepOne +
+                stepTwo +
                 '<li><b>手机配对</b>：打开华为智慧生活 App → 添加设备/网关 → 选择发现到的网关，手动输入 PIN。</li>' +
                 '<li><b>等它上线</b>：回到本页，「父网关」显示在线后，在下方勾选要接入的开窗器 → 生成映射并重载。</li>' +
             '</ol>';
@@ -668,7 +678,6 @@
                    pairingStepsHtml(false) +
                    '<div class="oc-btnrow">' +
                        (ready ? '<button class="btn btn-primary btn-sm" data-oc-action="add-integration"' + ((S.busy || S.loading) ? ' disabled' : '') + '>一键添加 OneConnect Bridge 集成…</button>' : '') +
-                       '<button class="btn btn-ghost btn-sm" data-oc-action="open-integrations">打开 HA 集成页面（备用）</button>' +
                        '<button class="btn btn-ghost btn-sm" data-oc-action="open-pairing">打开配对向导</button>' +
                     '<button class="btn btn-ghost btn-sm" data-oc-action="refresh"' + (S.loading ? ' disabled' : '') + '>我已配对，刷新</button>' +
                 '</div>' +
@@ -702,6 +711,7 @@
                     '<div class="oc-card-title">父网关<span class="oc-tag">' + (children.length) + ' 个子设备</span></div>' +
                     '<div class="oc-btnrow">' +
                         '<button class="btn btn-ghost btn-sm" data-oc-action="reload"' + (S.busy || !gateway.reload_entity_id ? ' disabled' : '') + '>重载子设备配置</button>' +
+                        '<button class="btn btn-ghost btn-sm" data-oc-action="edit-interface"' + (S.busy ? ' disabled' : '') + '>更改网卡…</button>' +
                         '<button class="btn btn-ghost btn-sm" data-oc-action="open-pairing">配对向导</button>' +
                     '</div>' +
                 '</div>' +
@@ -713,9 +723,16 @@
                         '<span class="oc-pill oc-pill-' + (online ? 'ok' : 'warn') + '">' + esc(onlineText) + '</span>' +
                         '<span class="oc-muted">子设备 ' + esc(count) + ' / 64</span>' +
                     '</div>' +
+                    (gateway.pairing && gateway.pairing.pin
+                        ? '<div class="oc-warn"><b>OneConnect 配对 PIN：</b><code class="oc-pairing-pin">' +
+                            esc(gateway.pairing.pin) + '</code> <span class="oc-muted">' +
+                            esc(gateway.pairing.expires_hint || '约 5 分钟') + '</span>' +
+                            '<div class="oc-hint">在华为智慧生活 App → 添加设备/网关 → 选择发现到的网关 → 手动输入 PIN。本页已自动读取 HA 配对通知，无需去 HA 通知中心。</div></div>'
+                        : '') +
                     (chips ? '<div class="oc-chips">' + chips + '</div>' : '<div class="oc-hint">还没有已注册的子设备。</div>') +
                     retiredModelsWarningHtml(children) +
-                    '<div class="oc-meta">映射文件：<code>' + esc(gateway.mapping_path) + '</code></div>' +
+                    '<div class="oc-meta">映射文件：<code>' + esc(gateway.mapping_path) + '</code>' +
+                        (gateway.interface_ip ? ' · 网卡 <code>' + esc(gateway.interface_ip) + '</code>' : '') + '</div>' +
                     (gateway.mapping_error ? '<div class="oc-warn">' + esc(gateway.mapping_error) + '</div>' : '') +
                     (!gateway.reload_entity_id ? '<div class="oc-hint">未找到重载按钮实体：父网关离线时无法重载，请稍后再试。</div>' : '') +
                 '</div>' +
@@ -1156,13 +1173,90 @@
                     (busy ? '安装中…' : '确认安装') + '</button>';
         } else if (S.modal === 'pairing') {
             title = '配对向导';
-            body = modalResultBanner() +
-                '<p class="oc-p">第一次接入华为智慧生活，按下面顺序操作。已经配好父网关的话，直接到华为智慧生活 App 查看新设备即可。</p>' +
-                pairingStepsHtml(false) +
-                '<p class="oc-hint">配对需要手机与 HA 主机在同一 IPv4 局域网，且 HA 主机 UDP 5683 空闲、允许组播。</p>';
+            var pairingEntries = (S.status.bridge && S.status.bridge.entries) || [];
+            var pairingGateway = selectedGateway();
+            if (busy) {
+                body = '<div class="oc-loading"><span class="oc-spinner"></span>正在读取 OneConnect 配对状态…</div>';
+                footer = '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal" disabled>取消</button>';
+            } else if (!pairingEntries.length) {
+                body = modalResultBanner() +
+                    '<p class="oc-p">还没有添加 OneConnect Bridge 父网关。关闭本弹窗后，在主页点「一键添加 OneConnect Bridge 集成…」' +
+                        '即可在本页完成创建和网卡选择，无需去 HA 设置页搜索集成。</p>';
+                footer = '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal">完成</button>';
+            } else if (!pairingGateway) {
+                body = modalResultBanner() + '<p class="oc-p">请先在主页选中一个父网关。</p>';
+                footer = '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal">完成</button>';
+            } else if (pairingGateway.pairing && pairingGateway.pairing.pin) {
+                body = modalResultBanner() +
+                    '<p class="oc-p">检测到已添加父网关 <b>' + esc(pairingGateway.serial || pairingGateway.title) + '</b>，' +
+                        '无需再添加集成。配对 PIN 已从 HA 通知读取：</p>' +
+                    '<div class="oc-warn"><b>配对 PIN：</b><code class="oc-pairing-pin">' +
+                        esc(pairingGateway.pairing.pin) + '</code> <span class="oc-muted">' +
+                        esc(pairingGateway.pairing.expires_hint || '约 5 分钟') + '</span></div>' +
+                    pairingStepsHtml(false, true) +
+                    '<p class="oc-hint">配对需要手机与 HA 主机在同一 IPv4 局域网，且 HA 主机 UDP 5683 空闲、允许组播。</p>';
+                footer = '' +
+                    '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal">完成</button>' +
+                    '<button class="btn btn-ghost btn-sm" data-oc-action="refresh-pairing">刷新配对 PIN</button>' +
+                    (pairingGateway.online !== true
+                        ? '<button class="btn btn-primary btn-sm" data-oc-action="regen-pairing">重新生成配对 PIN…</button>'
+                        : '');
+            } else if (pairingGateway.online === true) {
+                body = modalResultBanner() +
+                    '<p class="oc-p">检测到父网关 <b>' + esc(pairingGateway.serial || pairingGateway.title) + '</b> 已在线，集成已添加，无需再次添加或重新配对。</p>' +
+                    '<p class="oc-hint">直接到华为智慧生活 App 查看网关/设备，或回到本页刷新子设备并继续映射开窗器。</p>';
+                footer = '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal">完成</button>';
+            } else {
+                body = modalResultBanner() +
+                    '<p class="oc-p">已检测到父网关 <b>' + esc(pairingGateway.serial || pairingGateway.title) + '</b>，' +
+                        '但当前没有读到配对 PIN 通知（可能已配对、通知已过期，或 HA 尚未生成新 PIN）。</p>' +
+                    pairingStepsHtml(false, true) +
+                    '<p class="oc-hint">配对需要手机与 HA 主机在同一 IPv4 局域网，且 HA 主机 UDP 5683 空闲、允许组播。' +
+                        '如尚未配对，点「重新生成配对 PIN…」会重载该父网关并发起新的配对。</p>' + errorHtml;
+                footer = '' +
+                    '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal">完成</button>' +
+                    '<button class="btn btn-ghost btn-sm" data-oc-action="refresh-pairing">刷新配对 PIN</button>' +
+                    '<button class="btn btn-primary btn-sm" data-oc-action="regen-pairing">重新生成配对 PIN…</button>';
+            }
+        } else if (S.modal === 'pairing-resend') {
+            title = '重新生成 OneConnect 配对 PIN';
+            var resendGateway = selectedGateway();
+            body = '' +
+                '<p class="oc-p">将重载父网关 <b>' + esc((resendGateway && (resendGateway.serial || resendGateway.title)) || '') +
+                    '</b> 以重新发起配对并生成新的 PIN。</p>' +
+                '<ul class="oc-bullets">' +
+                    '<li>仅适用于尚未与华为智慧生活配对的父网关；已配对网关重载后不会生成新 PIN。</li>' +
+                    '<li>重载会短暂断开该父网关，已有子设备映射不会丢失。</li>' +
+                '</ul>' + errorHtml +
+                (busy ? '<div class="oc-loading"><span class="oc-spinner"></span>正在重载父网关并读取新的配对 PIN…</div>' : '');
             footer = '' +
-                '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal">完成</button>' +
-                '<button class="btn btn-primary btn-sm" data-oc-action="open-integrations">去 HA 添加集成</button>';
+                '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
+                '<button class="btn btn-primary btn-sm" data-oc-action="confirm-regen-pairing"' + (busy ? ' disabled' : '') + '>' +
+                    (busy ? '生成中…' : '确认重新生成') + '</button>';
+        } else if (S.modal === 'interface') {
+            title = '更改 OneConnect 父网关网卡';
+            var ifaceOptions2 = (S.interfaceOptions || []).map(function (item) {
+                return '<option value="' + esc(item.value) + '"' +
+                    (item.value === S.interfaceValue ? ' selected' : '') + '>' + esc(item.label) + '</option>';
+            }).join('');
+            if (busy) {
+                body = '<div class="oc-loading"><span class="oc-spinner"></span>正在读取父网关的网卡选项…</div>';
+                footer = '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal" disabled>取消</button>';
+            } else if (!S.interfaceFlowId) {
+                body = errorHtml + '<p class="oc-p">未能读取 OneConnect Bridge 的网卡选项，请关闭后重试。</p>';
+                footer = '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal">取消</button>' +
+                    '<button class="btn btn-primary btn-sm" data-oc-action="edit-interface">重试</button>';
+            } else {
+                body = '' +
+                    '<p class="oc-p">选择与华为智慧生活 App 手机同一局域网的 IPv4 网卡。保存后 HA 会自动重载该父网关。</p>' +
+                    '<label class="oc-select-row">局域网 IPv4 网卡 <select class="oc-select" data-oc-change="interface"' +
+                        (busy ? ' disabled' : '') + '>' + ifaceOptions2 + '</select></label>' +
+                    '<p class="oc-hint">当前网卡：<code>' + esc((selectedGateway() && selectedGateway().interface_ip) || '未知') + '</code>。' +
+                        '不要选 docker0 / hassio / tailscale；更改网卡后可能需要重新配对。</p>' + errorHtml;
+                footer = '' +
+                    '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
+                    '<button class="btn btn-primary btn-sm" data-oc-action="save-interface"' + (busy ? ' disabled' : '') + '>保存并重载</button>';
+            }
         }
 
         host.innerHTML = '' +
@@ -1178,6 +1272,102 @@
         var focusTarget = host.querySelector('[data-autofocus]');
         if (focusTarget && !busy) {
             try { focusTarget.focus(); } catch (e) { /* ignore */ }
+        }
+    }
+
+    async function openInterfaceOptions() {
+        if (S.busy) return;
+        var gateway = selectedGateway();
+        if (!gateway) return;
+        S.lastFocus = document.activeElement;
+        S.busy = true;
+        S.modal = 'interface';
+        S.modalBusy = true;
+        S.modalError = null;
+        S.interfaceFlowId = null;
+        S.interfaceEntryId = gateway.entry_id;
+        S.interfaceOptions = [];
+        S.interfaceValue = '';
+        render();
+        renderModal();
+        try {
+            var result = await request('options/start', {
+                method: 'POST',
+                body: { entry_id: gateway.entry_id },
+                timeout: 30000,
+            });
+            S.interfaceFlowId = result.flow_id || '';
+            S.interfaceEntryId = result.entry_id || gateway.entry_id;
+            S.interfaceOptions = result.options || [];
+            S.interfaceValue = result.current ||
+                ((S.interfaceOptions[0] && S.interfaceOptions[0].value) || '');
+        } catch (e) {
+            S.modalError = e.message || String(e);
+        } finally {
+            S.busy = false;
+            S.modalBusy = false;
+            render();
+            renderModal();
+        }
+    }
+
+    async function saveInterfaceOptions() {
+        if (S.modalBusy || !S.interfaceFlowId || !S.interfaceValue) return;
+        S.modalBusy = true;
+        S.modalError = null;
+        renderModal();
+        try {
+            await request('options/save', {
+                method: 'POST',
+                body: { flow_id: S.interfaceFlowId, interface_ip: S.interfaceValue },
+                timeout: 30000,
+            });
+            S.interfaceFlowId = null;
+            S.modal = null;
+            S.modalBusy = false;
+            toast('父网关网卡已保存；HA 会自动重载该父网关', 'ok');
+            await refresh();
+        } catch (e) {
+            S.modalBusy = false;
+            S.modalError = e.message || String(e);
+        } finally {
+            S.modalBusy = false;
+            render();
+            renderModal();
+        }
+    }
+
+    async function refreshPairingModal(reload) {
+        if (S.busy) return;
+        var gateway = selectedGateway();
+        if (!gateway) return;
+        S.busy = true;
+        S.modal = 'pairing';
+        S.modalBusy = true;
+        S.modalError = null;
+        render();
+        renderModal();
+        try {
+            var result = await request('pairing/refresh', {
+                method: 'POST',
+                body: { entry_id: gateway.entry_id, reload: !!reload },
+                timeout: 120000,
+            });
+            gateway.pairing = result.pairing || null;
+            if (result.pairing) {
+                toast('已刷新 OneConnect 配对 PIN', 'ok');
+            } else if (reload) {
+                toast('已重载父网关，但暂未读到新的配对 PIN（可能已经配对）', 'warn');
+            } else {
+                toast('没有读到配对 PIN（可能已配对或通知已过期）', 'warn');
+            }
+        } catch (e) {
+            S.modalError = e.message || String(e);
+        } finally {
+            S.busy = false;
+            S.modalBusy = false;
+            render();
+            renderModal();
         }
     }
 
@@ -1225,8 +1415,16 @@
             S.integrationFlow = null;
             request('integration/flow/cancel', { method: 'POST', body: { flow_id: flowId }, timeout: 10000 }).catch(function () {});
         }
+        if (S.modal === 'interface' && S.interfaceFlowId) {
+            var interfaceFlowId = S.interfaceFlowId;
+            S.interfaceFlowId = null;
+            request('options/cancel', { method: 'POST', body: { flow_id: interfaceFlowId }, timeout: 10000 }).catch(function () {});
+        }
         S.integrationOptions = [];
         S.integrationIface = '';
+        S.interfaceOptions = [];
+        S.interfaceValue = '';
+        S.interfaceEntryId = null;
         S.modal = null;
         S.modalError = null;
         S.modalResult = null;
@@ -1253,6 +1451,7 @@
         else if (action === 'remove-mapping') openDeleteModal(target);
         else if (action === 'reload') reloadSelected();
         else if (action === 'open-pairing') openModal('pairing');
+        else if (action === 'edit-interface') openInterfaceOptions();
         else if (action === 'open-integrations') {
             window.open(window.location.origin + '/config/integrations/dashboard', '_blank', 'noopener');
         } else if (action === 'dismiss-result') {
@@ -1303,6 +1502,20 @@
         else if (action === 'confirm-sync') confirmSyncBridge();
         else if (action === 'confirm-add-integration') confirmAddIntegration();
         else if (action === 'add-integration') openAddIntegration();
+        else if (action === 'refresh-pairing') refreshPairingModal(false);
+        else if (action === 'regen-pairing') {
+            S.modal = 'pairing-resend';
+            renderModal();
+        } else if (action === 'confirm-regen-pairing') {
+            refreshPairingModal(true);
+        } else if (action === 'save-interface') {
+            saveInterfaceOptions();
+        } else if (action === 'edit-interface') {
+            openInterfaceOptions();
+        } else if (action === 'back-to-pairing') {
+            S.modal = 'pairing';
+            renderModal();
+        }
         else if (action === 'open-integrations') {
             window.open(window.location.origin + '/config/integrations/dashboard', '_blank', 'noopener');
         }
@@ -1321,6 +1534,8 @@
             if (syncButton) syncButton.disabled = S.modalBusy || !S.syncConfirm;
         } else if (target.getAttribute('data-oc-change') === 'integration-iface') {
             S.integrationIface = target.value || '';
+        } else if (target.getAttribute('data-oc-change') === 'interface') {
+            S.interfaceValue = target.value || '';
         }
     }
 
