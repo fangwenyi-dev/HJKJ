@@ -3,6 +3,37 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.6.7] - 2026-12-24 · Web 一键添加 OneConnect Bridge 集成（自动配置慧尖适配）
+
+- **场景**：客户已经安装/更新加载项，但还没有在 HA「设置 → 设备与服务 → 添加集成」
+  里添加 OneConnect Bridge；此前 Web 只给一个「打开 HA 集成页面」链接，客户仍需
+  自己搜索集成、选网卡。
+- **修复（Web 端新增一键添加集成入口）**：
+  - `bridge.installed=true` 且无父网关条目时，配对卡片主按钮改为
+    **「一键添加 OneConnect Bridge 集成…」**；不再要求客户自己找 HA 设置页。
+  - 点击后调用 HA Core 的 config flow REST API：
+    1. `POST /config/config_entries/flow`（handler=oneconnect_bridge）
+    2. 从 `data_schema` 提取 `interface_ip` 网卡选项
+    3. 后端自动推荐局域网网卡（过滤 docker0/hassio/tailscale/veth/br-/virbr/
+       podman/flannel/cni/wg/zt/loopback；优先 192.168.x.x 与 enp/eth/wlan）
+    4. 弹窗中下拉确认网卡后 `POST .../flow/{flow_id}` 提交，创建父网关条目
+    5. 取消弹窗时 `DELETE .../flow/{flow_id}` 清理流程
+  - 条目创建后 HA 立即启动 OneConnect Bridge 并给出配对 PIN；弹窗自动切到
+    配对向导，提示到华为智慧生活 App 输入 PIN。
+  - 已存在条目时返回 `already_configured`（409）；完成前再次检查，避免双开
+    弹窗重复创建；空网卡/过期流程给出明确错误。
+  - `installCardHtml` 文案改为「慧尖适配版内置快照（含 virtual/10档速度力度/电量）」
+    并提示安装重启后刷新本页使用一键添加入口。
+- **新增 API**：`POST /integration/flow/start`、`/integration/flow/complete`、
+  `/integration/flow/cancel`。
+- **测试**：config flow 表单解析、推荐网卡、创建条目、已存在拒绝、取消流程、
+  空网卡校验等用例；版本统一升 **2.6.7**。
+- **验证**：网关全量 **2505 passed / 17 failed**（17 条为既有 Windows 基线红，
+  无新增）；语音全量 **3534 passed / 9 skipped**；真实 HA 金标复测
+  **PASS 26 / FAIL 0**；`node --check`、`py_compile`、`bash -n run.sh`、
+  `compileall custom_components/window_controller_gateway` 通过。现场 HA
+  REST config flow 接口已实测可返回 oneconnect_bridge 的 interface_ip 网卡选项。
+
 ## [2.6.6] - 2026-12-24 · 修复 2OY9 映射重载失败（同步 Bridge 补丁）+ 补齐 2OY9 速度/力度/电量
 
 - **现象**：2.6.5 升级后给 2OY9 杜亚外开窗写映射，页面提示

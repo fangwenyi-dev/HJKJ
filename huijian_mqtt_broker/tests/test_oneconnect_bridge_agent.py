@@ -732,6 +732,97 @@ def test_reload_error_hint_guides_bridge_sync_on_mapping_reload_failed():
     assert agent_mod._reload_error_message("some other error") == "some other error"
 
 
+def test_integration_flow_creates_entry_with_lan_interface(tmp_path):
+    """Web 一键添加集成：走 HA config flow，自动推荐 enp2s0 而不是 docker/hassio。"""
+    agent, ha, config, _gw = build_env(tmp_path)
+    enable(agent)
+    entries_path = config / ".storage" / "core.config_entries"
+    data = json.loads(entries_path.read_text(encoding="utf-8"))
+    data["data"]["entries"] = [
+        e for e in data["data"]["entries"] if e.get("domain") != "oneconnect_bridge"
+    ]
+    entries_path.write_text(json.dumps(data), encoding="utf-8")
+    calls = []
+
+    def fake_request(method, path, payload=None, *, timeout=None):
+        calls.append((method, path, payload))
+        if method == "GET" and path == "/config":
+            return {"version": ha.version}
+        if method == "POST" and path == "/config/config_entries/flow":
+            return {
+                "type": "form", "flow_id": "flow-1", "handler": "oneconnect_bridge",
+                "step_id": "user", "errors": {},
+                "data_schema": [{
+                    "type": "select", "name": "interface_ip", "required": True,
+                    "options": [
+                        ["172.30.232.1", "docker0 — 172.30.232.1"],
+                        ["172.30.32.1", "hassio — 172.30.32.1"],
+                        ["100.74.29.12", "tailscale0 — 100.74.29.12"],
+                        ["192.168.1.91", "enp2s0 — 192.168.1.91"],
+                    ],
+                }],
+            }
+        if method == "POST" and path == "/config/config_entries/flow/flow-1":
+            current = json.loads(entries_path.read_text(encoding="utf-8"))
+            current["data"]["entries"].append({
+                "entry_id": "new-entry", "domain": "oneconnect_bridge",
+                "title": "NEWSERIAL", "data": {"serial": "NEWSERIAL"},
+            })
+            entries_path.write_text(json.dumps(current), encoding="utf-8")
+            return {"type": "create_entry", "title": "NEWSERIAL", "result": {"entry_id": "new-entry"}}
+        raise AssertionError(f"unexpected HA request: {method} {path}")
+
+    agent.ha.request = fake_request
+    prepared = agent.prepare_bridge_integration()
+    assert prepared["flow_id"] == "flow-1"
+    assert prepared["recommended"] == "192.168.1.91"
+    assert [item["value"] for item in prepared["options"]] == [
+        "172.30.232.1", "172.30.32.1", "100.74.29.12", "192.168.1.91",
+    ]
+    flow_calls = [c for c in calls if c[1] != "/config"]
+    assert flow_calls[0] == ("POST", "/config/config_entries/flow", {"handler": "oneconnect_bridge"})
+
+    completed = agent.complete_bridge_integration("flow-1", "192.168.1.91")
+    assert completed["ok"] is True and completed["created"] is True
+    assert completed["entry_id"] == "new-entry"
+    assert completed["title"] == "NEWSERIAL"
+    flow_calls = [c for c in calls if c[1] != "/config"]
+    assert flow_calls[1] == (
+        "POST", "/config/config_entries/flow/flow-1", {"interface_ip": "192.168.1.91"}
+    )
+    assert [item["title"] for item in completed["entries"]] == ["NEWSERIAL"]
+
+
+def test_integration_flow_rejects_when_already_added_and_can_cancel(tmp_path):
+    agent, ha, _config, _gw = build_env(tmp_path)
+    enable(agent)
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.prepare_bridge_integration()
+    assert excinfo.value.code == "already_configured"
+
+    calls = []
+
+    def fake_request(method, path, payload=None, *, timeout=None):
+        calls.append((method, path, payload))
+        if method == "GET" and path == "/config":
+            return {"version": ha.version}
+        if method == "DELETE":
+            return {"message": "Flow aborted"}
+        raise AssertionError(f"unexpected HA request: {method} {path}")
+
+    agent.ha.request = fake_request
+    result = agent.cancel_bridge_flow("flow-x")
+    assert result == {"ok": True, "cancelled": True}
+    assert calls == [("DELETE", "/config/config_entries/flow/flow-x", None)]
+
+    # 空接口直接拒绝，不发起 config flow 请求（只允许读 HA 版本）
+    calls.clear()
+    with pytest.raises(agent_mod.AgentError) as excinfo2:
+        agent.complete_bridge_integration("flow-x", "")
+    assert excinfo2.value.code == "interface_required"
+    assert calls == [("GET", "/config", None)]
+
+
 def test_http_get_health_and_post_requires_ui_header(tmp_path):
     agent, _ha, _config, _gw = build_env(tmp_path)
     server = agent_mod.make_server(agent, "127.0.0.1", 0)

@@ -14,7 +14,7 @@
 
 | 插件 | 版本 | 说明 |
 |------|------|------|
-| [慧尖 LoRa 网关](./huijian_mqtt_broker/) | 以 [CHANGELOG](CHANGELOG.md)/config.yaml 为准 | 内置 Mosquitto Broker + mDNS 广播 + 网关集成 + 小程序 WS 直连，安装即用 |
+| [慧尖 LoRa 网关](./huijian_mqtt_broker/) | 以 [CHANGELOG](CHANGELOG.md)/config.yaml 为准 | 内置 Mosquitto Broker + mDNS 广播 + 网关集成 + 小程序 WS 直连 + 华为智慧生活，安装即用 |
 | [慧尖HA语音插件](./huijian_voice/) | 以 [CHANGELOG](CHANGELOG.md)/config.yaml 为准 | 局域网语音服务器，本地 STT/TTS/NLU，执行走 HA 意图 REST |
 
 ## 安装方法
@@ -86,6 +86,34 @@ LoRa 网关 (MQTT 客户端)
     └→ Number 实体（开窗速度/力度滑动条）
     └→ 服务（配对/重命名/转移设备等）
 ```
+
+## 华为智慧生活（OneConnect Bridge）
+
+加载项 Web 的「**华为智慧生活**」页签可以把慧尖开窗器映射成华为智慧生活里的虚拟子设备，支持开 / 关 / 停、位置百分比、10 档速度与力度、电池电量。
+
+该能力基于开源项目 [ha-oneconnect-bridge](https://github.com/duanyudan86/ha-oneconnect-bridge)（Apache-2.0）二次开发。**加载项内置的是慧尖适配版 Bridge 快照，不是上游原版**：新增了 virtual 服务适配器、virtual 分派、2OY9 的 H5 mask 解锁、10 档速度/力度换算、电量估算，以及按代码指纹同步 Bridge 补丁等慧尖补丁（详见 `huijian_mqtt_broker/vendor/oneconnect_bridge/HUIJIAN_PATCHES.md`）。
+
+### 首次使用（全部可在 Web 页面完成）
+
+1. 安装/启动本加载项，打开 Web →「**华为智慧生活**」→ 勾选确认风险并开启功能。
+2. 若还没安装 Bridge，点「**从内置快照安装…**」（复制慧尖适配版到 `/config/custom_components/oneconnect_bridge`）→ **重启 Home Assistant**。
+3. 重启后刷新页面，点「**一键添加 OneConnect Bridge 集成…**」→ 选择与华为手机同一局域网的 IPv4 网卡（页面会自动推荐，跳过 docker0 / hassio / tailscale）→ 确认添加。
+4. HA 会立即启动 OneConnect Bridge 并在持久通知中给出配对 **PIN**（约 5 分钟有效）；按页面配对向导，在华为智慧生活 App 中添加网关并输入 PIN。
+5. 父网关在线后回到 Web，勾选开窗器 → 选择物模型 →「生成映射并重载」。
+
+> 加载项升级**不会自动覆盖** HA 里的 `custom_components/oneconnect_bridge`。Web「连接状态」会按代码内容指纹（同 manifest 版本号也会比较）提示差异，点「**同步内置 Bridge 补丁…**」备份并替换，再**重启 HA**。不要用 HACS 单独装上游原版——原版没有慧尖 virtual 补丁，2OY9 会变成“能看见但不能控”。
+
+### 当前物模型
+
+| 物模型 | 华为显示 | 能力 | 状态 |
+|---|---|---|---|
+| `9MY5` 智控窗帘 | 窗帘（华为 HA 专属物模型） | 开/关/停 + 位置（默认，最稳） | ✅ 已验证 |
+| `2OY9` 杜亚外开窗 | 开窗器（02C OEM 模型） | 开/关/停 + 位置 + **10 档速度/力度（10%–100%）** + 电池电量（电压估算） | 🧪 实验，需真机验收 |
+
+- `2OY9` 的华为官方 H5 面板有 `mask`：需要 `switch.on` / `mode.mode` / `travel.length` 非 0 才解锁。慧尖没有对应 HA 实体，因此这三项由 Bridge 的 **virtual 服务**提供内存虚拟值（switch=1、mode=1、travel 默认 500 毫米，可在 Web 改 1–5000）；不会伪造 battery 之外的充电状态/告警。
+- 速度/力度绑定开窗器的 `number.*_su_du` / `number.*_li_du`（0–100%），App 10 档 ↔ 10..100%（enum 0..9）；电池绑定 `sensor.*_dian_chi_dian_ya`（9.5–12.6V 线性估算 `level` 1–100）。
+- `2R8R`（承弦）、`2QKP`（易慧家）多服务 OEM 物模型已下架；`2ACW` / `2C5R` 因华为云目录缺 `accessType`/`uriInfo`（Bridge 可注册但 App 不展示）也已下架。
+- 这是非官方私有协议，未获华为授权，可能随华为云端/App 变更而失效；请自行评估账号与数据风险。
 
 ## 小程序局域网直连
 

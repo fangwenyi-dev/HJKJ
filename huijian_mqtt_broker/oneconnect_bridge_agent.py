@@ -173,6 +173,58 @@ def _reload_error_message(message: str) -> str:
     return message
 
 
+_VIRTUAL_INTERFACE_TOKENS = (
+    "docker", "hassio", "tailscale", "veth", "br-", "virbr", "podman",
+    "flannel", "cni", "wg", "zt", "loopback", "dummy",
+)
+
+
+def _extract_interface_options(schema: Any) -> list[dict[str, str]]:
+    """从 OneConnect Bridge config_flow 的 data_schema 中取 interface_ip 选项。"""
+    if not isinstance(schema, list):
+        return []
+    result: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for field in schema:
+        if not isinstance(field, dict) or field.get("name") != "interface_ip":
+            continue
+        for option in field.get("options") or []:
+            if isinstance(option, (list, tuple)) and len(option) >= 2:
+                value, label = option[0], option[1]
+            elif isinstance(option, dict):
+                value = option.get("value")
+                label = option.get("label") or value
+            else:
+                continue
+            if value is None or str(value) in seen:
+                continue
+            seen.add(str(value))
+            result.append({"value": str(value), "label": str(label or value)})
+    return result
+
+
+def _recommend_interface(options: list[dict[str, str]]) -> str:
+    """从 HA 的 IPv4 网卡列表里推荐一个给华为 App 配对的局域网接口。"""
+    if not options:
+        return ""
+
+    def score(option: dict[str, str]) -> int:
+        value = str(option.get("value") or "")
+        label = str(option.get("label") or "").lower()
+        if any(token in label for token in _VIRTUAL_INTERFACE_TOKENS):
+            return 100
+        if value.startswith(("127.", "172.17.", "172.30.")):
+            return 90
+        rank = 0
+        if value.startswith("192.168."):
+            rank -= 5
+        if label.split(" — ", 1)[0].startswith(("enp", "eth", "eno", "ens", "wlan", "wlp", "bond")):
+            rank -= 3
+        return rank
+
+    return str(min(options, key=score).get("value") or "")
+
+
 # ---------------------------------------------------------------------------
 # 纯工具函数（方便单元测试）
 # ---------------------------------------------------------------------------
@@ -701,6 +753,127 @@ class OneConnectAgent:
                 }
             )
         return entries
+
+    # ---- 在 Web 里一键添加 OneConnect Bridge 集成 --------------------------
+
+    def prepare_bridge_integration(self) -> dict[str, Any]:
+        """调用 HA config flow 生成 OneConnect Bridge 条目表单（不创建条目）。"""
+        self._require_mutation_allowed()
+        existing = self._bridge_entries()
+        if existing:
+            raise AgentError(
+                "OneConnect Bridge 集成已存在，无需重复添加", 409, "already_configured"
+            )
+        try:
+            flow = self.ha.request(
+                "POST",
+                "/config/config_entries/flow",
+                {"handler": BRIDGE_DOMAIN},
+                timeout=30,
+            )
+        except AgentError as exc:
+            raise AgentError(
+                f"启动 OneConnect Bridge 配置流程失败：{exc.message}",
+                502,
+                "integration_flow_failed",
+            ) from exc
+        if not isinstance(flow, dict) or flow.get("type") != "form" or not flow.get("flow_id"):
+            raise AgentError(
+                f"HA 未返回 OneConnect Bridge 配置表单：{flow!r}",
+                502,
+                "integration_flow_failed",
+            )
+        options = _extract_interface_options(flow.get("data_schema"))
+        if not options:
+            self._abort_integration_flow(flow.get("flow_id"))
+            raise AgentError(
+                "HA 主机没有可用的 IPv4 局域网接口，OneConnect Bridge 无法启动配对",
+                409,
+                "no_interface",
+            )
+        return {
+            "ok": True,
+            "flow_id": str(flow["flow_id"]),
+            "step_id": str(flow.get("step_id") or "user"),
+            "options": options,
+            "recommended": _recommend_interface(options),
+        }
+
+    def _abort_integration_flow(self, flow_id: Any) -> bool:
+        if not isinstance(flow_id, str) or not flow_id:
+            return False
+        try:
+            self.ha.request(
+                "DELETE", f"/config/config_entries/flow/{flow_id}", timeout=10
+            )
+            return True
+        except AgentError:
+            return False
+
+    def complete_bridge_integration(self, flow_id: Any, interface_ip: Any) -> dict[str, Any]:
+        """提交 interface_ip，完成 config flow 并创建 OneConnect Bridge 父网关条目。"""
+        self._require_mutation_allowed()
+        if not isinstance(flow_id, str) or not flow_id:
+            raise AgentError("缺少配置流程 ID，请重新发起添加", 400, "flow_id_required")
+        if not isinstance(interface_ip, str) or not interface_ip.strip():
+            raise AgentError("请选择要与手机同一局域网的 IPv4 网卡", 400, "interface_required")
+        interface_ip = interface_ip.strip()
+        if self._bridge_entries():
+            self._abort_integration_flow(flow_id)
+            raise AgentError(
+                "OneConnect Bridge 集成已存在，本次配置流程已取消", 409, "already_configured"
+            )
+        try:
+            response = self.ha.request(
+                "POST",
+                f"/config/config_entries/flow/{flow_id}",
+                {"interface_ip": interface_ip},
+                timeout=30,
+            )
+        except AgentError as exc:
+            raise AgentError(
+                f"添加 OneConnect Bridge 集成失败：{exc.message}",
+                502,
+                "integration_flow_failed",
+            ) from exc
+        if not isinstance(response, dict):
+            raise AgentError(
+                f"HA 配置流程返回异常：{response!r}", 502, "integration_flow_failed"
+            )
+        if response.get("type") == "form":
+            errors = response.get("errors") or {}
+            raise AgentError(
+                f"OneConnect Bridge 配置未通过：{errors or response}",
+                400,
+                "integration_flow_invalid",
+            )
+        if response.get("type") != "create_entry":
+            raise AgentError(
+                f"OneConnect Bridge 配置未创建条目：{response!r}",
+                502,
+                "integration_flow_failed",
+            )
+        entries = self._bridge_entries()
+        for _ in range(10):
+            if entries:
+                break
+            time.sleep(0.2)
+            entries = self._bridge_entries()
+        result = response.get("result") if isinstance(response.get("result"), dict) else {}
+        created = entries[-1] if entries else {}
+        return {
+            "ok": True,
+            "created": True,
+            "entry_id": str(created.get("entry_id") or result.get("entry_id") or ""),
+            "title": str(created.get("title") or response.get("title") or ""),
+            "interface_ip": interface_ip,
+            "entries": entries,
+        }
+
+    def cancel_bridge_flow(self, flow_id: Any) -> dict[str, Any]:
+        """关闭弹窗时清理尚未完成的 config flow。"""
+        cancelled = self._abort_integration_flow(flow_id)
+        return {"ok": True, "cancelled": cancelled}
 
     def _find_state(
         self, registry: list[dict[str, Any]], states: dict[str, dict[str, Any]],
@@ -2015,6 +2188,17 @@ class _OneConnectHandler(BaseHTTPRequestHandler):
                 self._send(200, self.agent.install_bridge(body.get("confirm")))
             elif path == "/bridge/sync":
                 self._send(200, self.agent.sync_bridge(body.get("confirm")))
+            elif path == "/integration/flow/start":
+                self._send(200, self.agent.prepare_bridge_integration())
+            elif path == "/integration/flow/complete":
+                self._send(
+                    200,
+                    self.agent.complete_bridge_integration(
+                        body.get("flow_id"), body.get("interface_ip")
+                    ),
+                )
+            elif path == "/integration/flow/cancel":
+                self._send(200, self.agent.cancel_bridge_flow(body.get("flow_id")))
             else:
                 self._send(404, {"ok": False, "error": "unknown endpoint"})
         except AgentError as exc:

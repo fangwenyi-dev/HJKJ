@@ -32,6 +32,9 @@
         deleteTarget: null,
         installConfirm: false,
         syncConfirm: false,
+        integrationFlow: null,
+        integrationOptions: [],
+        integrationIface: '',
         justInstalled: false,
         lastFocus: null,
         initialized: false,
@@ -444,6 +447,67 @@
         }
     }
 
+    async function openAddIntegration() {
+        if (S.busy || S.modalBusy) return;
+        S.lastFocus = document.activeElement;
+        S.busy = true;
+        S.modal = 'add-integration';
+        S.modalBusy = true;
+        S.modalError = null;
+        S.modalResult = null;
+        S.integrationFlow = null;
+        S.integrationOptions = [];
+        S.integrationIface = '';
+        render();
+        renderModal();
+        try {
+            var result = await request('integration/flow/start', { method: 'POST', body: {}, timeout: 30000 });
+            S.integrationFlow = result.flow_id || '';
+            S.integrationOptions = result.options || [];
+            S.integrationIface = result.recommended ||
+                ((S.integrationOptions[0] && S.integrationOptions[0].value) || '');
+        } catch (e) {
+            S.modalError = e.message || String(e);
+        } finally {
+            S.busy = false;
+            S.modalBusy = false;
+            render();
+            renderModal();
+        }
+    }
+
+    async function confirmAddIntegration() {
+        if (S.modalBusy || !S.integrationFlow || !S.integrationIface) return;
+        S.modalBusy = true;
+        S.modalError = null;
+        renderModal();
+        try {
+            var result = await request('integration/flow/complete', {
+                method: 'POST',
+                body: { flow_id: S.integrationFlow, interface_ip: S.integrationIface },
+                timeout: 45000,
+            });
+            S.integrationFlow = null;
+            S.integrationOptions = [];
+            S.integrationIface = '';
+            S.modal = null;
+            S.modalBusy = false;
+            toast('已添加 OneConnect Bridge 集成（' + (result.title || result.interface_ip || '') + '），正在等待配对 PIN…', 'ok');
+            await refresh();
+            S.modal = 'pairing';
+            S.modalError = null;
+            S.modalResult = null;
+            renderModal();
+        } catch (e) {
+            S.modalBusy = false;
+            S.modalError = e.message || String(e);
+        } finally {
+            S.modalBusy = false;
+            renderModal();
+            render();
+        }
+    }
+
     // ------------------------------------------------------------------ 渲染
 
     function heroHtml() {
@@ -561,16 +625,15 @@
                 '<div class="oc-card-title">第一步 · 安装 OneConnect Bridge</div>' +
                 '<p class="oc-p">没有检测到 <code>custom_components/oneconnect_bridge</code>。' +
                     'OneConnect Bridge 负责与华为智慧生活通信，必须安装后才能使用本页。</p>' +
-                '<p class="oc-p">推荐使用加载项内置的上游源码快照（Apache-2.0，<b>v' + esc(vendorVersion) + '</b>）' +
-                    '一键复制到 HA 配置目录；也可以自行用 HACS 安装。安装过程不会修改加载项自身的代码。</p>' +
+                '<p class="oc-p">使用加载项内置的<b>慧尖适配版</b> OneConnect Bridge 快照（基于上游 Apache-2.0，<b>v' + esc(vendorVersion) + '</b>，' +
+                    '含 2OY9 virtual/10档速度力度/电量等补丁）一键复制到 HA 配置目录。安装过程不会修改加载项自身的代码。</p>' +
                 '<div class="oc-btnrow">' +
                     (vendor
                         ? '<button class="btn btn-primary btn-sm" data-oc-action="install"' + (S.busy ? ' disabled' : '') + '>从内置快照安装…</button>'
                         : '<span class="oc-warn-inline">本次镜像未内置 Bridge 快照，请用 HACS 安装。</span>') +
                     '<a class="btn btn-ghost btn-sm" href="https://github.com/duanyudan86/ha-oneconnect-bridge" target="_blank" rel="noopener noreferrer">查看 HACS 仓库</a>' +
                 '</div>' +
-                '<p class="oc-hint">安装后需要 <b>重启 Home Assistant</b>；然后到「设置 → 设备与服务 → 添加集成」选择 OneConnect Bridge。' +
-                    '本加载项不会自动替你安装。</p>' +
+                '<p class="oc-hint">安装后需要 <b>重启 Home Assistant</b>；重启后刷新本页，会出现「一键添加 OneConnect Bridge 集成」按钮（调用 HA 配置流程自动创建条目，无需自己到设置页搜索）。</p>' +
             '</div>';
     }
 
@@ -592,10 +655,11 @@
             '<div class="card oc-card">' +
                 '<div class="oc-card-title">第一步 · 完成父网关配对</div>' +
                 '<p class="oc-p">OneConnect Bridge 已安装' + (S.justInstalled ? '，但需要先<b>重启 Home Assistant</b> 让它加载' : '，但还没有父网关条目') +
-                    '。请按下面配对向导操作；配对完成后刷新本页。</p>' +
+                    '。可点下方按钮由本页调用 HA 配置流程创建条目（自动选好局域网网卡），然后按配对向导用华为 App 完成配对。</p>' +
                 pairingStepsHtml(false) +
                 '<div class="oc-btnrow">' +
-                    '<button class="btn btn-primary btn-sm" data-oc-action="open-integrations">打开 HA 集成页面</button>' +
+                    '<button class="btn btn-primary btn-sm" data-oc-action="add-integration"' + ((S.busy || S.loading) ? ' disabled' : '') + '>一键添加 OneConnect Bridge 集成…</button>' +
+                    '<button class="btn btn-ghost btn-sm" data-oc-action="open-integrations">打开 HA 集成页面（备用）</button>' +
                     '<button class="btn btn-ghost btn-sm" data-oc-action="open-pairing">打开配对向导</button>' +
                     '<button class="btn btn-ghost btn-sm" data-oc-action="refresh"' + (S.loading ? ' disabled' : '') + '>我已配对，刷新</button>' +
                 '</div>' +
@@ -1016,6 +1080,34 @@
                 '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
                 '<button class="btn btn-primary btn-sm" data-oc-action="confirm-delete"' + (busy ? ' disabled' : '') + ' data-autofocus>' +
                     (busy ? '处理中…' : '确认删除') + '</button>';
+        } else if (S.modal === 'add-integration') {
+            title = '一键添加 OneConnect Bridge 集成';
+            var ifaceOptions = (S.integrationOptions || []).map(function (item) {
+                return '<option value="' + esc(item.value) + '"' + (item.value === S.integrationIface ? ' selected' : '') + '>' +
+                    esc(item.label) + '</option>';
+            }).join('');
+            if (S.modalBusy) {
+                body = '<p class="oc-p">正在向 Home Assistant 申请 OneConnect Bridge 配置流程并读取可用网卡…</p>' +
+                    '<div class="oc-loading"><span class="oc-spinner"></span>正在读取 HA 网卡列表…</div>';
+                footer = '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal" disabled>取消</button>';
+            } else if (!S.integrationFlow) {
+                body = errorHtml + '<p class="oc-p">未能取得 OneConnect Bridge 配置表单。请确认 OneConnect Bridge 已安装且已重启 HA 加载，然后重试。</p>';
+                footer = '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal">取消</button>' +
+                    '<button class="btn btn-primary btn-sm" data-oc-action="add-integration">重试</button>';
+            } else {
+                body = '' +
+                    '<p class="oc-p">将调用 HA 的 OneConnect Bridge 配置流程，创建一条父网关集成条目，并使用下面选择的局域网网卡与华为智慧生活配对。</p>' +
+                    '<label class="oc-select-row">局域网 IPv4 网卡 <select class="oc-select" data-oc-change="integration-iface"' + (busy ? ' disabled' : '') + '>' + ifaceOptions + '</select></label>' +
+                    '<div class="oc-note">' +
+                        '<div>· 请选择与手机同一局域网的 <code>192.168.x.x</code> 网卡，不要选 docker0 / hassio / tailscale。</div>' +
+                        '<div>· 创建后 HA 会立即启动 OneConnect Bridge，并在持久通知里给出配对 <b>PIN</b>（约 5 分钟有效）。</div>' +
+                        '<div>· 下一步：用华为智慧生活 App 按配对向导输入 PIN；本页不会持有华为账号或密码。</div>' +
+                    '</div>' + errorHtml +
+                    (busy ? '<div class="oc-loading"><span class="oc-spinner"></span>正在添加 OneConnect Bridge 集成…</div>' : '');
+                footer = '' +
+                    '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
+                    '<button class="btn btn-primary btn-sm" data-oc-action="confirm-add-integration"' + (busy ? ' disabled' : '') + '>确认添加并继续配对</button>';
+            }
         } else if (S.modal === 'sync-bridge') {
             title = '同步内置 Bridge 补丁';
             var bridge = S.status.bridge || {};
@@ -1119,6 +1211,13 @@
 
     function closeModal() {
         if (S.modalBusy) return;
+        if (S.modal === 'add-integration' && S.integrationFlow) {
+            var flowId = S.integrationFlow;
+            S.integrationFlow = null;
+            request('integration/flow/cancel', { method: 'POST', body: { flow_id: flowId }, timeout: 10000 }).catch(function () {});
+        }
+        S.integrationOptions = [];
+        S.integrationIface = '';
         S.modal = null;
         S.modalError = null;
         S.modalResult = null;
@@ -1139,6 +1238,7 @@
         if (action === 'refresh') refresh();
         else if (action === 'install') openModal('install');
         else if (action === 'sync-bridge') openModal('sync-bridge');
+        else if (action === 'add-integration') openAddIntegration();
         else if (action === 'save') openModal('save');
         else if (action === 'save-ha') openModal('save-ha');
         else if (action === 'remove-mapping') openDeleteModal(target);
@@ -1192,6 +1292,8 @@
         else if (action === 'confirm-delete') confirmDelete();
         else if (action === 'confirm-install') confirmInstall();
         else if (action === 'confirm-sync') confirmSyncBridge();
+        else if (action === 'confirm-add-integration') confirmAddIntegration();
+        else if (action === 'add-integration') openAddIntegration();
         else if (action === 'open-integrations') {
             window.open(window.location.origin + '/config/integrations/dashboard', '_blank', 'noopener');
         }
@@ -1208,6 +1310,8 @@
             S.syncConfirm = !!target.checked;
             var syncButton = document.querySelector('#ocModalRoot [data-oc-action="confirm-sync"]');
             if (syncButton) syncButton.disabled = S.modalBusy || !S.syncConfirm;
+        } else if (target.getAttribute('data-oc-change') === 'integration-iface') {
+            S.integrationIface = target.value || '';
         }
     }
 

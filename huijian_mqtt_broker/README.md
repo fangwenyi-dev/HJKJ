@@ -1,8 +1,8 @@
 # 慧尖 LoRa 网关一体化插件
 
-[![version](https://img.shields.io/badge/version-v2.6.6-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.6.6)
+[![version](https://img.shields.io/badge/version-v2.6.7-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.6.7)
 
-慧尖开窗器 LoRa 网关的 Home Assistant 一体化插件：**内置 Mosquitto Broker（端口 2022）+ mDNS 广播 + 网关集成 + 管理 Web UI + 小程序局域网直连**，装一个插件即可获得全部能力，无需再装官方 MQTT 加载项。
+慧尖开窗器 LoRa 网关的 Home Assistant 一体化插件：**内置 Mosquitto Broker（端口 2022）+ mDNS 广播 + 网关集成 + 管理 Web UI + 小程序局域网直连 + 华为智慧生活（OneConnect Bridge）**，装一个插件即可获得全部能力，无需再装官方 MQTT 加载项。
 
 ## 前置要求（先看这一条）
 
@@ -65,6 +65,18 @@ Web UI（侧边栏「慧尖」）或 设置 → 设备与服务 → 添加集成
 网关固件侧无需任何配置：固件内置连接参数（`huijian.local:2022`），
 配网后自动接入本插件。设备实体覆盖 Cover / Button / Sensor / Number，
 支持开/关/停/内倒/位置/速度/力度与子设备重命名。
+
+## 华为智慧生活（OneConnect Bridge）
+
+Web「**华为智慧生活**」页签可把慧尖开窗器接入华为智慧生活。加载项内置 **慧尖适配版** OneConnect Bridge（基于上游 Apache-2.0，不是原版）：含 virtual 服务适配器、2OY9 H5 mask 解锁、10 档速度/力度、电量估算、Bridge 补丁同步。
+
+1. 进入 Web「华为智慧生活」，确认风险说明并开启功能。
+2. 未安装 Bridge：点「**从内置快照安装…**」→ **重启 Home Assistant**（升级后如需同步补丁，点「**同步内置 Bridge 补丁…**」→ 重启 HA）。
+3. 刷新页面，点「**一键添加 OneConnect Bridge 集成…**」→ 选择与手机同一局域网的 IPv4 网卡 → 确认添加（自动调用 HA 配置流程）。
+4. 按页面配对向导，用华为智慧生活 App 输入 HA 通知里的 **PIN** 完成父网关配对。
+5. 回到 Web 选择开窗器 → 推荐 **9MY5 智控窗帘**（最稳）或 **2OY9 杜亚外开窗**（02C 开窗器类目、10 档速度/力度 10–100%、电压估算电量）→ 生成映射并重载。
+
+> 加载项升级**不会自动覆盖** `/config/custom_components/oneconnect_bridge`。请用 Web 的安装/同步入口，不要从 HACS 单独安装上游原版；2R8R / 2QKP / 2ACW / 2C5R 模型已下架。完整说明与边界见根仓 [README.md](../README.md#华为智慧生活oneconnect-bridge)。
 
 ## 与其他 MQTT 加载项共存（zigbee2mqtt / ESPHome / Tasmota…）
 
