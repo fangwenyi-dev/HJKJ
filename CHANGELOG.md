@@ -3,6 +3,53 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.6.6] - 2026-12-24 · 修复 2OY9 映射重载失败（同步 Bridge 补丁）+ 补齐 2OY9 速度/力度/电量
+
+- **现象**：2.6.5 升级后给 2OY9 杜亚外开窗写映射，页面提示
+  「映射已写入，但注册待确认；HA API POST /services/button/press 失败
+  （HTTP 500）：mapping_reload_failed」。
+- **根因（实证）**：加载项镜像里已经带了 2.6.5 的 `huijian_virtual.py` 与新
+  `get_service_adapter_for` 分派，但 HA 实际运行的
+  `/config/custom_components/oneconnect_bridge/` 还是旧副本（缺
+  `huijian_virtual.py`，adapters/__init__.py 时间 12/23）。加载项升级只更新
+  镜像内的 `/usr/share/oneconnect_bridge` 快照，**不会**自动同步到 HA 配置
+  目录；且两边 manifest 版本都是 2026.11.27，旧逻辑只看版本号所以没提示。
+  旧 Bridge 校验 2OY9 映射时报
+  `child ... service switch is invalid: switch has unsupported contract keys: virtual`
+  → `mapping_reload_failed`。（`/config/.storage` 里的配对/映射不受影响。）
+- **修复（加载项内置 Bridge 补丁同步）**：
+  - `oneconnect_bridge_agent.py` 新增 `_dir_digest()`：对 .py/.json/.yaml/.yml
+    做内容指纹；`status().bridge` 增加 `vendor_matches_installed`，
+    `update_available` 同时看版本号与内容指纹（同版本号不同补丁也会提示）。
+  - 新增 `sync_bridge(confirm)` + `POST /bridge/sync`：确认后备份已安装代码到
+    加载项数据目录 `oneconnect_bridge_backups/`，原子替换内置快照；不触碰
+    `/config/.storage/oneconnect_bridge` 的配对/子设备/mapping；返回
+    `restart_required: true`，指纹一致时 `changed:false` 幂等返回。
+  - Web 连接状态检测到 Bridge 代码不一致时显示醒目警告与「同步内置 Bridge
+    补丁…」按钮 + 确认弹窗（勾选确认才可点）；同步后提示重启 HA。保存/删除
+    映射遇 `mapping_reload_failed` 时错误信息附带同步入口提示。
+  - 版本统一升 **2.6.6**。
+- **测试**：新增同版本号指纹漂移检测、确认门、备份、原子替换、`.storage`
+  映射不变、幂等同步、`mapping_reload_failed` 提示等用例。
+- **2OY9 速度/力度 10 档**：`PRODUCT_MODELS["2OY9"]` 新增 related_services，
+  绑定同一开窗器的 `speed_entity_id` / `strength_entity_id`（`number.*` 0..100%）
+  到 `switchSpeed` / `torque`。App 10 档对应 10%..100%：档位 1..10
+  ↔ action enum 0..9。`gear.py` 新增 `levels: 10, min_percent: 10` 语义
+  （旧 `max_gear` 行为保留）：`10%→enum0`、`20%→enum1`、`100%→enum9`，
+  云端下发 enum 反向写回 `number.set_value` 10..100。
+- **2OY9 电池电量**：绑定 `battery_entity_id`（慧尖电池电压 `sensor.*`，
+  V）到 `battery`；按 9.5–12.6V 线性估算 `level`（1..100，下限 1）。
+  HA 没有可靠的充电状态/告警来源，因此只上报 `level`，不伪造
+  `charging`/`alarm`。
+- 关联实体缺失时（旧设备/测试环境）自动跳过对应服务；没有这些实体的
+  2OY9 映射仍只保留 action/opener/virtual 三服务。
+- **验证**：网关全量 **2503 passed / 17 failed**（17 条为既有 Windows 基线红，
+  无新增）；语音全量 **3534 passed / 9 skipped**；真实 HA 金标复测
+  **PASS 26 / FAIL 0**；`node --check`、`py_compile`、`bash -n run.sh`、
+  `compileall custom_components/window_controller_gateway` 通过。隔离加载
+  fork 的 `mapping_config` 验证 2OY9 完整映射：`switchSpeed=57%→enum5`、
+  `torque=100%→enum9`、`battery=10.6V→level35`。
+
 ## [2.6.5] - 2026-12-24 · 2OY9 杜亚外开窗 + virtual 辅服务解锁 H5；下架 2ACW
 
 - **2ACW 下架（根因实证）**：2ACW/2C5R 的华为设备目录 Profile 缺

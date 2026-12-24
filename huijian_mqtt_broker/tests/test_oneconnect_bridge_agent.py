@@ -461,14 +461,15 @@ def test_status_exposes_selectable_product_models(tmp_path):
 
 
 def test_2oy9_duya_mapping_adds_virtual_gate_services(tmp_path):
-    """2OY9 杜亚外开窗：action/opener + 虚拟 switch/mode/travel 解锁 H5 mask。
+    """2OY9 杜亚外开窗：action/opener + 虚拟开关/模式/行程 + 10档速度/力度 + 电量。
 
     H5 isActive 需要 switch.on / mode.mode / travel.length 非 0；慧尖没有
-    等价的 HA 实体，所以这三项用 contract.virtual 提供，不伪造 battery/
-    速度/力度等参数（那些已从映射里删除）。
+    等价的 HA 实体，所以这三项用 contract.virtual 提供；速度/力度绑定真实
+    number 实体（10档=10..100%），电量绑定电压传感器（9.5..12.6V 估算）。
     """
-    agent, _ha, _config, gateway_dir = build_env(tmp_path)
+    agent, ha, _config, gateway_dir = build_env(tmp_path)
     enable(agent)
+    add_related_entities(tmp_path, ha)
     key = agent_mod.managed_child_key("5007343c0003")
     (gateway_dir / "children" / key).mkdir(parents=True)
     (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
@@ -489,7 +490,10 @@ def test_2oy9_duya_mapping_adds_virtual_gate_services(tmp_path):
     assert product["setup_type"] == 0
     assert product["known_fields_only"] is False
     services = {service["sid"]: service for service in product["services"]}
-    assert set(services) == {"action", "opener", "switch", "mode", "travel"}
+    assert set(services) == {
+        "action", "opener", "switch", "mode", "travel",
+        "switchSpeed", "torque", "battery",
+    }
     assert services["action"]["st"] == "action"
     assert services["action"]["contract"] == {
         "commands": {0: "close", 1: "open", 2: "stop"},
@@ -501,8 +505,18 @@ def test_2oy9_duya_mapping_adds_virtual_gate_services(tmp_path):
     assert services["travel"]["contract"] == {
         "virtual": {"length": 500, "setLength": 500},
     }
-    # 不能再夹带之前“参数不对”的 battery / switchSpeed / torque / openStatus
-    assert not ({"battery", "switchSpeed", "torque", "openStatus"} & set(services))
+    # App 中速度/力度各 10 档：10% 为 1 档，100% 为 10 档（enum 0..9）
+    assert services["switchSpeed"]["st"] == "action"
+    assert services["switchSpeed"]["contract"] == {"levels": 10, "min_percent": 10}
+    assert services["torque"]["st"] == "action"
+    assert services["torque"]["contract"] == {"levels": 10, "min_percent": 10}
+    # 电量按电压估算（当前只要 level；level 下限 1，符合 2OY9 Profile）
+    assert services["battery"]["st"] == "battery"
+    assert services["battery"]["contract"] == {
+        "voltage_min": 9.5, "voltage_max": 12.6, "level_min": 1,
+    }
+    # 2OY9 没有 openStatus；不要再夹带
+    assert "openStatus" not in services
     bindings = {binding["sid"]: binding["entities"] for binding in child["bindings"]}
     assert bindings == {
         "action": [COVER_ID],
@@ -510,6 +524,9 @@ def test_2oy9_duya_mapping_adds_virtual_gate_services(tmp_path):
         "switch": [COVER_ID],
         "mode": [COVER_ID],
         "travel": [COVER_ID],
+        "switchSpeed": ["number.test_speed"],
+        "torque": ["number.test_strength"],
+        "battery": ["sensor.test_battery"],
     }
 
 
@@ -664,6 +681,55 @@ def test_install_bridge_from_vendor_requires_confirmation_and_never_overwrites(t
     with pytest.raises(agent_mod.AgentError) as excinfo2:
         agent.install_bridge(True)
     assert excinfo2.value.code == "already_installed"
+
+
+def test_bridge_status_detects_patch_drift_same_version_and_syncs_with_backup(tmp_path):
+    """同 manifest 版本号也可能补丁不同：必须按内容指纹提示/同步内置 Bridge。"""
+    agent, _ha, _config, gateway_dir = build_env(tmp_path)
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "manifest.json").write_text(
+        json.dumps({"domain": "oneconnect_bridge", "version": "2026.11.27"}), encoding="utf-8"
+    )
+    (vendor / "hello.py").write_text("# new virtual adapter\n", encoding="utf-8")
+    agent.vendor_dir = vendor
+
+    before = agent.status()
+    bridge = before["bridge"]
+    assert bridge["installed"] is True
+    assert bridge["version"] == bridge["vendor_version"] == "2026.11.27"
+    assert bridge["vendor_matches_installed"] is False
+    assert bridge["update_available"] is True
+
+    target = tmp_path / "config" / "custom_components" / "oneconnect_bridge"
+    mapping_before = (gateway_dir / "mapping.yaml").read_text(encoding="utf-8")
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.sync_bridge(False)
+    assert excinfo.value.code == "confirm_required"
+    result = agent.sync_bridge(True)
+    assert result["ok"] is True
+    assert result["changed"] is True
+    assert result["restart_required"] is True
+    assert (target / "hello.py").read_text(encoding="utf-8") == "# new virtual adapter\n"
+    assert Path(result["backup"]).is_dir()
+    assert (Path(result["backup"]) / "manifest.json").is_file()
+    assert (gateway_dir / "mapping.yaml").read_text(encoding="utf-8") == mapping_before
+    # 同步后再查：指纹一致，不再提示
+    after = agent.status()["bridge"]
+    assert after["vendor_matches_installed"] is True
+    assert after["update_available"] is False
+    again = agent.sync_bridge(True)
+    assert again["changed"] is False
+    assert again["restart_required"] is False
+
+
+def test_reload_error_hint_guides_bridge_sync_on_mapping_reload_failed():
+    message = agent_mod._reload_error_message(
+        'HA API POST /services/button/press 失败（HTTP 500）：{"message":"mapping_reload_failed"}'
+    )
+    assert "同步内置 Bridge 补丁" in message
+    assert "重启 Home Assistant" in message
+    assert agent_mod._reload_error_message("some other error") == "some other error"
 
 
 def test_http_get_health_and_post_requires_ui_header(tmp_path):

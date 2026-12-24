@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import os
 import re
@@ -39,6 +40,9 @@ LOGGER = logging.getLogger("huijian.oneconnect")
 
 BRIDGE_DOMAIN = "oneconnect_bridge"
 WINDOW_DOMAIN = "window_controller_gateway"
+# Bridge 代码指纹：只比对会影响运行的文件（Python/JSON/YAML），不比对 README/LICENSE
+# 等文档；同 manifest 版本号也可能因为慧尖补丁不同而指纹不同。
+BRIDGE_DIGEST_SUFFIXES = (".py", ".json", ".yaml", ".yml")
 MIN_HA_VERSION = "2026.10.0"
 _MIN_HA_VERSION_TUPLE = (2026, 10, 0)
 MAX_CHILDREN_PER_GATEWAY = 64
@@ -84,7 +88,7 @@ PRODUCT_MODELS: dict[str, dict[str, Any]] = {
     },
     "2OY9": {
         "label": "杜亚外开窗",
-        "note": "以开窗器 02C 暴露 · 开/关/停 + 位置（虚拟开关/模式/行程解锁 H5，实验）",
+        "note": "以开窗器 02C 暴露 · 开/关/停 + 位置 + 10档速度/力度 + 电量（实验）",
         "exposure": "开窗器",
         "verified": False,
         "product": {
@@ -110,6 +114,32 @@ PRODUCT_MODELS: dict[str, dict[str, Any]] = {
                             "setLength": DEFAULT_TRAVEL_LENGTH},
             },
         ],
+        # 可选的真实 HA 关联实体：速度/力度 10 档（App 10 档 = 10%..100%），
+        # 电池按电压估算 level（1..100）。找不到关联实体时不声明该服务。
+        "related_services": [
+            {
+                "st": "action",
+                "sid": "switchSpeed",
+                "entity_key": "speed_entity_id",
+                "contract": {"levels": 10, "min_percent": 10},
+            },
+            {
+                "st": "action",
+                "sid": "torque",
+                "entity_key": "strength_entity_id",
+                "contract": {"levels": 10, "min_percent": 10},
+            },
+            {
+                "st": "battery",
+                "sid": "battery",
+                "entity_key": "battery_entity_id",
+                "contract": {
+                    "voltage_min": 9.5,
+                    "voltage_max": 12.6,
+                    "level_min": 1,
+                },
+            },
+        ],
     },
 }
 
@@ -130,6 +160,17 @@ class AgentError(Exception):
         self.message = message
         self.status = status
         self.code = code
+
+
+def _reload_error_message(message: str) -> str:
+    """Bridge 旧代码不认识新 contract 时给出可操作的升级提示。"""
+    if "mapping_reload_failed" in (message or ""):
+        return (
+            message
+            + "（OneConnect Bridge 已安装副本可能落后于加载项：请在「连接状态」点"
+            "「同步内置 Bridge 补丁」，再重启 Home Assistant）"
+        )
+    return message
 
 
 # ---------------------------------------------------------------------------
@@ -227,6 +268,9 @@ def build_child_plan(
     model: str = DEFAULT_PRODUCT_MODEL,
     *,
     travel_length: Any = None,
+    speed_entity_id: str | None = None,
+    strength_entity_id: str | None = None,
+    battery_entity_id: str | None = None,
 ) -> dict[str, Any]:
     """OneConnect Bridge mapping.yaml 的一个 children 条目（9MY5 / 2OY9）。"""
 
@@ -267,6 +311,26 @@ def build_child_plan(
         )
         bindings.append(
             {"sid": raw_virtual["sid"], "entities": [entity_id]}
+        )
+    related = {
+        "speed_entity_id": speed_entity_id,
+        "strength_entity_id": strength_entity_id,
+        "battery_entity_id": battery_entity_id,
+    }
+    for raw_related in spec.get("related_services", []):
+        linked_entity = related.get(raw_related["entity_key"])
+        if not linked_entity:
+            continue
+        related_service: dict[str, Any] = {
+            "st": raw_related["st"],
+            "sid": raw_related["sid"],
+        }
+        related_contract = dict(raw_related.get("contract") or {})
+        if related_contract:
+            related_service["contract"] = related_contract
+        services.append(related_service)
+        bindings.append(
+            {"sid": raw_related["sid"], "entities": [linked_entity]}
         )
     product["services"] = services
     return {
@@ -581,6 +645,35 @@ class OneConnectAgent:
     def _installed_dir(self) -> Path:
         return self.config_dir / "custom_components" / BRIDGE_DOMAIN
 
+    def _dir_digest(self, directory: Path | None) -> str | None:
+        """对运行相关文件做稳定指纹，识别同版本号但补丁不同的已安装 Bridge。"""
+        if directory is None or not directory.is_dir():
+            return None
+        digest = hashlib.sha256()
+        found = False
+        try:
+            paths = sorted(directory.rglob("*"))
+        except OSError:
+            return None
+        for path in paths:
+            if not path.is_file():
+                continue
+            relative = path.relative_to(directory)
+            if "__pycache__" in relative.parts:
+                continue
+            if path.suffix.lower() not in BRIDGE_DIGEST_SUFFIXES:
+                continue
+            try:
+                data = path.read_bytes()
+            except OSError:
+                return None
+            found = True
+            digest.update(relative.as_posix().encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(data)
+            digest.update(b"\0")
+        return digest.hexdigest() if found else None
+
     def _vendor_info(self) -> dict[str, Any]:
         manifest = self._manifest(self.vendor_dir)
         if not manifest:
@@ -589,6 +682,7 @@ class OneConnectAgent:
             "available": True,
             "version": str(manifest.get("version") or ""),
             "integration_version": str(manifest.get("version") or ""),
+            "digest": self._dir_digest(self.vendor_dir),
         }
 
     def _bridge_entries(self) -> list[dict[str, Any]]:
@@ -831,11 +925,16 @@ class OneConnectAgent:
 
     def status(self) -> dict[str, Any]:
         snapshot = self._snapshot()
-        installed_manifest = self._manifest(self._installed_dir())
+        installed_dir = self._installed_dir()
+        installed_manifest = self._manifest(installed_dir)
         installed_version = (
             str(installed_manifest.get("version") or "") if installed_manifest else None
         )
         vendor = self._vendor_info()
+        installed_digest = self._dir_digest(installed_dir) if installed_manifest else None
+        vendor_matches_installed = bool(
+            installed_digest and vendor.get("digest") and installed_digest == vendor["digest"]
+        )
         return {
             "ok": True,
             "enabled": self.is_enabled(),
@@ -860,10 +959,14 @@ class OneConnectAgent:
                 "version": installed_version,
                 "vendor_available": vendor["available"],
                 "vendor_version": vendor["version"],
+                "vendor_matches_installed": vendor_matches_installed,
                 "update_available": bool(
                     installed_version
                     and vendor.get("version")
-                    and vendor["version"] != installed_version
+                    and (
+                        vendor["version"] != installed_version
+                        or (vendor.get("digest") and not vendor_matches_installed)
+                    )
                 ),
                 "entries": snapshot["gateways"],
             },
@@ -980,7 +1083,13 @@ class OneConnectAgent:
                     key = f"{managed_child_key(item['device_sn'])}_{suffix}"
                 try:
                     new_children[key] = build_child_plan(
-                        entity_id, item["name"], model, travel_length=travel_length
+                        entity_id,
+                        item["name"],
+                        model,
+                        travel_length=travel_length,
+                        speed_entity_id=item.get("speed_entity_id"),
+                        strength_entity_id=item.get("strength_entity_id"),
+                        battery_entity_id=item.get("battery_entity_id"),
                     )
                 except ValueError as exc:
                     raise AgentError(str(exc), 400, "plan_invalid") from exc
@@ -1067,7 +1176,7 @@ class OneConnectAgent:
                     )
                     reload_result["called"] = True
                 except AgentError as exc:
-                    reload_result["error"] = exc.message
+                    reload_result["error"] = _reload_error_message(exc.message)
             pending: list[str] = []
             if reload_result["called"]:
                 store, _ = self._gateway_store(entry)
@@ -1391,7 +1500,7 @@ class OneConnectAgent:
                     )
                     reload_result["called"] = True
                 except AgentError as exc:
-                    reload_result["error"] = exc.message
+                    reload_result["error"] = _reload_error_message(exc.message)
             if reload_result["called"]:
                 store, _ = self._gateway_store(entry)
                 deadline = time.monotonic() + max(0.0, self.registration_wait)
@@ -1590,7 +1699,7 @@ class OneConnectAgent:
                     )
                     reload_result["called"] = True
                 except AgentError as exc:
-                    reload_result["error"] = exc.message
+                    reload_result["error"] = _reload_error_message(exc.message)
             pending: list[str] = []
             if reload_result["called"]:
                 store, _ = self._gateway_store(entry)
@@ -1710,6 +1819,96 @@ class OneConnectAgent:
             "restart_required": True,
         }
 
+    def sync_bridge(self, confirm: Any) -> dict[str, Any]:
+        """把加载项内置的 Bridge 快照同步到已安装副本（保留 .storage 配对/映射）。"""
+        if confirm is not True:
+            raise AgentError("同步前需要显式确认（confirm: true）", 400, "confirm_required")
+        if not version_is_supported(self._read_ha_version()):
+            raise AgentError(
+                f"当前 HA 版本低于 {MIN_HA_VERSION}，不开放此功能", 409, "ha_version_too_old"
+            )
+        vendor_manifest = self._manifest(self.vendor_dir)
+        if not vendor_manifest:
+            raise AgentError(
+                "本次镜像未内置 OneConnect Bridge 快照，无法同步", 409, "vendor_missing"
+            )
+        with self._lock:
+            target = self._installed_dir()
+            installed_manifest = self._manifest(target)
+            if installed_manifest is None:
+                if target.exists():
+                    raise AgentError(
+                        "已安装的 OneConnect Bridge 目录不完整（缺 manifest.json），请先修复或重装",
+                        409,
+                        "installed_invalid",
+                    )
+                raise AgentError(
+                    "尚未安装 OneConnect Bridge，请先使用「从内置快照安装」", 409, "not_installed"
+                )
+            vendor_digest = self._dir_digest(self.vendor_dir)
+            installed_digest = self._dir_digest(target)
+            version = str(vendor_manifest.get("version") or "")
+            if not vendor_digest or vendor_digest == installed_digest:
+                return {
+                    "ok": True,
+                    "changed": False,
+                    "version": version,
+                    "installed_to": str(target),
+                    "restart_required": False,
+                }
+
+            backup_root = self.data_dir / "oneconnect_bridge_backups"
+            backup_root.mkdir(parents=True, exist_ok=True)
+            stamp = now_stamp()
+            backup = backup_root / f"oneconnect_bridge-{stamp}"
+            counter = 1
+            while backup.exists():
+                counter += 1
+                backup = backup_root / f"oneconnect_bridge-{stamp}-{counter}"
+
+            temporary = target.parent / f".{BRIDGE_DOMAIN}.syncing-{os.getpid()}"
+            retired = target.parent / f".{BRIDGE_DOMAIN}.old-{os.getpid()}"
+            for stale in (temporary, retired):
+                if stale.exists():
+                    shutil.rmtree(stale, ignore_errors=True)
+            ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+            try:
+                shutil.copytree(target, backup, ignore=ignore)
+                shutil.copytree(self.vendor_dir, temporary, ignore=ignore)
+                os.replace(target, retired)
+                try:
+                    os.replace(temporary, target)
+                except OSError:
+                    # 新目录换不进去就把旧目录放回原位，避免 Bridge 代码目录丢失
+                    os.replace(retired, target)
+                    raise
+                shutil.rmtree(retired, ignore_errors=True)
+            except OSError as exc:
+                shutil.rmtree(temporary, ignore_errors=True)
+                if retired.exists() and not target.exists():
+                    try:
+                        os.replace(retired, target)
+                    except OSError:
+                        pass
+                raise AgentError(
+                    f"同步 OneConnect Bridge 失败：{exc}", 500, "sync_failed"
+                ) from exc
+            try:
+                os.chmod(target, 0o755)
+            except OSError:
+                pass
+        LOGGER.info(
+            "已同步内置 OneConnect Bridge %s → %s（备份 %s）", version, target, backup
+        )
+        return {
+            "ok": True,
+            "changed": True,
+            "version": version,
+            "installed_to": str(target),
+            "backup": str(backup),
+            "restart_required": True,
+        }
+
 
 # ---------------------------------------------------------------------------
 # HTTP 层
@@ -1814,6 +2013,8 @@ class _OneConnectHandler(BaseHTTPRequestHandler):
                 )
             elif path == "/bridge/install":
                 self._send(200, self.agent.install_bridge(body.get("confirm")))
+            elif path == "/bridge/sync":
+                self._send(200, self.agent.sync_bridge(body.get("confirm")))
             else:
                 self._send(404, {"ok": False, "error": "unknown endpoint"})
         except AgentError as exc:

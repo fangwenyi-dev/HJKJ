@@ -23,7 +23,7 @@
 | 文件 | service_id / aliases | HA 绑定 | 说明 |
 |---|---|---|---|
 | `business/adapters/battery.py` | `battery` | `sensor.*`（电压） | contract `voltage_min`/`voltage_max`（默认 9.5/12.6）→ `level` 线性估算；可选 `level_min`/`level_max`（默认 0/100，2OY9 用下限 1）；只读，不报 charging/alarm |
-| `business/adapters/gear.py` | `switchSpeed`，alias `torque` | `number.*`（0..100%） | contract `max_gear`（默认 9）：percent ↔ 0..9 档位换算，驱动 `number.set_value` |
+| `business/adapters/gear.py` | `switchSpeed`，alias `torque` | `number.*`（0..100%） | 旧 contract `max_gear`（默认 9）：percent ↔ 0..9 档位换算；2OY9 用新 `levels: 10, min_percent: 10`：action enum 0..9 ↔ 1档(10%)..10档(100%)，驱动 `number.set_value` |
 | `business/adapters/huijian_virtual.py` | `huijianVirtual`（由 `contract.virtual` 路由） | 任意单个绑定实体（2OY9 绑 cover） | `contract.virtual` 非空且值必须为标量；`read_state` 返回内存默认值；`apply_command` 只更新已知虚拟字段、不调 HA 服务；`setLength` 同步更新 `length` |
 
 ## 约束
@@ -33,6 +33,10 @@
 - 2.6.5：`huijianVirtual` 只在 mapping 的 contract 写 `virtual:` 时启用；普通
   switch/mode/travel 仍走上游原 adapter。2OY9 的虚拟值是内存态，reload/重启
   回落到 mapping contract 默认值（switch=1 / mode=1 / travel=500，可由 Web 修改）。
+- 2.6.6：加载项升级不会自动覆盖 `/config/custom_components/oneconnect_bridge`；
+  Web「连接状态」按内容指纹检测 Bridge 补丁差异，可点「同步内置 Bridge 补丁…」
+  备份并原子替换，之后必须**重启 HA** 才会加载新 Python 模块。同步不会动
+  `/config/.storage/oneconnect_bridge` 的配对/子设备/mapping。
 - 2026-12-23 在本机 live HA（Bridge 2026.11.27）上修补并重启 HA 验证：
   `单内倒 开窗器` 的 2R8R 六服务映射重载成功；`下1 开窗器` 的 2QKP
   （含 102 内倒角色 + `tilt_entity`）注册成功；另测 9MU7 灯、9MXO 空调注册成功。

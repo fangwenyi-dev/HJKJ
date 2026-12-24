@@ -31,6 +31,7 @@
         modalResult: null,
         deleteTarget: null,
         installConfirm: false,
+        syncConfirm: false,
         justInstalled: false,
         lastFocus: null,
         initialized: false,
@@ -417,6 +418,32 @@
         }
     }
 
+    async function confirmSyncBridge() {
+        if (!S.syncConfirm || S.modalBusy) return;
+        S.modalBusy = true;
+        S.modalError = null;
+        renderModal();
+        try {
+            var result = await request('bridge/sync', { method: 'POST', body: { confirm: true }, timeout: 60000 });
+            S.syncConfirm = false;
+            S.modal = null;
+            S.modalBusy = false;
+            if (result.changed) {
+                toast('已同步内置 OneConnect Bridge 补丁 v' + (result.version || '') + '，请重启 Home Assistant', 'ok');
+            } else {
+                toast('内置 OneConnect Bridge 与已安装副本一致，无需同步', 'ok');
+            }
+            await refresh();
+        } catch (e) {
+            S.modalBusy = false;
+            S.modalError = e.message || String(e);
+        } finally {
+            S.modalBusy = false;
+            renderModal();
+            render();
+        }
+    }
+
     // ------------------------------------------------------------------ 渲染
 
     function heroHtml() {
@@ -515,7 +542,12 @@
                 (s.ha_api_error ? '<div class="oc-warn">读取 HA Core 状态失败：' + esc(s.ha_api_error) + '</div>' : '') +
                 (s.registry_error ? '<div class="oc-warn">读取实体注册表失败：' + esc(s.registry_error) + '</div>' : '') +
                 (installed && b.update_available
-                    ? '<div class="oc-hint">提示：本页内置快照 v' + esc(b.vendor_version) + ' 与已安装 v' + esc(b.version) + ' 不同；本页不会自动覆盖已装版本。</div>'
+                    ? '<div class="oc-warn"><b>内置 Bridge 快照与已安装副本不一致</b>（内置 v' + esc(b.vendor_version || '?') +
+                        ' / 已安装 v' + esc(b.version || '?') + '；同版本号也可能有慧尖补丁差异）。' +
+                        '旧代码不认识 2OY9 的 virtual 服务，会导致「映射已写入，但重载失败 mapping_reload_failed」。' +
+                        '请先同步内置 Bridge 补丁，然后重启 Home Assistant。' +
+                        '<div class="oc-btnrow"><button class="btn btn-primary btn-sm" data-oc-action="sync-bridge"' + (S.busy ? ' disabled' : '') +
+                        '>同步内置 Bridge 补丁…</button></div></div>'
                     : '') +
             '</div>';
     }
@@ -984,6 +1016,25 @@
                 '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
                 '<button class="btn btn-primary btn-sm" data-oc-action="confirm-delete"' + (busy ? ' disabled' : '') + ' data-autofocus>' +
                     (busy ? '处理中…' : '确认删除') + '</button>';
+        } else if (S.modal === 'sync-bridge') {
+            title = '同步内置 Bridge 补丁';
+            var bridge = S.status.bridge || {};
+            body = '' +
+                '<p class="oc-p">将把加载项内置的 OneConnect Bridge 快照（<b>v' + esc(bridge.vendor_version || '?') + '</b>）' +
+                    '同步到已安装副本（<code>/config/custom_components/oneconnect_bridge/</code>，当前 v' + esc(bridge.version || '?') + '）。</p>' +
+                '<ul class="oc-bullets">' +
+                    '<li>会先用加载项内置快照替换 <b>custom_components/oneconnect_bridge</b> 的代码（含 virtual 适配器）。</li>' +
+                    '<li><b>不会动</b> <code>/config/.storage/oneconnect_bridge</code> 的父网关配对、子设备与 mapping，配对不会丢。</li>' +
+                    '<li>覆盖前会备份已安装代码到加载项数据目录；旧代码仍在内存中，<b>完成后必须重启 Home Assistant</b>。</li>' +
+                '</ul>' +
+                '<label class="oc-check-row"><input type="checkbox" data-oc-change="sync-confirm"' + (S.syncConfirm ? ' checked' : '') + '>' +
+                    '<span>我已确认要把内置 Bridge 快照同步到 HA 配置目录，并会重启 Home Assistant</span></label>' +
+                errorHtml +
+                (busy ? '<div class="oc-loading"><span class="oc-spinner"></span>正在备份并同步 OneConnect Bridge…</div>' : '');
+            footer = '' +
+                '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
+                '<button class="btn btn-primary btn-sm" data-oc-action="confirm-sync"' + ((busy || !S.syncConfirm) ? ' disabled' : '') + '>' +
+                    (busy ? '同步中…' : '确认同步') + '</button>';
         } else if (S.modal === 'install') {
             title = '安装 OneConnect Bridge（内置快照）';
             body = '' +
@@ -1045,6 +1096,7 @@
         S.modalError = null;
         S.modalResult = null;
         S.installConfirm = false;
+        S.syncConfirm = false;
         renderModal();
     }
 
@@ -1086,6 +1138,7 @@
         var action = target.getAttribute('data-oc-action');
         if (action === 'refresh') refresh();
         else if (action === 'install') openModal('install');
+        else if (action === 'sync-bridge') openModal('sync-bridge');
         else if (action === 'save') openModal('save');
         else if (action === 'save-ha') openModal('save-ha');
         else if (action === 'remove-mapping') openDeleteModal(target);
@@ -1138,6 +1191,7 @@
         else if (action === 'confirm-save-ha') confirmSaveHa();
         else if (action === 'confirm-delete') confirmDelete();
         else if (action === 'confirm-install') confirmInstall();
+        else if (action === 'confirm-sync') confirmSyncBridge();
         else if (action === 'open-integrations') {
             window.open(window.location.origin + '/config/integrations/dashboard', '_blank', 'noopener');
         }
@@ -1150,6 +1204,10 @@
             S.installConfirm = !!target.checked;
             var button = document.querySelector('#ocModalRoot [data-oc-action="confirm-install"]');
             if (button) button.disabled = S.modalBusy || !S.installConfirm;
+        } else if (target.getAttribute('data-oc-change') === 'sync-confirm') {
+            S.syncConfirm = !!target.checked;
+            var syncButton = document.querySelector('#ocModalRoot [data-oc-action="confirm-sync"]');
+            if (syncButton) syncButton.disabled = S.modalBusy || !S.syncConfirm;
         }
     }
 

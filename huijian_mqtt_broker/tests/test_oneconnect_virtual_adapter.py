@@ -96,3 +96,100 @@ def test_dispatch_prefers_virtual_adapter_for_virtual_contract():
     assert "get_service_adapter_for(service)" in ha
     assert "get_service_adapter(binding.service_id)" not in mapping
     assert "get_service_adapter(binding.service_id)" not in ha
+
+
+def _load_vendor_module(module_name: str):
+    import sys
+    import types
+    import importlib
+
+    root = ROOT / "vendor" / "oneconnect_bridge"
+    package = sys.modules.get("oneconnect_bridge")
+    if package is None:
+        package = types.ModuleType("oneconnect_bridge")
+        sys.modules["oneconnect_bridge"] = package
+    package.__path__ = [str(root)]
+    business = sys.modules.get("oneconnect_bridge.business")
+    if business is None:
+        business = types.ModuleType("oneconnect_bridge.business")
+        sys.modules["oneconnect_bridge.business"] = business
+    business.__path__ = [str(root / "business")]
+    return importlib.import_module(module_name)
+
+
+class _State:
+    def __init__(self, state):
+        self.state = state
+
+
+class _States:
+    def __init__(self, states):
+        self._states = states
+
+    def get(self, entity_id):
+        value = self._states.get(entity_id)
+        return _State(value) if value is not None else None
+
+
+class _Services:
+    def __init__(self):
+        self.calls = []
+
+    async def async_call(self, domain, service, data, blocking=True):
+        self.calls.append((domain, service, dict(data)))
+
+
+class _Hass:
+    def __init__(self, states=None):
+        self.states = _States(states or {})
+        self.services = _Services()
+
+
+def test_gear_adapter_levels_mode_maps_ten_gears_to_10_100_percent():
+    gear = _load_vendor_module("oneconnect_bridge.business.adapters.gear")
+    battery = _load_vendor_module("oneconnect_bridge.business.adapters.battery")
+    models = _load_vendor_module("oneconnect_bridge.business.models")
+    adapter = gear.ADAPTER
+    service = models.ServiceRef(
+        "action", "switchSpeed", (("levels", 10), ("min_percent", 10))
+    )
+    adapter.validate_service(service)
+
+    async def run():
+        # 10% → 1档(enum0)；20% → 2档(enum1)；100% → 10档(enum9)
+        for percent, expected in ((10.0, 0), (20.0, 1), (57.0, 5), (100.0, 9), (0.0, 0)):
+            hass = _Hass({"number.speed": str(percent)})
+            state = await adapter.read_state(hass, service, ("number.speed",))
+            assert state["action"] == expected
+        hass = _Hass()
+        for enum_value, expected in ((0, 10), (1, 20), (9, 100)):
+            await adapter.apply_command(
+                hass, service, ("number.speed",), {"action": enum_value}
+            )
+            assert hass.services.calls[-1] == (
+                "number", "set_value",
+                {"entity_id": "number.speed", "value": expected},
+            )
+        # 越界 enum 忽略
+        before = len(hass.services.calls)
+        await adapter.apply_command(hass, service, ("number.speed",), {"action": 10})
+        assert len(hass.services.calls) == before
+
+        # 旧的 max_gear 行为保持（默认 9，0..9 共 10 档）
+        legacy = models.ServiceRef("action", "switchSpeed", ())
+        state = await adapter.read_state(
+            _Hass({"number.speed": "100"}), legacy, ("number.speed",)
+        )
+        assert state["action"] == 9
+
+        # 电池：10.6V → 约 35%，且 2OY9 下限 1
+        battery_service = models.ServiceRef(
+            "battery", "battery",
+            (("voltage_min", 9.5), ("voltage_max", 12.6), ("level_min", 1)),
+        )
+        state = await battery.ADAPTER.read_state(
+            _Hass({"sensor.battery": "10.6"}), battery_service, ("sensor.battery",)
+        )
+        assert state == {"level": 35}
+
+    asyncio.run(run())

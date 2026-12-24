@@ -7,6 +7,9 @@ number 实体（慧尖集成的 speed / strength）。这里按线性档位换�
 
 contract（可选）
     max_gear : 最高档，默认 9（0..9 共 10 档）
+    levels / min_percent : 新语义——levels 个可见档位，档位值从 min_percent 到 100%
+        线性等分（例如 2OY9：levels=10、min_percent=10 → 1档=10% … 10档=100%）。
+        此时 action 的 enum 是 0..levels-1，不再使用 max_gear。
 """
 
 from __future__ import annotations
@@ -23,12 +26,12 @@ class GearServiceAdapter:
     def validate_service(self, service: ServiceRef) -> None:
         if service.service_type != "action":
             raise ValueError("switchSpeed/torque requires st: action")
-        unknown = set(dict(service.contract)) - {"max_gear"}
+        unknown = set(dict(service.contract)) - {"max_gear", "levels", "min_percent"}
         if unknown:
             raise ValueError(
                 f"{service.service_id} has unsupported contract keys: {', '.join(sorted(unknown))}"
             )
-        _max_gear(service)
+        _mapping(service)
 
     def validate_entities(self, entity_ids: tuple[str, ...]) -> None:
         if len(entity_ids) != 1 or not entity_ids[0].startswith("number."):
@@ -48,7 +51,13 @@ class GearServiceAdapter:
             return {}
         if not math.isfinite(percent) or not 0 <= percent <= 100:
             return {}
-        maximum = _max_gear(service)
+        mode, first = _mapping(service)
+        if mode == "levels":
+            levels, low = first
+            step = (100 - low) / (levels - 1)
+            index = round((percent - low) / step)
+            return {"action": max(0, min(levels - 1, int(index)))}
+        maximum = first
         gear = round(percent * maximum / 100)
         return {"action": max(0, min(maximum, int(gear)))}
 
@@ -67,10 +76,18 @@ class GearServiceAdapter:
         if isinstance(raw, float) and (not math.isfinite(raw) or not raw.is_integer()):
             return
         gear = int(raw)
-        maximum = _max_gear(service)
-        if not 0 <= gear <= maximum:
-            return
-        percent = max(0, min(100, round(gear * 100 / maximum)))
+        mode, first = _mapping(service)
+        if mode == "levels":
+            levels, low = first
+            if not 0 <= gear <= levels - 1:
+                return
+            step = (100 - low) / (levels - 1)
+            percent = max(0, min(100, round(low + gear * step)))
+        else:
+            maximum = first
+            if not 0 <= gear <= maximum:
+                return
+            percent = max(0, min(100, round(gear * 100 / maximum)))
         await hass.services.async_call(
             "number",
             "set_value",
@@ -80,6 +97,33 @@ class GearServiceAdapter:
 
 
 ADAPTER = GearServiceAdapter()
+
+
+def _mapping(service: ServiceRef):
+    """返回 ('levels', (levels, min_percent)) 或 ('legacy', max_gear)。"""
+    has_levels = service.contract_value("levels") is not None
+    has_max_gear = service.contract_value("max_gear") is not None
+    if has_levels:
+        if has_max_gear:
+            raise ValueError("gear contract cannot use both levels and max_gear")
+        levels = _int(service, "levels", 2, 100)
+        low = service.contract_value("min_percent", 0)
+        if isinstance(low, bool) or not isinstance(low, (int, float)) or not math.isfinite(low):
+            raise ValueError("gear contract min_percent must be numeric")
+        low = float(low)
+        if not 0 <= low < 100:
+            raise ValueError("gear contract min_percent must be within 0..99")
+        return "levels", (levels, low)
+    if service.contract_value("min_percent") is not None:
+        raise ValueError("gear contract min_percent requires levels")
+    return "legacy", _max_gear(service)
+
+
+def _int(service: ServiceRef, key: str, minimum: int, maximum: int) -> int:
+    value = service.contract_value(key)
+    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+        raise ValueError(f"gear contract {key} must be an integer within {minimum}..{maximum}")
+    return value
 
 
 def _max_gear(service: ServiceRef) -> int:
