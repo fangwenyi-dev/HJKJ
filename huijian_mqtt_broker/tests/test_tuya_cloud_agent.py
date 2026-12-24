@@ -266,6 +266,122 @@ def test_install_bridge_requires_vendor_and_supported_ha(tmp_path):
     assert excinfo.value.code == "ha_version_too_old"
 
 
+def _drop_tuya_entries(config: Path) -> Path:
+    path = config / ".storage" / "core.config_entries"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["data"]["entries"] = [
+        e for e in data["data"]["entries"] if e.get("domain") != "tuya_cloud_ha_bridge"
+    ]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def test_tuya_flow_wizard_submits_api_key_shows_qr_and_confirms_bind(tmp_path):
+    """Web 向导：start → API Key → bind_gateway(带二维码) → confirm 创建条目。"""
+    agent, ha, config = build_env(tmp_path)
+    entries_path = _drop_tuya_entries(config)
+    calls = []
+
+    def fake_request(method, path, payload=None, *, timeout=None):
+        calls.append((method, path, payload))
+        if method == "GET" and path == "/config":
+            return {"version": ha.version}
+        if method == "POST" and path == "/config/config_entries/flow":
+            return {
+                "type": "form", "flow_id": "flow-tuya-1", "handler": "tuya_cloud_ha_bridge",
+                "step_id": "user", "errors": {},
+                "data_schema": [{"type": "string", "name": "api_key", "required": True}],
+                "description_placeholders": {"guide_url": "https://tuya.ai"},
+            }
+        if method == "POST" and path == "/config/config_entries/flow/flow-tuya-1":
+            if "api_key" in (payload or {}):
+                return {
+                    "type": "form", "flow_id": "flow-tuya-1", "handler": "tuya_cloud_ha_bridge",
+                    "step_id": "bind_gateway", "errors": {},
+                    "data_schema": [{
+                        "type": "qr_code", "name": "qr_code", "optional": True,
+                        "selector": {"qr_code": {"data": "https://tuya.example/bind/abc"}},
+                    }],
+                    "description_placeholders": {
+                        "device_id": "gw-123", "device_name": "慧尖虚拟网关",
+                    },
+                }
+            # 空 user_input = 用户已扫码并点“提交绑定”
+            current = json.loads(entries_path.read_text(encoding="utf-8"))
+            current["data"]["entries"].append({
+                "entry_id": "entry-new-tuya", "domain": "tuya_cloud_ha_bridge",
+                "title": "慧尖虚拟网关", "data": {"device_name": "慧尖虚拟网关"},
+            })
+            entries_path.write_text(json.dumps(current), encoding="utf-8")
+            return {"type": "abort", "reason": "reconfigure_successful"}
+        raise AssertionError(f"unexpected HA request: {method} {path}")
+
+    agent.ha.request = fake_request
+    started = agent.start_tuya_integration()
+    assert started["flow_id"] == "flow-tuya-1"
+    assert started["step"] == "api_key"
+
+    step2 = agent.submit_tuya_api_key("flow-tuya-1", "  sk-AY-test-key  ")
+    assert step2["step"] == "bind_gateway"
+    assert step2["qr_code"] == "https://tuya.example/bind/abc"
+    assert step2["qr_available"] is True
+    assert step2["placeholders"]["device_name"] == "慧尖虚拟网关"
+    key_call = [c for c in calls if c[1] == "/config/config_entries/flow/flow-tuya-1"][0]
+    assert key_call[2] == {"api_key": "sk-AY-test-key"}
+
+    done = agent.confirm_tuya_bind("flow-tuya-1")
+    assert done["created"] is True
+    assert done["entry_id"] == "entry-new-tuya"
+    assert done["title"] == "慧尖虚拟网关"
+    confirm_call = [c for c in calls if c[1] == "/config/config_entries/flow/flow-tuya-1"][-1]
+    assert confirm_call[2] == {}
+    # 响应数据不回传 API Key
+    for payload in (started, step2, done):
+        assert "sk-AY-test-key" not in json.dumps(payload, ensure_ascii=False)
+
+
+def test_tuya_flow_errors_cancel_and_qr_shapes(tmp_path):
+    # 已有条目：start 直接拒绝
+    agent, ha, config = build_env(tmp_path)
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.start_tuya_integration()
+    assert excinfo.value.code == "already_configured"
+
+    # 空 API Key / 错误表单 / cancel（不触发真实网络）
+    agent, ha, config = build_env(tmp_path / "b")
+    _drop_tuya_entries(config)
+    calls = []
+
+    def fake_request(method, path, payload=None, *, timeout=None):
+        calls.append((method, path, payload))
+        if method == "GET" and path == "/config":
+            return {"version": ha.version}
+        if method == "DELETE":
+            return {"message": "Flow aborted"}
+        if method == "POST" and path == "/config/config_entries/flow":
+            return {"type": "form", "flow_id": "flow-2", "step_id": "user", "data_schema": []}
+        if method == "POST" and path == "/config/config_entries/flow/flow-2":
+            return {"type": "form", "flow_id": "flow-2", "step_id": "user",
+                    "errors": {"base": ["unsupported_region"]}}
+        raise AssertionError(f"unexpected HA request: {method} {path}")
+
+    agent.ha.request = fake_request
+    with pytest.raises(agent_mod.AgentError) as excinfo2:
+        agent.submit_tuya_api_key("flow-2", "   ")
+    assert excinfo2.value.code == "api_key_required"
+    with pytest.raises(agent_mod.AgentError) as excinfo3:
+        agent.submit_tuya_api_key("flow-2", "sk-AY-bad")
+    assert excinfo3.value.code == "integration_flow_invalid"
+    assert "区域" in excinfo3.value.message
+    assert agent.cancel_tuya_flow("flow-2") == {"ok": True, "cancelled": True}
+
+    # QR 数据可能的 REST 序列化形状
+    assert agent_mod._find_qr_value({"selector": {"qr_code": {"data": "A"}}}) == "A"
+    assert agent_mod._find_qr_value({"type": "qr_code", "name": "qr_code", "config": {"data": "B"}}) == "B"
+    assert agent_mod._find_qr_value({"type": "qr_code", "name": "qr_code", "data": "C"}) == "C"
+    assert agent_mod._find_qr_value({"type": "string", "name": "api_key"}) is None
+
+
 def test_http_health_and_post_requires_ui_header_and_confirm(tmp_path):
     agent, _ha, _config = build_env(tmp_path)
     server = agent_mod.make_server(agent, "127.0.0.1", 0)

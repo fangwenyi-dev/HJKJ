@@ -1,6 +1,6 @@
 # 慧尖 LoRa 网关一体化插件
 
-[![version](https://img.shields.io/badge/version-v2.6.7-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.6.7)
+[![version](https://img.shields.io/badge/version-v2.6.8-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.6.8)
 
 慧尖开窗器 LoRa 网关的 Home Assistant 一体化插件：**内置 Mosquitto Broker（端口 2022）+ mDNS 广播 + 网关集成 + 管理 Web UI + 小程序局域网直连 + 华为智慧生活（OneConnect Bridge）**，装一个插件即可获得全部能力，无需再装官方 MQTT 加载项。
 
@@ -77,6 +77,10 @@ Web「**华为智慧生活**」页签可把慧尖开窗器接入华为智慧生�
 5. 回到 Web 选择开窗器 → 推荐 **9MY5 智控窗帘**（最稳）或 **2OY9 杜亚外开窗**（02C 开窗器类目、10 档速度/力度 10–100%、电压估算电量）→ 生成映射并重载。
 
 > 加载项升级**不会自动覆盖** `/config/custom_components/oneconnect_bridge`。请用 Web 的安装/同步入口，不要从 HACS 单独安装上游原版；2R8R / 2QKP / 2ACW / 2C5R 模型已下架。完整说明与边界见根仓 [README.md](../README.md#华为智慧生活oneconnect-bridge)。
+
+## 涂鸦 / 智能生活（Tuya Cloud HA Bridge）
+
+Web「**涂鸦 / 智能生活**」页签可安装涂鸦官方集成并一键添加 `Tuya Cloud HA Bridge` 条目：粘贴 `tuya.ai` 的 API Key → 页面本地展示绑定二维码 → 涂鸦智能 / 智能生活 App（≥7.6.0）扫码 → 回本页提交绑定。API Key 只在本次请求转发给 HA 配置流程，不保存、不写日志；扫码和添加子设备在涂鸦 App 完成。完整说明见根仓 [README.md](../README.md#涂鸦--智能生活tuya-cloud-ha-bridge)。
 
 ## 与其他 MQTT 加载项共存（zigbee2mqtt / ESPHome / Tasmota…）
 

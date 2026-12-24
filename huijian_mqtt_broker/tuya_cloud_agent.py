@@ -5,11 +5,13 @@
   * 只读 HA 版本、实体注册表、状态、配置条目；
   * 检测涂鸦官方集成 ``tuya_cloud_ha_bridge`` 是否安装、是否已有虚拟网关条目；
   * 给页面列出本机慧尖开窗器候选（只读，*不* 写任何映射）；
-  * 可选地把随加载项内置的上游快照安装到 ``/config/custom_components/``。
+  * 可选地把随加载项内置的上游快照安装到 ``/config/custom_components/``；
+  * 通过 HA Core 的 config_entries/flow REST 接口，代理「Tuya Cloud HA Bridge」
+    的 API Key 步骤与二维码绑定确认步骤（响应里只回传二维码数据用于页面渲染）。
 
-不做的事：不读取、不返回涂鸦 API Key / 虚拟网关密钥 / App 账号；不调用涂鸦云；
-不替用户在 HA 集成向导或涂鸦 App 里完成扫码绑定与子设备添加。安装之外的
-配置全部由用户在 HA 的 Tuya Cloud HA Bridge 向导和涂鸦 App 里完成。
+不做的事：不在本地持久化或写日志涂鸦 API Key / 虚拟网关密钥 / App 账号；
+不直接调用涂鸦云（由 HA 官方集成调用）；涂鸦 App 扫码与子设备添加必须在
+涂鸦智能/智能生活 App 里完成。
 """
 
 from __future__ import annotations
@@ -70,6 +72,74 @@ def version_is_supported(version: str) -> bool:
     if not version:
         return False
     return version_tuple(version) >= _MIN_HA_VERSION_TUPLE
+
+
+_TUYA_ERROR_TEXT = {
+    "api_key_required": "API Key 不能为空",
+    "unsupported_region": "API Key 区域不支持；请确认来自 tuya.ai（中国大陆账号通常以 sk-AY 开头）",
+    "cannot_create_gateway": "涂鸦云端创建虚拟网关失败，请确认 API Key 有效、区域支持且网络可达",
+    "already_configured": "Tuya Cloud HA Bridge 集成已存在，无需重复添加",
+}
+
+
+def _tuya_error_text(errors: Any) -> str:
+    if not isinstance(errors, dict) or not errors:
+        return "Tuya 配置流程返回错误"
+    parts: list[str] = []
+    for field, raw in errors.items():
+        values = raw if isinstance(raw, (list, tuple)) else [raw]
+        for value in values:
+            text = str(value)
+            if text in _TUYA_ERROR_TEXT:
+                text = _TUYA_ERROR_TEXT[text]
+            parts.append(text if field in ("base", "", None) else f"{field}: {text}")
+    return "；".join(dict.fromkeys(parts)) or "Tuya 配置流程返回错误"
+
+
+def _qr_value(node: Any) -> str | None:
+    if isinstance(node, str):
+        text = node.strip()
+        return text or None
+    if isinstance(node, dict):
+        for key in ("data", "url", "value", "qr_code_data", "content"):
+            value = node.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
+def _find_qr_value(node: Any) -> str | None:
+    """从 HA config flow 的 data_schema（QR selector 序列化）里递归找二维码数据。"""
+    if isinstance(node, dict):
+        if "qr_code" in node:
+            value = _qr_value(node["qr_code"])
+            if value:
+                return value
+        if node.get("type") == "qr_code":
+            value = _qr_value(node) or _qr_value(node.get("config")) or _qr_value(node.get("selector"))
+            if value:
+                return value
+        for child in node.values():
+            value = _find_qr_value(child)
+            if value:
+                return value
+    elif isinstance(node, list):
+        for child in node:
+            value = _find_qr_value(child)
+            if value:
+                return value
+    return None
+
+
+def _safe_tuya_placeholders(value: Any) -> dict[str, str]:
+    """只回传 Tuya 配置流程的展示占位符（不回传 API Key 等敏感字段）。"""
+    if not isinstance(value, dict):
+        return {}
+    return {
+        key: str(value[key])
+        for key in ("device_id", "device_name", "guide_url")
+        if isinstance(value.get(key), (str, int, float))
+    }
 
 
 def find_config_dir(explicit: str | Path | None = None) -> Path:
@@ -252,6 +322,220 @@ class TuyaCloudAgent:
                 }
             )
         return entries
+
+    # ---- Web 一键添加 Tuya Cloud HA Bridge 集成（HA config flow 代理） ----
+
+    def _require_tuya_integration_ready(self) -> None:
+        if not version_is_supported(self._read_ha_version()):
+            raise AgentError(
+                f"当前 HA 版本低于 {MIN_HA_VERSION}，不开放此功能", 409, "ha_version_too_old"
+            )
+        if self._manifest(self._installed_dir()) is None:
+            raise AgentError(
+                "未检测到 Tuya Cloud HA Bridge 集成，请先安装内置快照并重启 Home Assistant",
+                409,
+                "bridge_missing",
+            )
+
+    def _abort_tuya_flow(self, flow_id: Any) -> bool:
+        if not isinstance(flow_id, str) or not flow_id:
+            return False
+        try:
+            self.ha.request(
+                "DELETE", f"/config/config_entries/flow/{flow_id}", timeout=10
+            )
+            return True
+        except AgentError:
+            return False
+
+    def start_tuya_integration(self) -> dict[str, Any]:
+        """启动 Tuya Cloud HA Bridge 配置流程，返回 API Key 步骤。"""
+        self._require_tuya_integration_ready()
+        if self._bridge_entries():
+            raise AgentError(
+                "Tuya Cloud HA Bridge 集成已存在，无需重复添加", 409, "already_configured"
+            )
+        try:
+            flow = self.ha.request(
+                "POST",
+                "/config/config_entries/flow",
+                {"handler": BRIDGE_DOMAIN},
+                timeout=30,
+            )
+        except AgentError as exc:
+            raise AgentError(
+                f"启动 Tuya Cloud HA Bridge 配置流程失败：{exc.message}",
+                502,
+                "integration_flow_failed",
+            ) from exc
+        if not isinstance(flow, dict):
+            raise AgentError(
+                f"HA 配置流程返回异常：{flow!r}", 502, "integration_flow_failed"
+            )
+        errors = flow.get("errors") or {}
+        if errors:
+            raise AgentError(
+                _tuya_error_text(errors), 400, "integration_flow_invalid"
+            )
+        flow_type = flow.get("type")
+        if flow_type == "abort":
+            reason = str(flow.get("reason") or "")
+            if reason == "already_configured":
+                raise AgentError(
+                    "Tuya Cloud HA Bridge 集成已存在，无需重复添加",
+                    409,
+                    "already_configured",
+                )
+            raise AgentError(
+                f"Tuya 配置流程已中止：{reason}", 409, "integration_flow_aborted"
+            )
+        flow_id = str(flow.get("flow_id") or "")
+        step = str(flow.get("step_id") or "")
+        if flow_type != "form" or not flow_id:
+            raise AgentError(
+                f"HA 未返回 Tuya Cloud HA Bridge 配置表单：{flow!r}",
+                502,
+                "integration_flow_failed",
+            )
+        return {
+            "ok": True,
+            "flow_id": flow_id,
+            "step": "api_key" if step == "user" else step,
+            "step_id": step,
+            "placeholders": _safe_tuya_placeholders(flow.get("description_placeholders")),
+        }
+
+    def submit_tuya_api_key(self, flow_id: Any, api_key: Any) -> dict[str, Any]:
+        """提交 API Key；成功后应返回 bind_gateway 步骤与二维码数据。"""
+        self._require_tuya_integration_ready()
+        if not isinstance(flow_id, str) or not flow_id:
+            raise AgentError("缺少配置流程 ID，请重新发起添加", 400, "flow_id_required")
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise AgentError("请输入 tuya.ai 的 API Key", 400, "api_key_required")
+        api_key = api_key.strip()
+        if len(api_key) > 4096:
+            raise AgentError("API Key 过长，请检查是否粘贴了多余内容", 400, "api_key_invalid")
+        if self._bridge_entries():
+            self._abort_tuya_flow(flow_id)
+            raise AgentError(
+                "Tuya Cloud HA Bridge 集成已存在，本次配置流程已取消",
+                409,
+                "already_configured",
+            )
+        try:
+            result = self.ha.request(
+                "POST",
+                f"/config/config_entries/flow/{flow_id}",
+                {"api_key": api_key},
+                timeout=90,
+            )
+        except AgentError as exc:
+            raise AgentError(
+                f"提交 Tuya API Key 失败：{exc.message}",
+                502,
+                "integration_flow_failed",
+            ) from exc
+        if not isinstance(result, dict):
+            raise AgentError(
+                f"HA 配置流程返回异常：{result!r}", 502, "integration_flow_failed"
+            )
+        errors = result.get("errors") or {}
+        if errors:
+            raise AgentError(
+                _tuya_error_text(errors), 400, "integration_flow_invalid"
+            )
+        result_type = result.get("type")
+        if result_type == "abort":
+            reason = str(result.get("reason") or "")
+            if reason == "already_configured":
+                raise AgentError(
+                    "Tuya Cloud HA Bridge 集成已存在，无需重复添加",
+                    409,
+                    "already_configured",
+                )
+            raise AgentError(
+                f"Tuya 配置流程已中止：{reason}", 409, "integration_flow_aborted"
+            )
+        if result_type != "form":
+            raise AgentError(
+                f"Tuya 配置流程返回了意外结果：{result!r}",
+                502,
+                "integration_flow_failed",
+            )
+        step = str(result.get("step_id") or "")
+        if step != "bind_gateway":
+            raise AgentError(
+                f"Tuya 配置流程返回了意外步骤：{step or result}",
+                502,
+                "integration_flow_failed",
+            )
+        qr_code = _find_qr_value(result.get("data_schema"))
+        return {
+            "ok": True,
+            "flow_id": flow_id,
+            "step": "bind_gateway",
+            "step_id": step,
+            "qr_code": qr_code,
+            "qr_available": bool(qr_code),
+            "placeholders": _safe_tuya_placeholders(result.get("description_placeholders")),
+        }
+
+    def confirm_tuya_bind(self, flow_id: Any) -> dict[str, Any]:
+        """用户扫码后提交空的 bind_gateway 步骤，等待 HA 添加 Tuya 配置条目。"""
+        self._require_tuya_integration_ready()
+        if not isinstance(flow_id, str) or not flow_id:
+            raise AgentError("缺少配置流程 ID，请重新发起添加", 400, "flow_id_required")
+        try:
+            result = self.ha.request(
+                "POST", f"/config/config_entries/flow/{flow_id}", {}, timeout=60
+            )
+        except AgentError as exc:
+            raise AgentError(
+                f"提交涂鸦绑定确认失败：{exc.message}",
+                502,
+                "integration_flow_failed",
+            ) from exc
+        if isinstance(result, dict) and result.get("errors"):
+            raise AgentError(
+                _tuya_error_text(result.get("errors")),
+                400,
+                "integration_flow_invalid",
+            )
+        entries = self._bridge_entries()
+        for _ in range(20):
+            if entries:
+                break
+            time.sleep(0.2)
+            entries = self._bridge_entries()
+        if entries:
+            created = entries[-1]
+            return {
+                "ok": True,
+                "created": True,
+                "entry_id": str(created.get("entry_id") or ""),
+                "title": str(created.get("title") or ""),
+                "entries": entries,
+            }
+        result_type = result.get("type") if isinstance(result, dict) else None
+        reason = str(result.get("reason") or "") if isinstance(result, dict) else ""
+        if result_type == "create_entry":
+            return {"ok": True, "created": True, "entry_id": "", "title": "", "entries": []}
+        if result_type == "abort" and reason == "reconfigure_successful":
+            raise AgentError(
+                "Tuya 云端绑定已完成，但还没读到新条目；请刷新本页确认是否已创建",
+                502,
+                "entry_not_visible",
+            )
+        raise AgentError(
+            f"涂鸦尚未完成绑定（{result_type or 'unknown'}{('/' + reason) if reason else ''}）；"
+            "请确认已用涂鸦 App 扫码后重试",
+            409,
+            "bind_not_completed",
+        )
+
+    def cancel_tuya_flow(self, flow_id: Any) -> dict[str, Any]:
+        cancelled = self._abort_tuya_flow(flow_id)
+        return {"ok": True, "cancelled": cancelled}
 
     # ---- 只读 API ---------------------------------------------------------
 
@@ -517,6 +801,23 @@ class _TuyaHandler(BaseHTTPRequestHandler):
             body = self._read_json()
             if path == "/install":
                 self._send(200, self.agent.install_bridge(body.get("confirm")))
+            elif path == "/integration/flow/start":
+                self._send(200, self.agent.start_tuya_integration())
+            elif path == "/integration/flow/submit-api-key":
+                self._send(
+                    200,
+                    self.agent.submit_tuya_api_key(
+                        body.get("flow_id"), body.get("api_key")
+                    ),
+                )
+            elif path == "/integration/flow/confirm-bind":
+                self._send(
+                    200, self.agent.confirm_tuya_bind(body.get("flow_id"))
+                )
+            elif path == "/integration/flow/cancel":
+                self._send(
+                    200, self.agent.cancel_tuya_flow(body.get("flow_id"))
+                )
             else:
                 self._send(404, {"ok": False, "error": "unknown endpoint"})
         except AgentError as exc:

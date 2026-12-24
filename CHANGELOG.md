@@ -3,6 +3,49 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.6.8] - 2026-12-24 · 涂鸦 Web 一键添加 Tuya Cloud HA Bridge 集成（API Key → 二维码 → 扫码确认）
+
+- **涂鸦 Web 此前只能安装快照，添加集成要去 HA 设置页**；本版将 Tuya Cloud HA
+  Bridge 的多步 config flow 接入 Web 向导，尽量不切换界面。
+- **新增 agent 代理（`tuya_cloud_agent.py`）**：
+  - `POST /integration/flow/start` → `start_tuya_integration()`：
+    校验 HA 版本/Bridge 已装/无既有条目后，调用 HA
+    `POST /config/config_entries/flow`（handler=`tuya_cloud_ha_bridge`），返回 flow_id 与 API Key 步骤。
+  - `POST /integration/flow/submit-api-key` → `submit_tuya_api_key(flow_id, api_key)`：
+    提交单字段 `api_key` 到 HA flow；成功后返回 `bind_gateway` 步骤和二维码数据。
+    从 `data_schema` 递归提取 `QrCodeSelector` 数据（兼容 `selector.qr_code.data` /
+    `type:qr_code + config.data` / 顶层 `data` 三种序列化形状）；不回显/不保存 API Key。
+  - `POST /integration/flow/confirm-bind` → `confirm_tuya_bind(flow_id)`：
+    用户扫码后在涂鸦 App 确认，Web 提交空的 bind_gateway 表单；识别 Tuya 上游
+    `async_add(entry)` + `abort(reason="reconfigure_successful")` 的成功形态，等待并返回新条目。
+  - `POST /integration/flow/cancel` → `cancel_tuya_flow(flow_id)`：关闭弹窗时 DELETE flow。
+  - 错误映射：`api_key_required` / `unsupported_region` / `cannot_create_gateway` /
+    `already_configured` → 中文可读提示；已有条目 409 拒绝重复添加。
+- **Web（`tuya-life.js` + `tuya-life.css`）**：
+  - 未安装：仍「从内置快照安装…」→ 重启 HA；文字改为重启后在本页使用一键添加。
+  - 已安装未添加集成：主按钮「**一键添加 Tuya Cloud HA Bridge 集成…**」，打开弹窗：
+    1. API Key 输入（`type=password`，`https://tuya.ai` 获取；提示中国大陆 `sk-AY` 前缀）；
+    2. 提交后调用 HA flow，成功后跳到二维码步骤：用已有零依赖 `www/js/qr.js`
+       （`window.HjQr.render`）本地渲染二维码，不连外部 QR 服务；给出 App 扫码与
+       「我已扫码，提交绑定」步骤；
+    3. 若 HA 未返回二维码数据，保留「打开 HA 集成页面（备用）」兜底；
+    4. 取消弹窗会清理 flow；成功后自动 refresh，显示虚拟网关条目并加载开窗器清单。
+  - 仍在涂鸦智能/智能生活 App（≥7.6.0）里扫码并添加子设备；这一步不能由 Web 代替。
+  - API Key 仅在本次请求的内存中转发给本地助手→HA flow；前端不写 localStorage/
+    sessionStorage/cookie，不显示在状态响应；提交成功后清空输入状态。
+- **更新文档/说明**：`installCardHtml`、`setupStepsHtml`、`setupCardHtml`、setup 弹窗
+  均改为 Web 一键流程；去掉“去 HA 添加集成”主路径（保留备用链接）。
+- **测试**：新增涂鸦 wizard 测试（start→API Key→bind_gateway→confirm 创建条目、
+  API Key 不回传、已有条目拒绝、空 Key/错误区域/cancel、QR 三种序列化形状）；
+  `test_tuya_tab_layout` 断言改为“不持久化凭据”，允许内存接收 API Key 但禁止
+  localStorage/sessionStorage/cookie/device_secret。版本统一升 **2.6.8**。
+- **验证**：网关全量 **2507 passed / 17 failed**（17 条为既有 Windows 基线红，
+  无新增）；语音全量 **3534 passed / 9 skipped**；真实 HA 金标复测
+  **PASS 26 / FAIL 0**；`node --check`、`py_compile`、`bash -n run.sh`、
+  `compileall custom_components/window_controller_gateway` 通过。涂鸦流程的
+  QR selector 三种 REST 序列化形状已有单测覆盖；真实 HA 下单次扫码绑定需
+  用户涂鸦 API Key 才能最终验收。
+
 ## [2.6.7] - 2026-12-24 · Web 一键添加 OneConnect Bridge 集成（自动配置慧尖适配）
 
 - **场景**：客户已经安装/更新加载项，但还没有在 HA「设置 → 设备与服务 → 添加集成」

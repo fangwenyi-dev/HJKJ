@@ -26,8 +26,8 @@ def test_tuya_tab_and_panel_are_in_index():
     for tab in ("tabHome", "tabHuawei", "tabWeapp"):
         assert f'id="{tab}"' in INDEX
     # 新静态资源挂版本 query（cache-bust 门禁）
-    assert 'css/tuya-life.css?v=2.6.7"' in INDEX
-    assert 'js/tuya-life.js?v=2.6.7"' in INDEX
+    assert 'css/tuya-life.css?v=2.6.8"' in INDEX
+    assert 'js/tuya-life.js?v=2.6.8"' in INDEX
 
 
 def test_tuya_tab_is_wired_into_shared_switch_tab():
@@ -48,12 +48,17 @@ def test_tuya_tab_is_wired_into_shared_switch_tab():
         assert cls in JS, f"tuya-life.js 未使用 .{cls}"
 
 
-def test_tuya_life_calls_own_agent_only_and_never_holds_credentials():
+def test_tuya_life_calls_own_agent_only_and_never_persists_credentials():
     assert "api/tuya/" in JS
     assert "api/oneconnect/" not in JS
     assert "X-Huijian-UI" in JS
-    assert "apiKey" not in JS and "api_key" not in JS
+    # 2.6.8 起一键添加向导会在内存接收 API Key 并转发给本地 Tuya 助手；
+    # 但不允许在浏览器持久化/写 cookie，也不允许接触虚拟网关 device_secret。
     assert "device_secret" not in JS
+    assert "localStorage" not in JS and "sessionStorage" not in JS
+    assert "document.cookie" not in JS
+    assert "integration/flow/submit-api-key" in JS
+    assert 'data-ty-change="integration-api-key"' in JS
     assert "data-ty-action=\"install\"" in JS
     assert "confirm-install" in JS
     assert "Tuya Cloud HA Bridge" in JS

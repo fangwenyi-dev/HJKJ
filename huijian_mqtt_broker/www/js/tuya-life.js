@@ -4,9 +4,10 @@
  * 只调用加载项自己的 /api/tuya/ 助手（nginx 反代到容器 127.0.0.1:11000），
  * 不直接碰 HA Core，也不在浏览器里保存任何凭据。
  *
- * 上游 Tuya Cloud HA Bridge 的配置流程在 HA 自己的集成向导里完成
- * （API Key → 虚拟网关二维码 → 涂鸦 App 扫码 → App 网关面板添加子设备）。
- * 本页只做：状态检测、内置快照安装（需显式确认）、步骤指引与本机开窗器清单。
+ * 本页可完成：状态检测、内置快照安装（需显式确认）、一键添加
+ * Tuya Cloud HA Bridge 集成（API Key → HA config flow → 绑定二维码 →
+ * 涂鸦 App 扫码 → 回本页提交绑定），以及本机开窗器清单。
+ * API Key 只用于本次 HA config flow 转发，不保存在本页状态/日志。
  *
  * 依赖 huijian.js 提供的全局 INGRESS_BASE / showToast，以及 huawei-life.css
  * 的 oc-* 通用卡片/弹窗样式（脚本按 index.html 顺序加载）。
@@ -21,10 +22,16 @@
         loading: false,
         error: null,
         busy: false,
-        modal: null,          // null | 'install' | 'setup'
+        modal: null,          // null | 'install' | 'setup' | 'add-integration'
         modalBusy: false,
         modalError: null,
         installConfirm: false,
+        integrationFlow: null,
+        integrationStep: '',  // 'api_key' | 'bind_gateway'
+        integrationApiKey: '',
+        integrationQr: '',
+        integrationQrAvailable: false,
+        integrationPlaceholders: null,
         justInstalled: false,
         lastFocus: null,
         initialized: false,
@@ -139,6 +146,102 @@
         }
     }
 
+    async function openAddIntegration() {
+        if (S.busy || S.modalBusy) return;
+        S.lastFocus = document.activeElement;
+        S.busy = true;
+        S.modal = 'add-integration';
+        S.modalBusy = true;
+        S.modalError = null;
+        S.integrationFlow = null;
+        S.integrationStep = '';
+        S.integrationApiKey = '';
+        S.integrationQr = '';
+        S.integrationQrAvailable = false;
+        S.integrationPlaceholders = null;
+        render();
+        renderModal();
+        try {
+            var result = await request('integration/flow/start', { method: 'POST', body: {}, timeout: 30000 });
+            S.integrationFlow = result.flow_id || '';
+            S.integrationStep = result.step === 'bind_gateway' ? 'bind_gateway' : 'api_key';
+            S.integrationPlaceholders = result.placeholders || null;
+        } catch (e) {
+            S.modalError = e.message || String(e);
+        } finally {
+            S.busy = false;
+            S.modalBusy = false;
+            render();
+            renderModal();
+        }
+    }
+
+    async function submitTuyaApiKey() {
+        if (S.modalBusy || !S.integrationFlow) return;
+        var apiKey = String(S.integrationApiKey || '').trim();
+        if (!apiKey) {
+            S.modalError = '请输入 tuya.ai 的 API Key';
+            renderModal();
+            return;
+        }
+        S.modalBusy = true;
+        S.modalError = null;
+        renderModal();
+        try {
+            var result = await request('integration/flow/submit-api-key', {
+                method: 'POST',
+                body: { flow_id: S.integrationFlow, api_key: apiKey },
+                timeout: 120000,
+            });
+            S.integrationApiKey = '';  // 不在页面状态里保留密钥
+            S.integrationStep = result.step === 'bind_gateway' ? 'bind_gateway' : (result.step || 'bind_gateway');
+            S.integrationQr = result.qr_code || '';
+            S.integrationQrAvailable = !!result.qr_available;
+            S.integrationPlaceholders = result.placeholders || S.integrationPlaceholders;
+        } catch (e) {
+            S.modalError = e.message || String(e);
+        } finally {
+            S.modalBusy = false;
+            renderModal();
+        }
+    }
+
+    async function confirmTuyaBind() {
+        if (S.modalBusy || !S.integrationFlow) return;
+        S.modalBusy = true;
+        S.modalError = null;
+        renderModal();
+        try {
+            var result = await request('integration/flow/confirm-bind', {
+                method: 'POST',
+                body: { flow_id: S.integrationFlow },
+                timeout: 60000,
+            });
+            S.integrationFlow = null;
+            S.integrationStep = '';
+            S.integrationApiKey = '';
+            S.integrationQr = '';
+            S.integrationQrAvailable = false;
+            S.integrationPlaceholders = null;
+            S.modal = null;
+            S.modalBusy = false;
+            toast('Tuya Cloud HA Bridge 已创建（' + (result.title || '') + '），正在刷新…', 'ok');
+            await refresh();
+        } catch (e) {
+            S.modalBusy = false;
+            S.modalError = e.message || String(e);
+        } finally {
+            S.modalBusy = false;
+            renderModal();
+            render();
+        }
+    }
+
+    async function confirmAddIntegration() {
+        if (S.integrationStep === 'bind_gateway') return confirmTuyaBind();
+        return submitTuyaApiKey();
+    }
+
     // ------------------------------------------------------------------ 渲染
 
     function heroHtml() {
@@ -234,8 +337,7 @@
                         : '<span class="oc-warn-inline">本次镜像未内置涂鸦桥接快照，请用 HACS 安装。</span>') +
                     '<a class="btn btn-ghost btn-sm" href="https://github.com/tuya/tuya_cloud_ha_bridge" target="_blank" rel="noopener noreferrer">查看 GitHub 仓库</a>' +
                 '</div>' +
-                '<p class="oc-hint">安装后需要 <b>重启 Home Assistant</b>；重启后到「设置 → 设备与服务 → 添加集成」搜索 ' +
-                    '<code>Tuya Cloud HA Bridge</code>。本加载项不会自动替你安装。</p>' +
+                '<p class="oc-hint">安装后需要 <b>重启 Home Assistant</b>；重启后刷新本页，会出现「一键添加 Tuya Cloud HA Bridge 集成…」按钮，可在本页完成 API Key 提交和二维码扫码绑定。</p>' +
             '</div>';
     }
 
@@ -246,10 +348,10 @@
                     '按提示用涂鸦 App 扫码登录，进入 <b>API Key 管理</b> 创建并复制 API Key。' +
                     '（上游 README 的入口说明不准确；官方 issue #4 里用户实测的入口是 tuya.ai 控制台。）' +
                     'API Key 与账号区域有关，中国大陆账号对应区域前缀 <code>sk-AY</code>。</li>' +
-                '<li><b>在 HA 里创建虚拟网关</b>：设置 → 设备与服务 → 添加集成 → 搜索 <code>Tuya Cloud HA Bridge</code> → ' +
-                    '粘贴 API Key → 提交。生成后 HA 会显示绑定二维码。</li>' +
-                '<li><b>涂鸦 App 扫码</b>：用涂鸦智能 / 智能生活 App（<b>≥ 7.6.0</b>）扫一扫，添加虚拟网关。' +
-                    '扫完<b>必须回到 HA 向导点「提交」</b>；没点「提交」就直接关页，App 里的网关会不可用。</li>' +
+                '<li><b>在本页一键添加集成</b>：点「一键添加 Tuya Cloud HA Bridge 集成…」→ 粘贴 API Key → 提交；' +
+                    '本页会调用 HA 配置流程并展示绑定二维码（不需要先去 HA 集成页搜索）。</li>' +
+                '<li><b>涂鸦 App 扫码并回本页提交</b>：用涂鸦智能 / 智能生活 App（<b>≥ 7.6.0</b>）扫一扫，添加虚拟网关；' +
+                    '扫完<b>必须回到本页点「我已扫码，提交绑定」</b>；没提交就直接关页，App 里的网关会不可用。</li>' +
                 '<li><b>在 App 里添加子设备</b>：打开涂鸦 App 的虚拟网关面板 → 添加子设备 → 勾选要同步的 HA 设备（如本页下方的开窗器）。</li>' +
             '</ol>';
         if (compact) return '<details class="oc-details"><summary>创建虚拟网关的步骤（首次使用）</summary>' + steps + '</details>';
@@ -260,13 +362,14 @@
         var b = S.status.bridge || {};
         return '' +
             '<div class="card oc-card">' +
-                '<div class="oc-card-title">第二步 · 在 HA 里创建涂鸦虚拟网关</div>' +
+                '<div class="oc-card-title">第二步 · 一键创建涂鸦虚拟网关</div>' +
                 '<p class="oc-p">Tuya Cloud HA Bridge 已安装' +
                     (S.justInstalled ? '，但需要先<b>重启 Home Assistant</b> 让它加载' : '') +
-                    '，还没有虚拟网关条目。请按下面的向导操作；完成后刷新本页。</p>' +
+                    '，还没有虚拟网关条目。点下方按钮在本页完成集成添加、API Key 提交和二维码绑定；完成后会自动刷新。</p>' +
                 setupStepsHtml(false) +
                 '<div class="oc-btnrow">' +
-                    '<button class="btn btn-primary btn-sm" data-ty-action="open-integrations">打开 HA 集成页面</button>' +
+                    '<button class="btn btn-primary btn-sm" data-ty-action="add-integration"' + ((S.busy || S.loading) ? ' disabled' : '') + '>一键添加 Tuya Cloud HA Bridge 集成…</button>' +
+                    '<button class="btn btn-ghost btn-sm" data-ty-action="open-integrations">打开 HA 集成页面（备用）</button>' +
                     '<button class="btn btn-ghost btn-sm" data-ty-action="refresh"' + (S.loading ? ' disabled' : '') + '>我已创建，刷新</button>' +
                 '</div>' +
                 '<p class="oc-hint">安装与添加集成后，如果仍提示未创建：确认 HA 已重启，且该集成没有被禁用。</p>' +
@@ -416,7 +519,53 @@
         var busy = S.modalBusy;
         var errorHtml = S.modalError ? '<div class="oc-warn">' + esc(S.modalError) + '</div>' : '';
 
-        if (S.modal === 'install') {
+        if (S.modal === 'add-integration') {
+            var ph = S.integrationPlaceholders || {};
+            title = S.integrationStep === 'bind_gateway' ? '涂鸦虚拟网关 · 扫码绑定' : '一键添加 Tuya Cloud HA Bridge 集成';
+            if (S.modalBusy) {
+                body = '<p class="oc-p">' +
+                    (S.integrationStep === 'bind_gateway'
+                        ? '正在提交绑定并等待 HA 创建 Tuya Cloud HA Bridge 条目…'
+                        : '正在与 HA 和涂鸦云端通信，请稍候…') +
+                    '</p><div class="oc-loading"><span class="oc-spinner"></span>请稍候…</div>' + errorHtml;
+                footer = '<button class="btn btn-ghost btn-sm" data-ty-action="close-modal" disabled>取消</button>';
+            } else if (!S.integrationFlow) {
+                body = errorHtml + '<p class="oc-p">未能取得 Tuya Cloud HA Bridge 配置表单。请确认集成已安装且已重启 HA 加载，然后重试。</p>';
+                footer = '<button class="btn btn-ghost btn-sm" data-ty-action="close-modal">取消</button>' +
+                    '<button class="btn btn-primary btn-sm" data-ty-action="add-integration">重试</button>';
+            } else if (S.integrationStep === 'bind_gateway') {
+                var qrHtml = '';
+                if (S.integrationQrAvailable) {
+                    qrHtml = '<div class="ty-qr-center"><div id="tyQrBox" class="ty-qr-box" aria-label="涂鸦绑定二维码"></div>' +
+                        '<div class="oc-hint">用涂鸦智能 / 智能生活 App（≥ 7.6.0）扫一扫，添加虚拟网关</div></div>';
+                } else {
+                    qrHtml = '<div class="oc-warn">HA 没有通过接口返回二维码数据。请点下方「打开 HA 集成页面」在 HA 向导里扫码，再回本页点「我已扫码，提交绑定」。</div>';
+                }
+                body = '' +
+                    '<p class="oc-p">涂鸦云端已创建临时虚拟网关' + (ph.device_name ? '（<b>' + esc(ph.device_name) + '</b>）' : '') + '。请按下面步骤完成绑定：</p>' +
+                    qrHtml +
+                    '<ol class="oc-steps">' +
+                        '<li>打开涂鸦智能 / 智能生活 App（≥ 7.6.0）→ 扫一扫上面的二维码（或 HA 集成向导里的二维码）添加虚拟网关。</li>' +
+                        '<li>扫码并在 App 里确认添加后，<b>回到本页</b>点「我已扫码，提交绑定」。</li>' +
+                        '<li>条目创建成功后本页会自动刷新；再在涂鸦 App 的虚拟网关面板里添加子设备，勾选本页的开窗器。</li>' +
+                    '</ol>' +
+                    '<div class="oc-btnrow"><button class="btn btn-ghost btn-sm" data-ty-action="open-integrations">打开 HA 集成页面（备用）</button></div>' +
+                    errorHtml;
+                footer = '<button class="btn btn-ghost btn-sm" data-ty-action="close-modal">取消</button>' +
+                    '<button class="btn btn-primary btn-sm" data-ty-action="confirm-add-integration">我已扫码，提交绑定</button>';
+            } else {
+                body = '' +
+                    '<p class="oc-p">将调用 HA 的 <code>Tuya Cloud HA Bridge</code> 配置流程：先提交 API Key 创建临时虚拟网关，下一步在本页展示绑定二维码。</p>' +
+                    '<label class="oc-p" for="tyApiKeyInput"><b>涂鸦 API Key</b></label>' +
+                    '<input id="tyApiKeyInput" class="oc-select ty-key-input" type="password" autocomplete="off" spellcheck="false"' +
+                        ' data-ty-change="integration-api-key" value="' + esc(S.integrationApiKey) + '" placeholder="粘贴 tuya.ai 的 API Key">' +
+                    '<p class="oc-hint">在 <a href="https://tuya.ai/" target="_blank" rel="noopener noreferrer">tuya.ai</a> 用涂鸦 App 扫码登录 → API Key 管理 创建并复制。' +
+                        '中国大陆账号通常以 <code>sk-AY</code> 开头。API Key 只用于本次 HA 配置流程转发，本页不保存、不写日志；提交成功后输入框会清空。</p>' +
+                    errorHtml;
+                footer = '<button class="btn btn-ghost btn-sm" data-ty-action="close-modal">取消</button>' +
+                    '<button class="btn btn-primary btn-sm" data-ty-action="confirm-add-integration">提交 API Key 并获取二维码</button>';
+            }
+        } else if (S.modal === 'install') {
             title = '安装 Tuya Cloud HA Bridge（内置快照）';
             body = '' +
                 '<p class="oc-p">将从加载项内置的源码快照（MIT，<b>v' + esc((S.status.bridge || {}).vendor_version || '') + '</b>）' +
@@ -439,10 +588,10 @@
             body = '' +
                 '<p class="oc-p">第一次把 HA 设备接入涂鸦 / 智能生活，按下面顺序在 HA 与涂鸦 App 里操作。已经创建好网关的话，直接到 App 的网关面板添加子设备即可。</p>' +
                 setupStepsHtml(false) +
-                '<p class="oc-hint">本页不读取、不保存你的涂鸦 API Key；它只由 HA 的 Tuya Cloud HA Bridge 集成处理。</p>';
+                '<p class="oc-hint">API Key 只用于本次 HA 配置流程转发，本页不保存、不写日志；后续绑定/连接由 HA 的 Tuya Cloud HA Bridge 集成处理。</p>';
             footer = '' +
                 '<button class="btn btn-ghost btn-sm" data-ty-action="close-modal">完成</button>' +
-                '<button class="btn btn-primary btn-sm" data-ty-action="open-integrations">去 HA 添加集成</button>';
+                '<button class="btn btn-primary btn-sm" data-ty-action="add-integration">一键添加 Tuya Cloud HA Bridge 集成…</button>';
         }
 
         host.innerHTML = '' +
@@ -455,6 +604,21 @@
                 '<div class="oc-modal-body">' + body + '</div>' +
                 '<div class="oc-modal-foot">' + footer + '</div>' +
             '</div>';
+
+        if (S.modal === 'add-integration' && S.integrationStep === 'bind_gateway' && S.integrationQr) {
+            var qrBox = document.getElementById('tyQrBox');
+            if (qrBox) {
+                if (window.HjQr && typeof window.HjQr.render === 'function') {
+                    try {
+                        window.HjQr.render(qrBox, S.integrationQr, { ecc: 'M' });
+                    } catch (e) {
+                        qrBox.textContent = '二维码生成失败，请使用下方「打开 HA 集成页面」完成扫码。';
+                    }
+                } else {
+                    qrBox.textContent = '二维码组件未加载，请使用下方「打开 HA 集成页面」完成扫码。';
+                }
+            }
+        }
     }
 
     function openModal(type) {
@@ -469,6 +633,18 @@
 
     function closeModal() {
         if (S.modalBusy) return;
+        if (S.modal === 'add-integration' && S.integrationFlow) {
+            var flowId = S.integrationFlow;
+            request('integration/flow/cancel', {
+                method: 'POST', body: { flow_id: flowId }, timeout: 10000,
+            }).catch(function () {});
+        }
+        S.integrationFlow = null;
+        S.integrationStep = '';
+        S.integrationApiKey = '';
+        S.integrationQr = '';
+        S.integrationQrAvailable = false;
+        S.integrationPlaceholders = null;
         S.modal = null;
         S.modalError = null;
         S.installConfirm = false;
@@ -491,6 +667,7 @@
         if (action === 'refresh') refresh();
         else if (action === 'install') openModal('install');
         else if (action === 'open-setup') openModal('setup');
+        else if (action === 'add-integration') openAddIntegration();
         else if (action === 'open-integrations') openIntegrations();
     }
 
@@ -500,6 +677,8 @@
         var action = target.getAttribute('data-ty-action');
         if (action === 'close-modal') closeModal();
         else if (action === 'confirm-install') confirmInstall();
+        else if (action === 'confirm-add-integration') confirmAddIntegration();
+        else if (action === 'add-integration') openAddIntegration();
         else if (action === 'open-integrations') openIntegrations();
     }
 
@@ -510,6 +689,8 @@
             S.installConfirm = !!target.checked;
             var button = document.querySelector('#tyModalRoot [data-ty-action="confirm-install"]');
             if (button) button.disabled = S.modalBusy || !S.installConfirm;
+        } else if (target.getAttribute('data-ty-change') === 'integration-api-key') {
+            S.integrationApiKey = target.value || '';
         }
     }
 
