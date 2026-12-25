@@ -242,8 +242,9 @@
                 if (field.multiple) {
                     values[field.name] = Array.isArray(d) ? d.slice() : (d ? [d] : []);
                 } else {
-                    var firstEntity = options.length ? options[0].value : '';
-                    values[field.name] = Array.isArray(d) ? (d[0] || firstEntity) : (d || firstEntity);
+                    // 与 HA 原生 accessory 步骤一致：没有默认实体时保持未选择，
+                    // 不能自动替用户挑第一个实体（可能把错误设备暴露给 HomeKit）。
+                    values[field.name] = Array.isArray(d) ? (d[0] || '') : (d || '');
                 }
             } else if (field.type === 'multi_select') {
                 values[field.name] = Array.isArray(d) ? d.slice() : [];
@@ -322,13 +323,11 @@
 
     async function submitOptions() {
         if (S.modalBusy || !S.optionFlowId || !S.optionStepId) return;
-        var renderableFields = optionFieldsRenderable(S.optionFields);
-        if (!renderableFields.length) {
-            S.modalError = '当前步骤没有可渲染的字段，已阻止空提交。请更新助手/HA 后重试，或到 HA 集成页面完成该步骤。';
-            renderModal();
-            return;
-        }
-        var collected = collectOptionValues(renderableFields, S.optionValues);
+        // 与 HA 原生配置流程一致：空步骤/空选项字段也是合法的一步（用户点
+        // “下一步”就是提交 {} 或 []，HA 才会进入下一步）。这里必须提交全部
+        // 已识别字段（包括渲染层因 options=[] 没显示出来的多选空值），不能因
+        // 页面没有可渲染输入框就阻止提交。
+        var collected = collectOptionValues(S.optionFields, S.optionValues);
         if (!collected.ok) {
             S.modalError = collected.error;
             renderModal();
@@ -861,6 +860,11 @@
                     (String(selected) === String(item.value) ? ' selected' : '') + '>' +
                     esc(label) + '</option>';
             }).join('');
+            if (field.type === 'entity' && !field.multiple && !selected) {
+                // 原生 accessory 步骤在无默认实体时显示未选择；浏览器 <select>
+                // 会默认选中第一项，所以显式加空占位，避免“看起来选了、实际没选”。
+                opts = '<option value="">请选择实体</option>' + opts;
+            }
             return '<label class="oc-select-row">' +
                 '<span class="apple-option-label">' + esc(fieldLabel) + '</span>' +
                 '<select class="oc-select" data-apple-change="option" data-field-name="' + esc(name) + '">' +
@@ -896,6 +900,23 @@
             var field = list[i];
             var name = field.name;
             var value = source[name];
+            // HA 原生选项流程里存在「没有可选项」的步骤/字段（例如没有桥接触发
+            // 设备时的 bridged_device_triggers.devices）。不能因为渲染层过滤了
+            // 空选项字段就阻止整步提交：多选空值要原样提交 []，单选框无选项且
+            // 可选则省略（HA 使用默认值），必填单选框无选项才报错。
+            var hasOptions = Array.isArray(field.options) && field.options.length > 0;
+            if ((field.type === 'select' || field.type === 'entity'
+                    || field.type === 'multi_select') && !hasOptions) {
+                if (field.type === 'multi_select'
+                        || (field.type === 'entity' && field.multiple)) {
+                    payload[name] = Array.isArray(value) ? value.slice() : [];
+                    continue;
+                }
+                if (field.required) {
+                    return { ok: false, error: '「' + optionFieldLabel(field) + '」没有可选项' };
+                }
+                continue;
+            }
             if (field.type === 'multi_select' || (field.type === 'entity' && field.multiple)) {
                 payload[name] = Array.isArray(value) ? value.slice() : [];
             } else if (field.type === 'entity') {
@@ -917,8 +938,12 @@
                 payload[name] = numberValue;
             } else if (field.type === 'text' || field.type === 'string') {
                 payload[name] = value == null ? '' : String(value);
+            } else if (field.type === 'select') {
+                payload[name] = value == null ? '' : String(value);
             } else {
-                payload[name] = value == null ? '' : value;
+                // 未识别的字段类型不猜测提交，避免把未来 HA 的新 selector 变成
+                // 脏值；若该步骤只有未知字段，仍允许空提交并让 HA 返回真实校验错误。
+                continue;
             }
         }
         return { ok: true, values: payload };
@@ -1025,14 +1050,16 @@
                 body = '<p class="oc-p">' + esc(optionStepHint(S.optionStepId)) + '</p>' +
                     (hasRenderableFields
                         ? fieldsHtml
-                        : '<div class="oc-warn">HA 返回了「' + esc(S.optionStepId || '当前') + '」步骤，但本页没有可渲染的字段（可能字段类型暂不支持）。为避免提交空表单导致保存失败，已禁用「保存并继续」。请更新助手/HA 后重试，或到 HA 集成页面完成该步骤。</div>') +
+                        : '<div class="oc-hint">这个步骤没有需要填写的选项（HA 原生流程里也是直接点下一步）。点「继续」即可，HA 会使用默认值或当前值进入下一步；若该步骤要求必填项，HA 会返回明确的校验错误。</div>') +
                     (S.optionStepId === 'init'
                         ? '<p class="oc-hint">默认桥模式（bridge）适合大多数场景，会按下方同步域和过滤规则暴露多个配件；accessory 模式只暴露一个配件。后续若出现摄像头/空调/桥接设备触发器选项，也会继续在本弹窗按步骤完成。端口由 HA 自动分配（当前桥端口见主页桥卡片）。</p>'
                         : '') +
                     errorHtml;
                 footer = '<button class="btn btn-ghost btn-sm" data-apple-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
-                    '<button class="btn btn-primary btn-sm" data-apple-action="submit-options"' + ((busy || !hasRenderableFields) ? ' disabled' : '') + '>' +
-                    (S.optionStepId === 'init' ? '下一步：选择实体' : '保存并继续') + '</button>';
+                    '<button class="btn btn-primary btn-sm" data-apple-action="submit-options"' + (busy ? ' disabled' : '') + '>' +
+                    (hasRenderableFields
+                        ? (S.optionStepId === 'init' ? '下一步：选择实体' : '保存并继续')
+                        : '继续') + '</button>';
             }
         } else if (S.modal === 'rename') {
             var renameEntry = entryById(S.renameEntryId) || {};

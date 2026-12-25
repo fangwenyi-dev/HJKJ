@@ -752,7 +752,7 @@ want(fallbackDefaults.m === 'a', 'select 无默认值时应回退第一个选项
 var fallbackEntity = optionDefaults([
   { name: 'e', type: 'entity', options: [{ value: 'cover.a' }] }
 ]);
-want(fallbackEntity.e === 'cover.a', 'entity 无默认值时应回退第一个选项');
+want(fallbackEntity.e === '', 'entity 无默认值时应保持未选择，不能自动替用户选第一个');
 
 var htmlMode = optionFieldHtml(fields[0]);
 want(htmlMode.indexOf('<select') >= 0 && htmlMode.indexOf('value="accessory" selected') >= 0,
@@ -820,7 +820,7 @@ console.log('OK');
     _run_node(script, "options-types")
 
 
-def test_js_empty_options_step_shows_hint_blocks_submit_and_disables_save():
+def test_js_empty_options_step_matches_native_continue_with_empty_submit():
     script = (
         "var host = { hidden: true, innerHTML: '' };\n"
         "var document = { getElementById: function (id) {"
@@ -848,23 +848,33 @@ var bad = [];
 function want(cond, msg) { if (!cond) bad.push(msg); }
 
 renderModal();
-want(host.innerHTML.indexOf('没有可渲染的字段') >= 0, '空字段步骤没有明确提示');
-want(/data-apple-action="submit-options"[^>]*disabled/.test(host.innerHTML),
-     '空字段步骤未禁用保存/继续按钮');
-want(host.innerHTML.indexOf('保存并继续') >= 0, '按钮文案丢失');
+want(host.innerHTML.indexOf('没有需要填写的选项') >= 0, '空字段步骤没有按原生流程提示继续');
+want(!/data-apple-action="submit-options"[^>]*disabled/.test(host.innerHTML),
+     '空字段步骤仍禁用了继续按钮（HA 原生可用）');
+want(host.innerHTML.indexOf('>继续</button>') >= 0, '空步骤按钮文案应为继续');
 
 S.optionFields = [{ name: 'x', type: 'mystery', default: 'a' }];
 renderModal();
-want(host.innerHTML.indexOf('没有可渲染的字段') >= 0, '未知字段类型没有阻止空提交');
+want(host.innerHTML.indexOf('没有需要填写的选项') >= 0, '未知字段类型没有提示继续');
 
 (async function () {
   S.modal = 'options'; S.modalBusy = false; S.modalError = null;
   S.optionFlowId = 'opt-flow'; S.optionStepId = 'climate'; S.optionFields = []; S.optionValues = {};
   await submitOptions();
-  want(requests.length === 0,
-       '空字段步骤仍然调用了 options/flow/advance：' + JSON.stringify(requests));
-  want(!!S.modalError && S.modalError.indexOf('没有可渲染的字段') >= 0,
-       'submitOptions 未给出明确空字段错误');
+  want(requests.length === 1, '空字段步骤没有提交：' + JSON.stringify(requests));
+  want(JSON.stringify((requests[0].body || {}).values) === '{}',
+       '空字段步骤应提交 {} 让 HA 原生流程继续');
+
+  requests = [];
+  S.modal = 'options'; S.modalBusy = false; S.modalError = null;
+  S.optionFlowId = 'opt-flow'; S.optionStepId = 'bridged_device_triggers';
+  S.optionFields = [{ name: 'devices', type: 'multi_select', optional: true,
+                      options: [], default: [] }];
+  S.optionValues = optionDefaults(S.optionFields);
+  await submitOptions();
+  want(requests.length === 1, '空选项字段步骤没有提交');
+  want(JSON.stringify((requests[0].body || {}).values) === '{"devices":[]}',
+       '无可选桥接设备时应提交 devices=[]，不能阻断原生下一步');
 
   S.modal = 'options'; S.modalBusy = false; S.modalError = null;
   S.optionFlowId = 'opt-flow'; S.optionStepId = 'climate';
@@ -876,6 +886,7 @@ want(host.innerHTML.indexOf('没有可渲染的字段') >= 0, '未知字段类�
     { name: 'note', type: 'text', default: 'x' }
   ];
   S.optionValues = optionDefaults(S.optionFields);
+  requests = [];
   await submitOptions();
   want(requests.length === 1, '有字段时未提交一次：' + requests.length);
   var body = (requests[0] && requests[0].body) || {};
@@ -1016,3 +1027,21 @@ console.log('OK');
 """
     )
     _run_node(script, "browser-qr-fallback")
+
+
+def test_normalise_options_keeps_native_empty_multi_select_for_web_submit():
+    """原生 bridged_device_triggers 在无可选设备时返回的 devices 空多选字段。"""
+    fields = agent_mod._normalise_options([
+        {
+            "name": "devices",
+            "optional": True,
+            "default": [],
+            "selector": {"select": {"multiple": True, "options": {}}},
+        }
+    ])
+    assert len(fields) == 1
+    assert fields[0]["name"] == "devices"
+    assert fields[0]["type"] == "multi_select"
+    assert fields[0]["optional"] is True
+    assert fields[0]["default"] == []
+    assert fields[0]["options"] == []

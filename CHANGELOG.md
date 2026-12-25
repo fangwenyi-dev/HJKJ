@@ -3,6 +3,36 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.7.7] - 2026-12-25 · 对照 HA 原生 HomeKit Bridge 重做选项流程的空步骤/空选项提交
+
+- **现象**：Apple Home 里通过 HA 原生 HomeKit Bridge 可以完成配置和配对，但走
+  慧尖 Web 的「编辑过滤与模式」会在后续步骤卡住，无法像原生设置那样走完。
+- **根因（对照 HA 2026.12.3 `homekit/config_flow.py` 逐步骤确认）**：
+  原生 `OptionsFlowHandler` 会返回 `bridged_device_triggers` 这类“没有可选设备”
+  或只有空选项字段的步骤，原生前端允许直接点下一步（提交 `{}` /`devices: []`），
+  HA 再用 schema 默认值继续到 `create_entry`。v2.7.4 的 Web 却把“没有可渲染
+  字段”当成错误，禁用保存/继续并在前端直接拦截空提交；在 `devices` 无选项时
+  永远走不到最终保存。同时 `collectOptionValues` 把空选项多选过滤掉，导致
+  `bridged_device_triggers` 根本无法提交 `devices: []`。这是 Web 配置流程与
+  HomeKit Bridge 原生配置方案不一致的真实缺口。
+- **修复**：
+  - 选项流程完全按原生 schema 提交：空步骤/空选项字段也允许继续，提交 `{}` 或
+    `devices: []`，由 HA 自己校验；仅对必填但无选项的单选字段在本地报错；
+  - `collectOptionValues` 接收全部已识别字段（不再只传可渲染字段），保留空
+    multi-select 的 `[]`，未知 selector 类型不猜值、跳过；
+  - 选项弹窗在空步骤显示“没有需要填写的选项，点继续即可”的原生一致提示，
+    不再禁用「继续」按钮；`init` 的必填模式校验保留；
+  - 单配件（accessory）模式的单选实体字段不再自动选中第一个实体；无默认值时
+    显示「请选择实体」并保持未选择，阻止空提交，与原生 accessory 步骤一致，
+    避免误把错误设备暴露到 Apple 家庭；
+  - 对照原生 `HomeKitConfigFlow` 确认创建流程的 `user -> pairing -> create_entry`
+    字段与端口分配逻辑一致；配对二维码/浏览器同源回退沿用 v2.7.6。
+- **验证**：本次仅修改网关/Web；网关全量 **2566 passed / 17 failed**（17 条为既有
+  Windows 环境基线）；`py_compile`、`node --check`、CI 范围 `ruff`、
+  `git diff --check` 通过。改写 v2.7.4 的空步骤回归测试，新增空 `devices` 多选
+  提交 `{"devices":[]}`、空步骤提交 `{}` 的 Node 真跑断言，并保留有字段步骤的
+  select/boolean/number/text 收集断言。
+
 ## [2.7.6] - 2026-12-25 · 修复 Apple Home 后端取二维码在加载项网络下失败（浏览器同源回退）
 
 - **现象**：升级 2.7.5 后 HomeKit Bridge 可创建、通知里能看到二维码，但 Web 仍显示
