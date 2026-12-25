@@ -1334,14 +1334,149 @@ class AppleHomeAgent:
                 409,
                 "yaml_managed",
             )
+        fields = _normalise_options(result.get("data_schema"))
+        self._enrich_entity_option_labels(fields)
+        removed_triggers = self._prune_invalid_trigger_defaults(step, fields)
         return {
             "ok": True,
             "entry_id": entry_id,
             "flow_id": flow_id,
             "step_id": step,
-            "fields": _normalise_options(result.get("data_schema")),
+            "fields": fields,
             "description_placeholders": result.get("description_placeholders") or {},
+            "removed_trigger_devices": removed_triggers,
         }
+
+    def _enrich_entity_option_labels(self, fields: list[dict[str, Any]]) -> None:
+        """选项里的 entity 列表补上 HA 友好名称，避免只显示原始 entity_id。"""
+        if not any(field.get("type") == "entity" for field in fields):
+            return
+        labels: dict[str, str] = {}
+        try:
+            states = self._read_states()
+        except Exception:  # noqa: BLE001 - 读不到 states 时保留 entity_id 不影响提交
+            states = []
+        if isinstance(states, dict):
+            state_values = list(states.values())
+        elif isinstance(states, list):
+            state_values = states
+        else:
+            state_values = []
+        for state in state_values:
+            if not isinstance(state, dict):
+                continue
+            entity_id = str(state.get("entity_id") or "")
+            friendly = str((state.get("attributes") or {}).get("friendly_name") or "")
+            if entity_id and friendly:
+                labels[entity_id] = friendly
+        registered_entities: dict[str, dict[str, Any]] = {}
+        try:
+            for entry in self._read_entity_registry():
+                if isinstance(entry, dict) and entry.get("entity_id"):
+                    registered_entities[str(entry["entity_id"])] = entry
+        except Exception:  # noqa: BLE001
+            pass
+        devices: dict[str, dict[str, Any]] = {}
+        try:
+            for entry in self._read_device_registry():
+                if isinstance(entry, dict) and entry.get("id"):
+                    devices[str(entry["id"])] = entry
+        except Exception:  # noqa: BLE001
+            pass
+        areas: dict[str, str] = {}
+        try:
+            for entry in self._read_area_registry():
+                if isinstance(entry, dict) and entry.get("id"):
+                    name = str(entry.get("name") or "")
+                    if name:
+                        areas[str(entry["id"])] = name
+        except Exception:  # noqa: BLE001
+            pass
+        for field in fields:
+            if field.get("type") != "entity":
+                continue
+            for option in field.get("options") or []:
+                if not isinstance(option, dict):
+                    continue
+                value = str(option.get("value") or "")
+                if value in labels:
+                    option["label"] = f"{labels[value]} ({value})"
+                    option["friendly_name"] = labels[value]
+                reg_entry = registered_entities.get(value) or {}
+                device_id = str(reg_entry.get("device_id") or "")
+                device = devices.get(device_id) or {}
+                area_id = str(reg_entry.get("area_id") or device.get("area_id") or "")
+                area_name = areas.get(area_id, "")
+                device_name = str(
+                    device.get("name_by_user") or device.get("name") or ""
+                )
+                if area_name:
+                    option["area_name"] = area_name
+                if device_name:
+                    option["device_name"] = device_name
+
+    def _read_area_registry(self) -> list[dict[str, Any]]:
+        path = self.config_dir / ".storage" / "core.area_registry"
+        if not path.is_file():
+            return []
+        data = read_json_with_retry(path)
+        if isinstance(data, dict):
+            if isinstance(data.get("areas"), list):
+                return data["areas"]
+            inner = data.get("data")
+            if isinstance(inner, dict) and isinstance(inner.get("areas"), list):
+                return inner["areas"]
+        return []
+
+    def _prune_invalid_trigger_defaults(
+        self, step: str, fields: list[dict[str, Any]]
+    ) -> list[str]:
+        """取消「无任何触发器的设备」的默认勾选。
+
+        HA 原生 OptionsFlow 的 bridged_device_triggers 选项列表会包含所有
+        device registry 设备；没有设备自动化触发器的设备（例如现场被误选的
+        3 个华为灯）被选中后只会生成一个只有 AccessoryInformation、没有
+        任何功能的空配件，Apple 家庭就会显示成“类型不对”。这些设备应保持
+        未选；有真实触发器的已有选择继续保留，失败时不丢用户配置。
+        """
+        if step != "bridged_device_triggers":
+            return []
+        field = next((item for item in fields if item.get("name") == "devices"), None)
+        if not field:
+            return []
+        defaults = field.get("default")
+        if not isinstance(defaults, list) or not defaults or len(defaults) > 50:
+            return []
+        labels = {
+            str(item.get("value")): str(item.get("label") or item.get("value") or "")
+            for item in (field.get("options") or [])
+            if isinstance(item, dict)
+        }
+        valid: list[Any] = []
+        invalid: list[Any] = []
+        for device_id in defaults:
+            if not isinstance(device_id, str) or not device_id:
+                valid.append(device_id)
+                continue
+            try:
+                triggers = ws_command(
+                    self.ha.base_url,
+                    self.ha.token,
+                    {
+                        "type": "device_automation/trigger/list",
+                        "device_id": device_id,
+                    },
+                    timeout=10,
+                )
+            except Exception:  # noqa: BLE001 - 探测失败时不改动用户已有选择
+                return []
+            if isinstance(triggers, list) and len(triggers) == 0:
+                invalid.append(device_id)
+            else:
+                valid.append(device_id)
+        if invalid:
+            field["default"] = valid
+        return [labels.get(str(item), str(item)) for item in invalid]
 
     def start_options(self, entry_id: Any) -> dict[str, Any]:
         self._require_supported()

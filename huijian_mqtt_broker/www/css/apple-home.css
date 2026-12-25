@@ -74,6 +74,10 @@ body.tab-apple #roomBar { display: none !important; }
 .apple-domain:hover { background: rgba(255, 255, 255, .05); }
 .apple-domain input { flex: 0 0 auto; }
 .apple-domain code { color: var(--primary-light); font-size: 11px; margin-left: auto; }
+.apple-domain code.apple-domain-type {
+    flex: 0 0 auto; white-space: nowrap; padding: 1px 7px; border-radius: 999px;
+    background: rgba(56, 189, 248, .12); border: 1px solid rgba(56, 189, 248, .22);
+}
 .apple-option-field { margin: 8px 0; }
 .apple-option-label { display: block; font-size: 12px; color: var(--text-secondary); margin: 4px 0; }
 .apple-option-field > .oc-select { width: 100%; box-sizing: border-box; }
@@ -97,4 +101,42 @@ body.tab-apple #roomBar { display: none !important; }
     .apple-root .oc-card { padding: 14px 14px; }
     .apple-qr-img { width: 210px; height: 210px; }
     .apple-pin { font-size: 22px; }
+}
+
+/* 实体选择器：按 HA 原生 HomeKit Bridge 的已选卡片 + 添加下拉样式。 */
+.apple-entity-picker { display: flex; flex-direction: column; gap: 8px; margin: 6px 0 10px; }
+.apple-entity-card {
+    display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+    border: 1px solid rgba(255, 255, 255, .09); border-radius: 11px;
+    background: rgba(255, 255, 255, .035); min-width: 0;
+}
+.apple-entity-icon {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 34px; height: 34px; flex: 0 0 auto; border-radius: 9px;
+    background: rgba(56, 189, 248, .10); color: var(--primary-light);
+}
+.apple-entity-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.apple-entity-name { font-size: 13px; font-weight: 600; color: var(--text-primary); overflow-wrap: anywhere; }
+.apple-entity-sub { font-size: 11px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.apple-entity-type {
+    flex: 0 0 auto; white-space: nowrap; font-size: 10.5px; padding: 2px 7px;
+    border-radius: 999px; background: rgba(56, 189, 248, .10);
+    border: 1px solid rgba(56, 189, 248, .20); color: var(--primary-light);
+}
+.apple-entity-remove {
+    width: 30px; height: 30px; flex: 0 0 auto; border: 0; border-radius: 8px;
+    background: rgba(255, 255, 255, .05); color: var(--text-secondary);
+    font-size: 20px; line-height: 1; cursor: pointer;
+}
+.apple-entity-remove:hover { color: #fff; background: rgba(248, 113, 113, .18); }
+.apple-entity-add { width: 100%; box-sizing: border-box; margin-top: 4px; }
+.apple-entity-empty {
+    padding: 12px; border: 1px dashed rgba(255, 255, 255, .12); border-radius: 11px;
+    font-size: 12px; color: var(--text-secondary);
+}
+
+@media (max-width: 640px) {
+    .apple-entity-card { flex-wrap: wrap; }
+    .apple-entity-type { order: 4; margin-left: 44px; }
+    .apple-entity-remove { order: 3; margin-left: auto; }
 }

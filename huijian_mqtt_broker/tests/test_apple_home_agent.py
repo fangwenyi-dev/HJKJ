@@ -259,8 +259,11 @@ def test_create_bridge_validates_domains_and_reload_pairing(tmp_path):
     )
 
 
-def test_options_flow_normalises_and_auto_completes(tmp_path):
+def test_options_flow_normalises_and_auto_completes(tmp_path, monkeypatch):
     agent, ha, _config = build_env(tmp_path, entries=[_existing_entry()])
+    monkeypatch.setattr(
+        agent_mod, "ws_command", lambda *args, **kwargs: [{"type": "device_trigger"}]
+    )
     ha.runtime_entries = [{
         "entry_id": ENTRY_ID, "domain": "homekit", "title": "HASS Bridge:21064", "state": "loaded",
     }]
@@ -478,3 +481,88 @@ def test_wait_for_entry_reload_waits_until_modified_and_loaded(tmp_path, monkeyp
     monkeypatch.setattr(agent, "_homekit_entries", fake_entries)
     assert agent._wait_for_entry_reload(ENTRY_ID, 100.0, timeout=5.0) is True
     assert len(calls) == 3
+
+
+def test_prune_invalid_trigger_defaults_drops_devices_without_triggers(tmp_path, monkeypatch):
+    """被误选进 devices 的无触发器设备（现场为 3 个华为灯）必须取消勾选。
+
+    HA 的 bridged_device_triggers 不是产品桥接选择；无触发器的设备被选中
+    只会生成只有 AccessoryInformation 的空配件，Apple 家庭显示类型不对。
+    """
+    agent, ha, _config = build_env(tmp_path, entries=[_existing_entry()])
+    fields = agent_mod._normalise_options([
+        {
+            "name": "devices", "optional": True,
+            "default": ["light-dev", "button-dev"],
+            "selector": {"select": {
+                "multiple": True,
+                "options": {"light-dev": "3d 打印 灯膜", "button-dev": "客厅按钮"},
+            }},
+        }
+    ])
+    calls = []
+    def fake_ws(base, token, payload, *, timeout=None):
+        calls.append(payload)
+        return [] if payload.get("device_id") == "light-dev" else [{"type": "device_trigger"}]
+    monkeypatch.setattr(agent_mod, "ws_command", fake_ws)
+    removed = agent._prune_invalid_trigger_defaults("bridged_device_triggers", fields)
+    assert removed == ["3d 打印 灯膜"]
+    assert fields[0]["default"] == ["button-dev"]
+    assert [c["device_id"] for c in calls] == ["light-dev", "button-dev"]
+
+    # 探测失败时原样保留，不能把用户已有的设备触发器配置清掉。
+    def broken_ws(*args, **kwargs):
+        raise agent_mod.AgentError("unavailable", 502, "ws_unavailable")
+    monkeypatch.setattr(agent_mod, "ws_command", broken_ws)
+    fields2 = agent_mod._normalise_options([
+        {"name": "devices", "optional": True, "default": ["x"],
+         "selector": {"select": {"multiple": True, "options": {"x": "X"}}}}
+    ])
+    assert agent._prune_invalid_trigger_defaults("bridged_device_triggers", fields2) == []
+    assert fields2[0]["default"] == ["x"]
+
+
+def test_options_form_payload_enriches_entity_labels_with_friendly_names(tmp_path):
+    agent, ha, config = build_env(tmp_path, entries=[_existing_entry()])
+    storage = config / ".storage"
+    (storage / "core.entity_registry").write_text(json.dumps({
+        "version": 1,
+        "data": {"entities": [
+            {"entity_id": "light.she_deng", "device_id": "dev-light", "area_id": None},
+        ]},
+    }, ensure_ascii=False), encoding="utf-8")
+    (storage / "core.device_registry").write_text(json.dumps({
+        "version": 1,
+        "data": {"devices": [
+            {"id": "dev-light", "name": "客厅射灯设备", "area_id": "area-living"},
+        ]},
+    }, ensure_ascii=False), encoding="utf-8")
+    (storage / "core.area_registry").write_text(json.dumps({
+        "version": 1,
+        "data": {"areas": [{"id": "area-living", "name": "客厅"}]},
+    }, ensure_ascii=False), encoding="utf-8")
+    ha.states = {
+        "light.she_deng": {
+            "entity_id": "light.she_deng", "state": "on",
+            "attributes": {"friendly_name": "客厅 射灯"},
+        }
+    }
+    payload = agent._options_form_payload(
+        {
+            "type": "form", "flow_id": "opt-1", "step_id": "include",
+            "data_schema": [{
+                "name": "entities", "optional": True,
+                "selector": {"entity": {
+                    "multiple": True,
+                    "include_entities": ["light.she_deng", "light.unknown"],
+                }},
+            }],
+        },
+        ENTRY_ID, "opt-1",
+    )
+    options = payload["fields"][0]["options"]
+    assert options[0]["label"] == "客厅 射灯 (light.she_deng)"
+    assert options[0]["friendly_name"] == "客厅 射灯"
+    assert options[0]["area_name"] == "客厅"
+    assert options[0]["device_name"] == "客厅射灯设备"
+    assert options[1]["label"] == "light.unknown"

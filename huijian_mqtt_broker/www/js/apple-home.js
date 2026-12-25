@@ -29,6 +29,7 @@
         optionStepId: '',
         optionFields: [],
         optionValues: {},
+        optionRemovedTriggers: [],
         renameEntryId: null,
         renameValue: '',
         dangerAction: null,
@@ -279,6 +280,117 @@
         return entityId;
     }
 
+    function entityDomainOf(value) {
+        return String(value || '').split('.')[0] || '';
+    }
+
+    function entityDomainTypeText(value) {
+        var names = {
+            cover: '开窗器 / 窗帘',
+            light: '灯',
+            climate: '空调 / 温控',
+            switch: '开关',
+            fan: '风扇',
+            lock: '门锁',
+            media_player: '媒体播放器',
+            camera: '摄像头',
+            sensor: '传感器',
+            binary_sensor: '二进制传感器',
+            button: '按钮',
+            scene: '场景',
+            script: '脚本',
+            vacuum: '扫地机',
+            humidifier: '加湿器',
+            water_heater: '热水器',
+            alarm_control_panel: '安防',
+        };
+        var domain = entityDomainOf(value);
+        var zh = names[domain] || '';
+        return domain ? (domain + (zh ? ' · ' + zh : '')) : '';
+    }
+
+    function entityDomainPrefix(value) {
+        var domain = entityDomainOf(value);
+        return domain ? '[' + domain + '] ' : '';
+    }
+
+    function entityDomainIconSvg(domain) {
+        var head = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" '
+            + 'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+        var body;
+        if (domain === 'cover') {
+            body = '<rect x="4" y="4" width="16" height="16" rx="1.5"/><path d="M12 4v16M4 12h16"/>';
+        } else if (domain === 'light') {
+            body = '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.7 10.7c.7.6 1.2 1.4 1.2 2.3h5c0-.9.5-1.7 1.2-2.3A6 6 0 0 0 12 3z"/>';
+        } else if (domain === 'climate') {
+            body = '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h10M7 14h6"/>';
+        } else if (domain === 'switch') {
+            body = '<path d="M12 3v9"/><path d="M7.1 6.6a7 7 0 1 0 9.8 0"/>';
+        } else {
+            body = '<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1"/>';
+        }
+        return '<span class="apple-entity-icon">' + head + body + '</svg></span>';
+    }
+
+    function entityPrimaryName(item) {
+        if (item.friendly_name) return String(item.friendly_name);
+        var name = String(item.label || item.value || '');
+        var suffix = ' (' + String(item.value || '') + ')';
+        if (suffix.length > 3 && name.slice(-suffix.length) === suffix) {
+            name = name.slice(0, -suffix.length);
+        }
+        return name;
+    }
+
+    function entitySecondaryText(item) {
+        var parts = [];
+        if (item.area_name) parts.push(String(item.area_name));
+        if (item.device_name) parts.push(String(item.device_name));
+        return parts.length ? parts.join(' › ') : String(item.value || '');
+    }
+
+    function entityPickerHtml(field, selectedValues, fieldLabel) {
+        var options = field.options || [];
+        var byValue = {};
+        options.forEach(function (item) { byValue[String(item.value)] = item; });
+        var selected = Array.isArray(selectedValues) ? selectedValues : [];
+        var cards = selected.map(function (value) {
+            var item = byValue[String(value)] || { value: String(value), label: String(value) };
+            var name = entityPrimaryName(item);
+            return '<div class="apple-entity-card">' +
+                entityDomainIconSvg(entityDomainOf(item.value)) +
+                '<span class="apple-entity-copy">' +
+                    '<span class="apple-entity-name">' + esc(name) + '</span>' +
+                    '<span class="apple-entity-sub">' + esc(entitySecondaryText(item)) + '</span>' +
+                '</span>' +
+                '<span class="apple-entity-type">' + esc(entityDomainTypeText(item.value)) + '</span>' +
+                '<button type="button" class="apple-entity-remove" data-apple-action="remove-entity"' +
+                    ' data-field-name="' + esc(field.name) + '" data-entity-id="' + esc(item.value) + '"' +
+                    ' aria-label="移除 ' + esc(name) + '">×</button>' +
+            '</div>';
+        }).join('');
+        var remaining = options.filter(function (item) {
+            return selected.indexOf(item.value) < 0;
+        });
+        var addHtml = '';
+        if (remaining.length) {
+            addHtml = '<select class="oc-select apple-entity-add" data-apple-entity-add="1"' +
+                ' data-field-name="' + esc(field.name) + '">' +
+                '<option value="">＋ 添加实体…</option>' +
+                remaining.map(function (item) {
+                    var text = entityDomainPrefix(item.value) + entityPrimaryName(item) +
+                        ' · ' + entityDomainTypeText(item.value);
+                    return '<option value="' + esc(item.value) + '">' + esc(text) + '</option>';
+                }).join('') +
+            '</select>';
+        }
+        return '<div class="apple-option-label">' + esc(fieldLabel) +
+            '（已选 ' + selected.length + ' 个）</div>' +
+            '<div class="apple-entity-picker">' +
+                (cards || '<div class="apple-entity-empty">还未选择实体。</div>') +
+            '</div>' + addHtml;
+    }
+
     function optionLabel(field, value) {
         if (field.name === 'mode') {
             if (value === 'bridge') return '桥模式（bridge，多配件）';
@@ -288,6 +400,14 @@
             if (value === 'include') return '包含所选的实体（include）';
             if (value === 'exclude') return '排除所选的实体（exclude）';
         }
+        var nativeValueLabels = {
+            automatic: '自动（推荐）',
+            thermostat: '恒温器（Thermostat）',
+            heater_cooler: '空调（HeaterCooler）',
+            standard: '标准',
+            secure_video: '安全视频',
+        };
+        if (nativeValueLabels[value]) return nativeValueLabels[value];
         var options = field.options || [];
         for (var i = 0; i < options.length; i++) {
             if (options[i].value === value) return options[i].label || value;
@@ -317,6 +437,7 @@
             S.optionStepId = result.step_id || '';
             S.optionFields = result.fields || [];
             S.optionValues = optionDefaults(S.optionFields);
+            S.optionRemovedTriggers = result.removed_trigger_devices || [];
         } catch (e) {
             S.modalError = e.message || String(e);
         } finally {
@@ -394,6 +515,7 @@
                 S.optionStepId = result.step_id || '';
                 S.optionFields = result.fields || [];
                 S.optionValues = optionDefaults(S.optionFields);
+                S.optionRemovedTriggers = result.removed_trigger_devices || [];
                 S.modalBusy = false;
             }
         } catch (e) {
@@ -810,7 +932,7 @@
             include_exclude_mode: '包含 / 排除方式',
             domains: '同步域',
             entities: (field && field.type === 'entity' && !field.multiple) ? '单配件实体' : '实体（可多选）',
-            devices: '桥接触发设备',
+            devices: '高级：设备自动化触发器设备（不是要桥接的产品）',
             camera_copy: '支持视频复制（cameras with copy）',
             camera_audio: '支持音频（cameras with audio）',
             camera_mode: '摄像头模式',
@@ -841,6 +963,9 @@
         var isArray = field.type === 'multi_select' || (field.type === 'entity' && field.multiple);
         var selected = isArray ? (Array.isArray(value) ? value : []) : value;
         var fieldLabel = optionFieldLabel(field);
+        if (field.type === 'entity' && field.multiple) {
+            return entityPickerHtml(field, selected, fieldLabel);
+        }
         if (field.type === 'boolean') {
             var checked = value === true || value === 'true';
             return '<label class="apple-domain apple-option-check">' +
@@ -878,7 +1003,7 @@
         if (field.type === 'select' || (field.type === 'entity' && !field.multiple)) {
             var opts = (field.options || []).map(function (item) {
                 var label = field.type === 'entity'
-                    ? entityLabel(item.value)
+                    ? entityDomainPrefix(item.value) + (item.label || entityLabel(item.value))
                     : optionLabel(field, item.value);
                 return '<option value="' + esc(item.value) + '"' +
                     (String(selected) === String(item.value) ? ' selected' : '') + '>' +
@@ -897,12 +1022,17 @@
         if (isArray) {
             var optsHtml = (field.options || []).map(function (item) {
                 var checked = selected.indexOf(item.value) >= 0;
-                var label = field.type === 'entity' ? entityLabel(item.value) : optionLabel(field, item.value);
+                var label = field.type === 'entity'
+                    ? (item.label || entityLabel(item.value))
+                    : optionLabel(field, item.value);
                 return '<label class="apple-domain">' +
                     '<input type="checkbox" data-apple-change="option" data-field-name="' + esc(name) + '"' +
                     ' value="' + esc(item.value) + '"' + (checked ? ' checked' : '') + '>' +
                     '<span>' + esc(label) + '</span>' +
-                    (field.type === 'entity' ? '' : '<code>' + esc(item.value) + '</code>') +
+                    (field.type === 'entity'
+                        ? '<code class="apple-domain-type" title="HA 实体域与类型">' +
+                            esc(entityDomainTypeText(item.value)) + '</code>'
+                        : '<code>' + esc(item.value) + '</code>') +
                     '</label>';
             }).join('');
             if (!optsHtml) return '<div class="oc-empty">没有可选项目</div>';
@@ -993,7 +1123,7 @@
             return '为已包含的空调/温控实体选择在 Apple 家庭里的配件类型；默认自动即可适配大多数设备。';
         }
         if (step === 'bridged_device_triggers') {
-            return '选择允许通过该桥暴露的「桥接设备触发器」；保持默认即可。';
+            return '高级项：这里选择的是设备自动化触发器（例如按钮/遥控器事件），不是要桥接的灯、空调或开窗器。要选择桥接哪些产品，请回到「同步域」和「包含 / 排除实体」步骤。通常这里全部不选即可；没有可用触发器的设备即使被选中，也只会生成一个只有名称、没有功能的空配件，在 Apple 家庭里会显示成类型不对。';
         }
         return '';
     }
@@ -1055,7 +1185,7 @@
                 accessory: '选择单配件模式实体',
                 cameras: 'HomeKit 摄像头 / 音频选项',
                 climate: 'HomeKit 空调配件类型',
-                bridged_device_triggers: 'HomeKit 桥接设备触发器',
+                bridged_device_triggers: '高级：HomeKit 设备自动化触发器',
             };
             title = stepTitles[S.optionStepId] || '编辑 HomeKit Bridge 设置';
             if (busy) {
@@ -1071,7 +1201,18 @@
                 var fieldsHtml = renderableFields.map(function (field) {
                     return '<div class="apple-option-field">' + optionFieldHtml(field) + '</div>';
                 }).join('');
+                var triggerNotice = '';
+                if (S.optionStepId === 'bridged_device_triggers') {
+                    triggerNotice = '<div class="oc-warn"><b>这里不是选择要桥接的产品！</b>灯、空调、开窗器请在「同步域」和「包含 / 排除实体」里选择。这里只用于设备自动化触发器事件（如按钮/遥控器）；通常全部不选。选了没有可用触发器的设备，只会生成只有名称、没有任何功能的空配件，在 Apple 家庭里就会显示成类型不对。</div>';
+                    var removedTriggers = S.optionRemovedTriggers || [];
+                    if (removedTriggers.length) {
+                        triggerNotice += '<div class="oc-warn">已自动取消 ' + removedTriggers.length +
+                            ' 个没有可用触发器的设备：' + esc(removedTriggers.join('、')) +
+                            '。保存本步骤后这些空配件会从 Apple 家庭移除；要桥接对应的灯/空调/开窗器，请回到同步域/实体过滤选择实体。</div>';
+                    }
+                }
                 body = '<p class="oc-p">' + esc(optionStepHint(S.optionStepId)) + '</p>' +
+                    triggerNotice +
                     (hasRenderableFields
                         ? fieldsHtml
                         : '<div class="oc-hint">这个步骤没有需要填写的选项（HA 原生流程里也是直接点下一步）。点「继续」即可，HA 会使用默认值或当前值进入下一步；若该步骤要求必填项，HA 会返回明确的校验错误。</div>') +
@@ -1133,6 +1274,15 @@
         hydratePairingQr(host);
     }
 
+    function rerenderModalKeepScroll() {
+        var host = document.getElementById('apModalRoot');
+        var body = host ? host.querySelector('.oc-modal-body') : null;
+        var top = body ? body.scrollTop : 0;
+        renderModal();
+        body = host ? host.querySelector('.oc-modal-body') : null;
+        if (body) body.scrollTop = top;
+    }
+
     function openIntegrations() {
         window.open(window.location.origin + '/config/integrations/dashboard', '_blank', 'noopener');
     }
@@ -1161,6 +1311,7 @@
         S.optionStepId = '';
         S.optionFields = [];
         S.optionValues = {};
+        S.optionRemovedTriggers = [];
         S.renameEntryId = null;
         S.renameValue = '';
         S.dangerAction = null;
@@ -1201,12 +1352,31 @@
         else if (action === 'submit-options') submitOptions();
         else if (action === 'confirm-rename') confirmRenameBridge();
         else if (action === 'confirm-danger') confirmDanger();
+        else if (action === 'remove-entity') {
+            var fieldName = target.getAttribute('data-field-name');
+            var entityId = target.getAttribute('data-entity-id');
+            var current = Array.isArray(S.optionValues[fieldName]) ? S.optionValues[fieldName] : [];
+            S.optionValues[fieldName] = current.filter(function (value) { return value !== entityId; });
+            rerenderModalKeepScroll();
+        }
         else if (action === 'open-integrations') openIntegrations();
     }
 
     function onModalChange(event) {
         var target = event.target;
         if (!target || !target.getAttribute) return;
+        if (target.getAttribute('data-apple-entity-add') === '1') {
+            var addFieldName = target.getAttribute('data-field-name');
+            var addValue = target.value || '';
+            if (addValue) {
+                var addList = Array.isArray(S.optionValues[addFieldName])
+                    ? S.optionValues[addFieldName].slice() : [];
+                if (addList.indexOf(addValue) < 0) addList.push(addValue);
+                S.optionValues[addFieldName] = addList;
+                rerenderModalKeepScroll();
+            }
+            return;
+        }
         if (target.getAttribute('data-apple-change') === 'domain') {
             if (target.checked) S.selectedDomains.add(target.value);
             else S.selectedDomains.delete(target.value);

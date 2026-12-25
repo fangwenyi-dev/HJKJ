@@ -709,6 +709,8 @@ def test_js_option_fields_render_and_submit_select_boolean_number_text():
         " selectedDomains: new Set(), renameValue: '' };\n"
         + _js_lib(
             "esc", "optionDefaults", "optionFieldLabel", "optionLabel", "entityLabel",
+            "entityDomainOf", "entityDomainTypeText", "entityDomainPrefix",
+            "entityDomainIconSvg", "entityPrimaryName", "entitySecondaryText", "entityPickerHtml",
             "optionFieldRenderable", "optionFieldsRenderable", "optionFieldHtml",
             "collectOptionValues", "onModalChange",
         )
@@ -758,7 +760,13 @@ var htmlMode = optionFieldHtml(fields[0]);
 want(htmlMode.indexOf('<select') >= 0 && htmlMode.indexOf('value="accessory" selected') >= 0,
      'select 未渲染为下拉并选中默认项');
 want(optionFieldHtml(fields[1]).indexOf('type="checkbox"') >= 0, 'multi_select 未渲染为复选框');
-want(optionFieldHtml(fields[2]).indexOf('type="checkbox"') >= 0, '多选 entity 未渲染为复选框');
+var htmlEntities = optionFieldHtml(fields[2]);
+want(htmlEntities.indexOf('apple-entity-card') >= 0
+     && htmlEntities.indexOf('apple-entity-remove') >= 0,
+     '多选 entity 未渲染为已选卡片 + 移除按钮');
+want(htmlEntities.indexOf('cover · 开窗器 / 窗帘') >= 0, '实体卡片没有显示 cover 类型徽标');
+want(htmlEntities.indexOf('apple-entity-add') >= 0 && htmlEntities.indexOf('cover.b') >= 0,
+     '多选 entity 没有提供添加下拉');
 want(optionFieldHtml(fields[3]).indexOf('<select') >= 0, '单选 entity 未渲染为下拉');
 var htmlBool = optionFieldHtml(fields[4]);
 want(htmlBool.indexOf('type="checkbox"') >= 0 && htmlBool.indexOf('checked') >= 0,
@@ -822,7 +830,7 @@ console.log('OK');
 
 def test_js_empty_options_step_matches_native_continue_with_empty_submit():
     script = (
-        "var host = { hidden: true, innerHTML: '' };\n"
+        "var host = { hidden: true, innerHTML: '', querySelector: function () { return null; } };\n"
         "var document = { getElementById: function (id) {"
         " return id === 'apModalRoot' ? host : null; },"
         " body: { classList: { add: function () {}, remove: function () {} } } };\n"
@@ -840,6 +848,8 @@ def test_js_empty_options_step_matches_native_continue_with_empty_submit():
         "async function refresh() {}\n"
         + _js_lib(
             "esc", "optionDefaults", "optionFieldLabel", "optionLabel", "entityLabel",
+            "entityDomainOf", "entityDomainTypeText", "entityDomainPrefix",
+            "entityDomainIconSvg", "entityPrimaryName", "entitySecondaryText", "entityPickerHtml",
             "optionFieldRenderable", "optionFieldsRenderable", "optionFieldHtml",
             "collectOptionValues", "optionStepHint", "renderModal", "submitOptions",
             "entryById", "pairingSignature",
@@ -1046,3 +1056,89 @@ def test_normalise_options_keeps_native_empty_multi_select_for_web_submit():
     assert fields[0]["optional"] is True
     assert fields[0]["default"] == []
     assert fields[0]["options"] == []
+
+
+def test_js_trigger_step_explains_not_products_and_shows_removed_devices():
+    script = (
+        "var host = { hidden: true, innerHTML: '', querySelector: function () { return null; } };\n"
+        "var document = { getElementById: function (id) {"
+        " return id === 'apModalRoot' ? host : null; },"
+        " body: { classList: { add: function () {}, remove: function () {} } } };\n"
+        "var S = { modal: 'options', modalBusy: false, modalError: null,"
+        " optionFlowId: 'opt-flow', optionStepId: 'bridged_device_triggers',"
+        " optionEntryId: 'hk-entry', optionFields: [], optionValues: {},"
+        " optionRemovedTriggers: ['3d 打印 灯膜'], selectedDomains: new Set(),"
+        " openers: { items: [] }, renameValue: '' };\n"
+        "function hydratePairingQr() {}\n"
+        + _js_lib(
+            "esc", "optionDefaults", "optionFieldLabel", "optionLabel", "entityLabel",
+            "entityDomainOf", "entityDomainTypeText", "entityDomainPrefix",
+            "entityDomainIconSvg", "entityPrimaryName", "entitySecondaryText", "entityPickerHtml",
+            "optionFieldRenderable", "optionFieldsRenderable", "optionFieldHtml",
+            "collectOptionValues", "optionStepHint", "renderModal",
+            "onModalClick", "onModalChange", "rerenderModalKeepScroll",
+        )
+        + r"""
+var bad = [];
+function want(cond, msg) { if (!cond) bad.push(msg); }
+S.optionFields = [{
+  name: 'devices', type: 'multi_select', optional: true, default: [], options: [],
+}];
+renderModal();
+var html = host.innerHTML;
+want(html.indexOf('这里不是选择要桥接的产品') >= 0, '没有把设备触发器与桥接产品区分开');
+want(html.indexOf('设备自动化触发器') >= 0, '没有说明这是设备自动化触发器');
+want(html.indexOf('已自动取消 1 个没有可用触发器的设备') >= 0, '没有说明自动取消了无触发器设备');
+want(html.indexOf('3d 打印 灯膜') >= 0, '没有列出被取消勾选的设备名称');
+
+S.optionStepId = 'include';
+S.optionRemovedTriggers = [];
+S.optionFields = [{
+  name: 'entities', type: 'entity', multiple: true, default: [],
+  options: [
+    { value: 'light.she_deng', label: '客厅 射灯 (light.she_deng)' },
+    { value: 'light.unknown', label: 'light.unknown' },
+  ],
+}];
+S.optionValues = { entities: ['light.she_deng'] };
+renderModal();
+html = host.innerHTML;
+want(html.indexOf('客厅 射灯') >= 0, '实体选择器没有显示后端返回的友好名称');
+want(html.indexOf('light.she_deng') >= 0, '实体选择器没有显示 entity_id 作为副标题回退');
+want(html.indexOf('apple-entity-type') >= 0 && html.indexOf('light · 灯') >= 0,
+     '实体选择器没有显示 light 类型徽标');
+want(html.indexOf('apple-entity-remove') >= 0, '已选实体卡片没有移除按钮');
+var singleHtml = optionFieldHtml({
+  name: 'e', type: 'entity', multiple: false, default: '',
+  options: [{ value: 'cover.kai_chuang_qi_0001', label: '后装平开1 开窗器' }],
+});
+want(singleHtml.indexOf('[cover] 后装平开1 开窗器') >= 0,
+     '单实体下拉没有显示 [cover] 类型前缀');
+
+// 原生风格选择器：添加下拉 → 写入 optionValues；卡片 × → 移除。
+onModalChange({ target: {
+  value: 'light.unknown',
+  getAttribute: function (n) {
+    if (n === 'data-apple-entity-add') return '1';
+    if (n === 'data-field-name') return 'entities';
+    return null;
+  }
+} });
+want(JSON.stringify(S.optionValues.entities) === '["light.she_deng","light.unknown"]',
+     '添加实体下拉没有把实体加入已选列表');
+onModalClick({ target: {
+  closest: function () { return this; },
+  getAttribute: function (n) {
+    if (n === 'data-apple-action') return 'remove-entity';
+    if (n === 'data-field-name') return 'entities';
+    if (n === 'data-entity-id') return 'light.she_deng';
+    return null;
+  }
+} });
+want(JSON.stringify(S.optionValues.entities) === '["light.unknown"]',
+     '移除实体按钮没有从已选列表删掉实体');
+if (bad.length) { console.log(bad.join(' / ')); process.exit(1); }
+console.log('OK');
+"""
+    )
+    _run_node(script, "trigger-step-warning")

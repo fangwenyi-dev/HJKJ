@@ -3,6 +3,50 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.7.9] - 2026-12-25 · 修复 HomeKit「设备触发器」被当成产品桥接选择（Apple 家庭出现空配件/类型不对）
+
+- **现象**：v2.7.8 已能添加 Bridge，但 Apple 家庭里有些配件“类型不对”；尤其是
+  3 个华为灯（3d 打印 打印室 / 3d 打印 灯膜 / 客厅 射灯）只有名称、没有任何
+  可操作功能/类型。
+- **根因（现场实测）**：
+  - HA 的 HomeKit 选项步骤 `bridged_device_triggers` 里，`devices` 是**设备自动化
+    触发器**（按钮/遥控器事件），**不是**选择要桥接的灯/空调/开窗器；产品桥接
+    应通过 `filter.include_domains / include_entities` 选择。
+  - 现场该桥的 `options.devices` 选中了 3 个设备（3 个华为灯），但逐个查询
+    HA `device_automation/trigger/list` 都是 `[]`（0 个触发器）。HA 原生
+    `async_get_device_automations` 对它们仍创建了 `DeviceTriggerAccessory`，
+    结果诊断里这 3 个 accessory 只有 `AccessoryInformation` 服务（没有
+    Lightbulb 等 primary 服务），Apple 家庭里就是“类型不对/空配件”。
+  - Web 旧文案把这个步骤笼统叫“桥接触发设备/桥接设备触发器”，且设备列表
+    没有提示这里不是产品选择；用户按“选择要桥接的产品”去勾了 3 个设备。
+  - 另外实体选择列表只给开窗器显示友好名称，灯/空调只显示原始 `entity_id`，
+    很难辨认具体产品。
+- **修复**：
+  - 后端展开 `bridged_device_triggers` 时，对当前已选 `devices` 逐个查询 HA
+    `device_automation/trigger/list`；0 个触发器的设备自动取消默认勾选并在
+    响应里列 `removed_trigger_devices`（探测失败则原样保留，不丢用户有效配置）；
+    用户在 Web 重新保存一次该步骤即可从 Apple 家庭移除这些空配件。
+  - Web 该步骤标题/字段标签改为“高级：设备自动化触发器（不是要桥接的产品）”，
+    并显示显著警告：要桥接灯/空调/开窗器必须回到「同步域」和「包含 / 排除实体」
+    选择；被取消的无触发器设备会列名提示，保存后移除。
+  - 实体选择项补 HA 友好名称，格式如 `客厅 射灯 (light.she_deng)`；前端优先
+    用后端返回的 label，找不到才回退 entity_id。每个实体项右侧显式显示 HA 域
+    类型徽标（如 `cover · 开窗器 / 窗帘`、`light · 灯`、`climate · 空调 / 温控`），
+    单实体下拉选项带 `[cover]` / `[light]` / `[climate]` 前缀，避免再选错产品
+    类型。空调类型自动/恒温器/HeaterCooler 与摄像头类型补中文标签。
+  - 实体多选按 HA 原生 HomeKit Bridge 风格重做：已选项显示为卡片（域图标、实体
+    名称、区域 › 设备路径、类型徽标、右侧移除 ×），下方提供「＋ 添加实体…」下拉；
+    后端补 `friendly_name` / `area_name` / `device_name` 元数据（来自 entity /
+    device / area registry），添加/移除后保持弹窗滚动位置。未选任何实体时保持
+    HA 原生语义（include 时该域全部包含，exclude 时该域不排除任何实体）。
+  - 不修改 HA 原生 `entity_config`/cover 的 WindowCovering 类型映射（现场
+    device_class=curtain 原生 HomeKit 就显示为 WindowCovering）；只修 Web 的
+    产品选择与空配件问题。
+- **验证**：本次仅修改网关/Web；网关全量 **2571 passed / 17 failed**（17 条为既有
+  Windows 环境基线）；`py_compile`、`node --check`、CI 范围 `ruff`、
+  `git diff --check` 通过。新增回归覆盖：无触发器默认设备被自动取消并保留有
+  触发器设备、探测失败不清配置、实体列表补友好名称、选项弹窗警告与取消名单。
+
 ## [2.7.8] - 2026-12-25 · 修复 Apple 配对页仍显示旧二维码/旧筛选（切回前台不刷新 + 选项保存后抢读旧状态）
 
 - **现象**：v2.7.7 页面仍提示“同步域里没有 cover”，二维码 PIN 为旧值；扫描该码
