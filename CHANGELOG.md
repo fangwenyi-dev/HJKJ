@@ -3,6 +3,26 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.7.5] - 2026-12-25 · 修复 Apple Home 在无已加载 Bridge 时误报 HomeKit 不可用
+
+- **现象**：升级 2.7.4 后 Apple Home 页签显示「未加载 homekit 组件」/「HomeKit Bridge
+  不可用」，无法看到「创建 HomeKit Bridge」入口；但华为/涂鸦正常。
+- **根因**：Apple 助手用 `/api/config` 返回的 `components` 判断 HomeKit 是否可用。
+  HA 的 `components` 只列**当前已加载**的集成；用户删掉最后一个 HomeKit 配置条目后，
+  `homekit` 组件自然不再被加载，于是 `components` 里没有它。实际内置 HomeKit 的
+  `config_entries/flow_handlers` 仍包含 `homekit`，一键创建流程可直接启动（现场
+  HA 2026.12.3 已实测 `POST flow` 返回 `user` 表单）。旧判据形成死循环：
+  提示不可用 → 不给创建入口 → 永远不加载 HomeKit 组件。
+- **修复**：可用性判据改为「已加载 `homekit` 组件 **OR** `homekit` config flow
+  handler 可用」；即使 `/config` 中无 `homekit`，只要 `flow_handlers` 含 `homekit`
+  就显示创建入口。真正不可配置时仍为不可用；两个探测均异常时不阻断入口，让
+  `start_flow` 返回 HA 的真实错误。前端不可用文案同步改为“组件与配置入口均不可用”。
+- **验证**：网关全量 **2564 passed / 17 failed**（17 条为既有 Windows 环境基线）；
+  语音 **3534 passed / 9 skipped**；真实 HA 金标 **PASS 26 / FAIL 0**（dry+real，
+  `--no-tts`）；`py_compile`、`node --check`、CI 范围 `ruff` 通过。新增回归测试覆盖
+  “删空 Bridge、components 无 homekit、flow_handlers 有 homekit → available=true”，
+  并保留真正不可用时返回 false。
+
 ## [2.7.4] - 2026-12-25 · 全量 Web 审计修复批（Apple 配对二维码 / 高级管理 / 全局入口 / 设备回滚 / 自适应卡片）
 
 - **Apple Home 配对二维码始终不返回（Web 显示“HA 暂未返回二维码图像”）**

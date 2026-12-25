@@ -33,11 +33,15 @@ class FakeHA:
         self.flow_user_response = None
         self.flow_pairing_response = None
         self.flow_result = None
+        self.components = ["homekit", "cover"]
+        self.flow_handlers = ["homekit"]
 
     def request(self, method: str, path: str, payload=None, *, timeout=None):
         self.calls.append((method, path, payload))
         if method == "GET" and path == "/config":
-            return {"version": self.version, "components": ["homekit", "cover"]}
+            return {"version": self.version, "components": list(self.components)}
+        if method == "GET" and path == "/config/config_entries/flow_handlers":
+            return list(self.flow_handlers)
         if method == "GET" and path == "/config/config_entries/entry":
             return list(self.runtime_entries)
         if method == "GET" and path == "/states":
@@ -429,3 +433,21 @@ def test_http_health_and_post_requires_ui_header(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_homekit_available_uses_config_flow_when_component_not_loaded(tmp_path):
+    """删掉桥后 HomeKit 组件未加载，但内置 config flow 仍可重新创建桥。
+
+    旧逻辑只看 /config.components（仅列已加载集成），会报“HomeKit 不可用”，
+    把唯一可行的创建入口也锁死（鸡生蛋问题）。
+    """
+    agent, ha, _config = build_env(tmp_path, entries=[])
+    ha.components = ["cover", "light"]  # 没有已加载的 homekit 实例
+    ha.flow_handlers = ["homekit"]
+    status = agent.status()
+    assert status["homekit_available"] is True
+    assert status["entries"] == []
+
+    # 真正不可配置时仍应报不可用，而不是为了放行一味返回 True。
+    ha.flow_handlers = ["cover"]
+    assert agent.status()["homekit_available"] is False

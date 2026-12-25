@@ -533,7 +533,7 @@
                     '<div class="oc-kv-row"><span class="oc-k">Home Assistant</span><span class="oc-v">' + esc(s.ha_version || '未知') +
                         '<span class="oc-ok">✓ 满足 ≥ ' + esc(s.min_ha_version || '2026.3.0') + '</span></span></div>' +
                     '<div class="oc-kv-row"><span class="oc-k">HomeKit Bridge</span><span class="oc-v">' +
-                        (s.homekit_available === false ? '<span class="oc-warn-inline">未加载 homekit 组件</span>' : '内置可用') +
+                        (s.homekit_available === false ? '<span class="oc-warn-inline">组件与配置入口均不可用</span>' : '内置可用') +
                     '</span></div>' +
                     '<div class="oc-kv-row"><span class="oc-k">已有 Bridge</span><span class="oc-v">' +
                         (entries.length ? entries.length + ' 个（成功配对需在家庭 App 完成）' : '尚未创建') + '</span></div>' +
@@ -726,7 +726,7 @@
         html += statusCardHtml();
         if (s.homekit_available === false) {
             html += '<div class="card oc-card"><div class="oc-card-title">HomeKit Bridge 不可用</div>' +
-                '<p class="oc-p">当前 HA 的 <code>components</code> 里没有 <code>homekit</code>。请确认 HA 已启用 HomeKit 集成并重启后重试。</p>' +
+                '<p class="oc-p">当前 HA 既没有加载 <code>homekit</code> 组件，也没有可用的 HomeKit 配置入口。请确认 HA 已安装 HomeKit 集成并重启后重试。</p>' +
                 '<div class="oc-btnrow"><button class="btn btn-ghost btn-sm" data-apple-action="refresh">刷新</button>' +
                 '<button class="btn btn-ghost btn-sm" data-apple-action="open-integrations">打开 HA 集成页面</button></div></div>';
             root.innerHTML = html;

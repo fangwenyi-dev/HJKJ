@@ -652,11 +652,32 @@ class AppleHomeAgent:
             config = {}
         version = ""
         available = True
+        components: Any = None
         if isinstance(config, dict):
             version = str(config.get("version") or "")
             components = config.get("components")
             if isinstance(components, list):
                 available = "homekit" in components
+        # /config.components 只列「当前已加载」的集成。没有任何 HomeKit 条目
+        # （或刚删完桥）时，homekit 组件不会加载，components 里自然没有它；
+        # 但 HA 内置的 homekit config flow handler 仍然可以被一键创建流程
+        # 启动（live 2026.12.3 已实测 handler 在列而 component 不在列）。
+        # 只看 components 会形成死循环：不可用 → 不给创建 → 永远不加载。
+        # 因此以「已加载组件 OR 可配置流程 handler」作为可用判据。
+        if not available:
+            handlers: Any = None
+            try:
+                handlers = self.ha.request(
+                    "GET", "/config/config_entries/flow_handlers", timeout=15
+                )
+            except AgentError:
+                handlers = None
+            if isinstance(handlers, list):
+                available = DOMAIN in handlers
+            elif not isinstance(components, list):
+                # 两个探测都拿不到结果时不阻断入口：真失败让 start_flow
+                # 返回 HA 的真实错误，而不是在页面上误报“组件不可用”。
+                available = True
         if not version:
             try:
                 version = (
