@@ -49,8 +49,12 @@ class FakeHA:
                 return self.flow_pairing_response
             if payload == {}:
                 return self.flow_result() if callable(self.flow_result) else self.flow_result
-        if method == "POST" and path == "/services/homekit/reload":
-            return []
+        if (
+            method == "POST"
+            and path.startswith("/config/config_entries/entry/")
+            and path.endswith("/reload")
+        ):
+            return {}
         if method == "DELETE" and path.startswith("/config/config_entries/flow/"):
             return {"message": "Flow aborted"}
         raise AssertionError(f"unexpected HA request: {method} {path}")
@@ -108,6 +112,7 @@ def _existing_entry() -> dict:
         "entry_id": ENTRY_ID,
         "domain": "homekit",
         "title": "HASS Bridge:21064",
+        "source": "user",
         "data": {
             "name": "HASS Bridge",
             "port": 21064,
@@ -241,7 +246,11 @@ def test_create_bridge_validates_domains_and_reload_pairing(tmp_path):
     refreshed = agent.refresh_pairing(ENTRY_ID, True)
     assert refreshed["ok"] is True and refreshed["reloaded"] is True
     assert refreshed["pairing"]["pin"] == "123-45-678"
-    assert ha.calls[-1] == ("POST", "/services/homekit/reload", {})
+    assert ha.calls[-1] == (
+        "POST",
+        f"/config/config_entries/entry/{ENTRY_ID}/reload",
+        {},
+    )
 
 
 def test_options_flow_normalises_and_auto_completes(tmp_path):

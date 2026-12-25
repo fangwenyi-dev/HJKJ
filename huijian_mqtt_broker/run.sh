@@ -490,7 +490,9 @@ server {
         proxy_pass http://127.0.0.1:11000/;
         proxy_set_header Host 127.0.0.1;
         proxy_set_header Accept "application/json";
-        proxy_read_timeout 60s;
+        # API Key→二维码这一步后端可等到 90s；nginx 必须晚于前端 120s
+        # 与后端超时，否则 504 后前端仍停在 api_key 步而 HA flow 已前移。
+        proxy_read_timeout 150s;
         proxy_connect_timeout 5s;
         add_header Cache-Control "no-store" always;
     }

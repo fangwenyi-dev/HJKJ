@@ -265,7 +265,9 @@ console.log('OK');
 
 def test_room_css_has_grid_and_tab_rules():
     assert "#roomDeviceGrid" in CSS, "房间网格 id 样式缺位"
-    assert "repeat(4, minmax(0, 1fr))" in CSS
+    # v2.7.4：右栏迁出后主区铺满，4 列写死会让卡片过大；改为按容器宽度自适应。
+    assert "repeat(auto-fill, minmax(min(250px, 100%), 1fr))" in CSS
+    assert "repeat(4, minmax(0, 1fr))" not in CSS
     assert ".room-tab.active" in CSS and ".room-chip" in CSS
     assert ".room-grid > .device-list" in CSS and "display: contents" in CSS
 

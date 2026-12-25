@@ -152,6 +152,32 @@
             }
         }
 
+        // 页头刷新按钮在五个页签始终可见；按当前可见工作区刷新，不能只刷首页。
+        // 平台页签各自持有 status/openers/流状态，由各自的 refresh() 统一更新。
+        function refreshActiveTab() {
+            var body = document.body;
+            var classes = body && body.classList;
+            try {
+                if (classes && classes.contains('tab-huawei')
+                        && window.HuaweiLife && typeof window.HuaweiLife.refresh === 'function') {
+                    window.HuaweiLife.refresh();
+                    return;
+                }
+                if (classes && classes.contains('tab-tuya')
+                        && window.TuyaLife && typeof window.TuyaLife.refresh === 'function') {
+                    window.TuyaLife.refresh();
+                    return;
+                }
+                if (classes && classes.contains('tab-apple')
+                        && window.AppleHome && typeof window.AppleHome.refresh === 'function') {
+                    window.AppleHome.refresh();
+                    return;
+                }
+            } catch (e) { /* 助手不可用时退回首页刷新，不阻断按钮 */ }
+            // 首页与小程序页的数据源都在 refreshAll（其中已含 loadRemoteControl）。
+            refreshAll(true);
+        }
+
         // ========== 远程控制（慧尖云）绑定信息 ==========
         // v1.7.37：只读集成侧视图 GET /api/window_controller_gateway/hub。取不到
         // 一律降级成"—"而不是留"检测中"——老的集成版本（<1.7.35）没有这条路由，
@@ -1122,8 +1148,11 @@
         function markUserInput(el) {
             if (el) USER_INPUT_AT.set(el, Date.now());
         }
-        function userInteracting(el) {
+        function userInteracting(el, force) {
             if (!el) return false;
+            // 失败回滚等强制刷新路径必须忽略焦点/保持窗，不能把用户拖到的
+            // 失败值留在屏幕上；正常轮询仍走交互保护。
+            if (force === true) return false;
             if (document.activeElement === el) return true;
             const at = USER_INPUT_AT.get(el);
             return !!at && (Date.now() - at) < USER_INPUT_HOLD_MS;
@@ -1426,9 +1455,10 @@
         //   旧响应后到会把新位置盖回去）。
         // - 不同 entry 之间也串行，避免一次 /states 全量被多份并发拉取。
         // 返回 _updateGatewayDevicesNow 的 boolean（本轮是否真拿到数据）。
-        function updateGatewayDevices(entryId, gatewaySn) {
-            if (_deviceRefreshInFlight[entryId]) return _deviceRefreshInFlight[entryId];
-            const run = () => _updateGatewayDevicesNow(entryId, gatewaySn);
+        function updateGatewayDevices(entryId, gatewaySn, force) {
+            // force：失败回滚必须真正读到新快照，不能被在飞的普通轮询吞掉。
+            if (_deviceRefreshInFlight[entryId] && force !== true) return _deviceRefreshInFlight[entryId];
+            const run = () => _updateGatewayDevicesNow(entryId, gatewaySn, force === true);
             // `.catch` 把异常收敛为 false：调用方有 await 的、也有 setTimeout
             // 里裸调的；后者没人接 rejection，不能把面板抛成 unhandled。
             const p = _deviceRefreshQueue.then(run, run).catch(() => false);
@@ -1442,7 +1472,7 @@
 
         // 无感刷新：获取最新设备数据，只更新状态值，不重建 DOM
         // 与 loadGatewayDevices 的区别：不 innerHTML 重建，只 loadDeviceState 更新
-        async function _updateGatewayDevicesNow(entryId, gatewaySn) {
+        async function _updateGatewayDevicesNow(entryId, gatewaySn, force) {
             // 审计 2026-09-30 B-7：silentRefresh 是按**已渲染的卡片**遍历的，
             // 禁用卡片也在其中；不在此拦则每轮都为禁用条目白打 /devices（+ /states），
             // 且设备集合一旦变化就升级为重建——虽被 loadGatewayDevices 的闸挡回，
@@ -1547,7 +1577,7 @@
                     // 只更新已有设备元素的状态，不重建 DOM
                     for (const dev of subDevices) {
                         const devEl = document.getElementById('dev-' + dev.id);
-                        if (devEl) loadDeviceState(dev, states);
+                        if (devEl) loadDeviceState(dev, states, force === true);
                     }
                     if (document.getElementById('roomDeviceGrid')) syncRoomUI();
                     return true;
@@ -1975,8 +2005,11 @@
             var level = Math.max(0, Math.min(100, hasRaw ? raw : 0));
             var on;
             if (domain === 'light' || domain === 'fan') on = !!d.on;
-            else if (domain === 'cover') on = d.on === true || (hasRaw && raw > 0);
-            else on = Number(d.position) > 0;
+            // 离线 cover 的 d.on 会被后端钉成 false，position 又可能保留最后
+            // 一次上报值；不能拿它继续宣称"已开 x%"或"已关"。
+            else if (domain === 'cover') on = online && (d.on === true || (hasRaw && raw > 0));
+            else on = online && Number(d.position) > 0;
+            var barPct = online ? level : 0;
             var attrs = ' data-room="' + escapeHtml(room) + '"' +
                 ' data-ha-type="' + escapeHtml(domain) + '"' +
                 ' data-ha-entity="' + escapeHtml(String(d.entity_id || '')) + '"' +
@@ -1990,10 +2023,12 @@
                 : '<button class="ha-tile-power" type="button" aria-label="开合' + escapeHtml(d.name || '') + '"' +
                   ' data-ha-cmd="toggle"' + (online ? '' : ' disabled') + '>' + HA_TOGGLE_SVG + '</button>';
             var stateText;
-            if (domain === 'cover') {
+            if (!online) {
+                stateText = '不可用';
+            } else if (domain === 'cover') {
                 stateText = on ? ('已开' + (hasRaw ? ' ' + Math.round(level) + '%' : '')) : '已关';
             }
-            else stateText = !online ? '不可用' : (on ? (level > 0 ? '已开 ' + Math.round(level) + '%' : '已开') : '已关');
+            else stateText = on ? (level > 0 ? '已开 ' + Math.round(level) + '%' : '已开') : '已关';
             return '<article class="device-item ha-device bento-card ha-tile' +
                 (on ? ' is-on' : '') + (online ? '' : ' is-unavailable') + '"' + attrs + '>' +
                 '<span class="dev-dot ' + (online ? 'dot-online' : 'dot-offline') + '"></span>' +
@@ -2001,7 +2036,7 @@
                 '<span class="ha-tile-icon">' + haIconSvg(domain) + '</span>' +
                 '<span class="ha-tile-name">' + escapeHtml(d.name || '未命名设备') + '</span>' +
                 '<span class="ha-tile-state">' + escapeHtml(stateText) + '</span>' +
-                '<span class="ha-tile-bar"><i style="width:' + level + '%"></i></span>' +
+                '<span class="ha-tile-bar"><i style="width:' + barPct + '%"></i></span>' +
                 '<span class="device-sn sr-only">HA · ' + escapeHtml(d.type_label || domain) + '</span>' +
             '</article>';
         }
@@ -2559,12 +2594,35 @@
             return true;
         }
 
+        // 失败后把受影响卡片的 payload 缓存作废：服务端真值未变时普通
+        // 签名去重会早退，乐观属性就成了不能自愈的假状态。
+        function _haInvalidateCachedEntity(entity) {
+            if (!entity || typeof HA_STATE === 'undefined' || !HA_STATE) return;
+            var devices = Array.isArray(HA_STATE.devices) ? HA_STATE.devices : [];
+            for (var i = 0; i < devices.length; i++) {
+                var d = devices[i] || {};
+                if (d.entity_id !== entity && d.id !== entity) continue;
+                if (HA_STATE.cards && typeof HA_STATE.cards === 'object') {
+                    delete HA_STATE.cards[haCardKey(d)];
+                }
+            }
+            HA_STATE.sig = '';
+        }
+
         function haRunAction(button, task, okText) {
             if (button && button.disabled) return;
             if (button) button.disabled = true;
             Promise.resolve().then(task).then(function () {
                 if (okText) showToast(okText, 'ok');
             }).catch(function (e) {
+                // 静音/随机/循环/温度等在请求前已写乐观状态；失败必须让
+                // 下一次刷新真正重绘受影响卡片，而不是被签名去重早退吞掉。
+                try {
+                    var scope = button && typeof haActionScope === 'function'
+                        ? haActionScope(button) : null;
+                    _haInvalidateCachedEntity(
+                        scope && scope.getAttribute ? scope.getAttribute('data-ha-entity') : '');
+                } catch (rollbackErr) { /* 保持原错误提示 */ }
                 showToast('操作失败: ' + ((e && e.message) || e), 'err');
             }).finally(function () {
                 if (button && button.isConnected) button.disabled = false;
@@ -4176,7 +4234,7 @@
             return next;
         }
 
-        function loadDeviceState(dev, states) {
+        function loadDeviceState(dev, states, force) {
             if (!dev || !dev.id) return;
             const prevCtx = DEVICE_CTX[dev.id];
             rememberDeviceCtx(prevCtx ? prevCtx.entryId : '', dev, states,
@@ -4256,7 +4314,7 @@
                 if (speedSlider) {
                     speedSlider.disabled = false;
                     if (speedEntity && speedEntity.state !== 'unknown' && speedEntity.state !== 'unavailable'
-                            && !userInteracting(speedSlider)) {
+                            && !userInteracting(speedSlider, force)) {
                         setValueIfChanged(speedSlider, speedEntity.state);
                         const valEl = sliderInScope(dev.id, 'speed-value');
                         if (valEl) setTextIfChanged(valEl, paramTextOf(speedEntity));
@@ -4266,7 +4324,7 @@
                 if (strengthSlider) {
                     strengthSlider.disabled = false;
                     if (strengthEntity && strengthEntity.state !== 'unknown' && strengthEntity.state !== 'unavailable'
-                            && !userInteracting(strengthSlider)) {
+                            && !userInteracting(strengthSlider, force)) {
                         setValueIfChanged(strengthSlider, strengthEntity.state);
                         const valEl = sliderInScope(dev.id, 'strength-value');
                         if (valEl) setTextIfChanged(valEl, paramTextOf(strengthEntity));
@@ -4282,7 +4340,7 @@
                     // 拖动"判据——旧实现只给滑块加了 USER_INPUT 守卫，数字在
                     // 拖动中会被 2s/30s 轮询写回旧值，与拇指位置来回跳。
                     const slider = document.querySelector('#dev-' + dev.id + ' .position-slider');
-                    const interacting = slider ? userInteracting(slider) : false;
+                    const interacting = slider ? userInteracting(slider, force) : false;
                     // v2.0.5：大号位置读数与滑块同源；空值显示 --，不伪造 0%。
                     const posNumEl = document.getElementById('dev-pos-' + dev.id);
                     if (posNumEl && !interacting) {
@@ -4315,7 +4373,7 @@
                     // v2.0.6：位置由上方大号数字承担，状态行不再重复一遍
                     // （旧版「状态: 打开 | 位置: 65%」与大数字 65% 并排出现两次）。
                     if (slider && pos !== undefined && pos !== null && pos !== ''
-                            && !userInteracting(slider)) {
+                            && !userInteracting(slider, force)) {
                         setValueIfChanged(slider, pos);
                         if (slider.nextElementSibling) {
                             setTextIfChanged(slider.nextElementSibling, pos + '%');
@@ -4688,6 +4746,10 @@
                 setTimeout(() => updateGatewayDevices(entryId, GATEWAY_SN_BY_ENTRY[entryId] || ''), 2000);
             } catch (e) {
                 showToast('控制失败: ' + e.message, 'err');
+                // 速度/力度等滑杆在失败时同样停在乐观值；强制读一次真值。
+                updateGatewayDevices(entryId,
+                    (typeof GATEWAY_SN_BY_ENTRY !== 'undefined' && GATEWAY_SN_BY_ENTRY[entryId]) || '',
+                    true);
             }
         }
 
@@ -4746,7 +4808,11 @@
                 showToast('位置设置失败: ' + e.message, 'err');
                 // v2.0.10（审计 Q-11）：失败必须回滚乐观显示——补一次读取，
                 // 让滑块/大号数字回到服务端真值，而不是等 30s 轮询。
-                updateGatewayDevices(entryId, GATEWAY_SN_BY_ENTRY[entryId] || '');
+                // force 忽略"滑块仍聚焦"的交互保护，否则桌面端回滚正好
+                // 被 activeElement 挡住，页面一直显示失败值。
+                updateGatewayDevices(entryId,
+                    (typeof GATEWAY_SN_BY_ENTRY !== 'undefined' && GATEWAY_SN_BY_ENTRY[entryId]) || '',
+                    true);
             }
         }
 
@@ -5172,8 +5238,25 @@
         async function checkForUpdates() {
             const card = document.getElementById('updateCard');
             const content = document.getElementById('updateContent');
+            // 2.6.0 起更新卡位于「小程序」页签的 hidden 面板内。页头按钮是
+            // 全局入口，先切到该页签，否则结果只会写进不可见的 DOM。
+            try {
+                if (window.HuaweiLife && typeof window.HuaweiLife.switchTab === 'function') {
+                    window.HuaweiLife.switchTab('weapp');
+                }
+            } catch (e) { /* 切换失败仍尽量展示卡片 */ }
+            if (!card || !content) {
+                showToast('更新面板暂不可用，请刷新页面后重试', 'err');
+                return;
+            }
             card.style.display = 'block';
             content.innerHTML = '<div class="loading"><div class="spinner"></div><p>正在检查更新...</p></div>';
+            if (card.scrollIntoView) {
+                setTimeout(function () {
+                    try { card.scrollIntoView({behavior: 'smooth', block: 'nearest'}); }
+                    catch (e) { /* 老浏览器无参数形式 */ }
+                }, 0);
+            }
             try {
                 const { latestVersion, latestRelease } = await fetchLatestRelease();
                 renderUpdateBadge(latestVersion);

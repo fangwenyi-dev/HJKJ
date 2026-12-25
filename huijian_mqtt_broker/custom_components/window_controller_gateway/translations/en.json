@@ -24,7 +24,7 @@
       "broker_not_ready": "MQTT broker not ready: an MQTT config entry exists, but its client is not connected yet. With the Huijian all-in-one add-on, confirm the add-on is running (built-in broker port 2022); with a broker you set up yourself, check its reachability and credentials. The connection is retried automatically - wait about a minute and try again.",
       "cannot_connect": "Failed to connect to the gateway",
       "invalid_ws_token": "The token must be 8-62 chars of [A-Za-z0-9_-] (spaces/commas break the WebSocket subprotocol handshake and lock you out)",
-      "ws_port_reserved": "This port is used by the add-on itself (2022=MQTT broker / 10998=Web UI / 8123=Home Assistant / 1883=common external broker); pick another",
+      "ws_port_reserved": "This port is used by the add-on itself (2022=MQTT broker / 10998=Web UI / 10999=OneConnect helper / 11000=Tuya helper / 11001=Apple Home helper / 8123=Home Assistant / 1883=common external broker); pick another",
       "required": "This field is required",
       "already_configured": "This gateway is already configured"
     },
@@ -107,7 +107,7 @@
       "invalid_sn_format": "Invalid serial number format: at least 10 alphanumeric characters required",
       "already_configured": "This gateway is already used by another config entry",
       "invalid_ws_token": "Invalid token: 8-62 characters of letters/digits/underscore/hyphen (empty means no authentication)",
-      "ws_port_reserved": "This port is used by the add-on itself (2022=MQTT broker / 10998=Web UI / 8123=Home Assistant / 1883=common external broker); pick another"
+      "ws_port_reserved": "This port is used by the add-on itself (2022=MQTT broker / 10998=Web UI / 10999=OneConnect helper / 11000=Tuya helper / 11001=Apple Home helper / 8123=Home Assistant / 1883=common external broker); pick another"
     }
   },
   "services": {

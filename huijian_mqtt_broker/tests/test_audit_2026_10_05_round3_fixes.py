@@ -471,7 +471,10 @@ def test_every_rendered_slider_is_marked_and_guarded():
         "滑块 %d 条 / 交互标记 %d 处——有滑块没接凭据" % (sliders, marked)
     # v2.5.2（W4）：媒体详情 patch 的进度条 / 音量滑杆也加了拖动保护（iOS 不设
     # activeElement，只看焦点会在手机上覆写拇指下的值）——共 5 处，按名字钉住。
-    guarded = re.findall(r'!userInteracting\(([^)]+)\)', JS)
+    # 2.7.4：位置/速度/力度滑杆的守卫多了一个 force 参数
+    # （失败回滚必须忽略焦点保护）；按第一个实参取名字，媒体 seek/volume
+    # 仍保持单参调用。
+    guarded = re.findall(r'!userInteracting\(([^,)]+)', JS)
     assert len(guarded) == 5, \
         "回写点的守卫变成 %d 处（应为 5：位置/速度/力度 + 媒体 seek/volume）" % len(guarded)
     for name in ("speedSlider", "strengthSlider", "slider", "seek", "volInput"):

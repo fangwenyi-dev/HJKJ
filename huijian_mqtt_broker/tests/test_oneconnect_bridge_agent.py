@@ -662,6 +662,7 @@ def test_save_rejects_entity_not_from_our_integration(tmp_path):
 
 def test_install_bridge_from_vendor_requires_confirmation_and_never_overwrites(tmp_path):
     agent, _ha, _config, _gw = build_env(tmp_path)
+    agent.set_enabled(True)
     # 先让目标目录不存在（前面 fixture 建的空目录）
     target = tmp_path / "config" / "custom_components" / "oneconnect_bridge"
     (target / "manifest.json").unlink()
@@ -689,6 +690,7 @@ def test_install_bridge_from_vendor_requires_confirmation_and_never_overwrites(t
 def test_bridge_status_detects_patch_drift_same_version_and_syncs_with_backup(tmp_path):
     """同 manifest 版本号也可能补丁不同：必须按内容指纹提示/同步内置 Bridge。"""
     agent, _ha, _config, gateway_dir = build_env(tmp_path)
+    agent.set_enabled(True)
     vendor = tmp_path / "vendor"
     vendor.mkdir()
     (vendor / "manifest.json").write_text(
@@ -733,6 +735,70 @@ def test_reload_error_hint_guides_bridge_sync_on_mapping_reload_failed():
     assert "同步内置 Bridge 补丁" in message
     assert "重启 Home Assistant" in message
     assert agent_mod._reload_error_message("some other error") == "some other error"
+
+
+def test_climate_on_mode_never_uses_off():
+    """9MXO 开机不能选到 off，否则点开机会被下发成关机。"""
+    def on_mode(modes):
+        _template, plan = agent_mod.build_ha_child_plan({
+            "entity_id": "climate.demo", "name": "空调",
+            "domain": "climate", "hvac_modes": modes,
+        })
+        return next(
+            service for service in plan["product"]["services"]
+            if service["st"] == "switch"
+        )["contract"]["on_mode"]
+
+    assert on_mode(["off", "heat"]) == "heat"
+    assert on_mode(["off", "heat_cool", "auto"]) == "heat_cool"
+    assert on_mode(["off", "fan_only"]) == "fan_only"
+    assert on_mode(["off", "cool", "heat"]) == "cool"
+    assert on_mode([]) == "cool"
+    with pytest.raises(ValueError, match="开机模式"):
+        on_mode(["off"])
+
+
+def test_bridge_install_and_sync_respect_disabled_switch(tmp_path):
+    """风险开关关闭时，即使直接 POST 也不得写 Bridge 目录。"""
+    agent, _ha, _config, _gw = build_env(tmp_path)
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "manifest.json").write_text(
+        json.dumps({"domain": "oneconnect_bridge", "version": "2026.11.27"}),
+        encoding="utf-8",
+    )
+    (vendor / "hello.py").write_text("# vendor\n", encoding="utf-8")
+    agent.vendor_dir = vendor
+    for call in (lambda: agent.install_bridge(True), lambda: agent.sync_bridge(True)):
+        with pytest.raises(agent_mod.AgentError) as excinfo:
+            call()
+        assert excinfo.value.code == "disabled"
+
+
+def test_oneconnect_sync_restart_pending_survives_new_agent_and_ack_clears(tmp_path):
+    agent, ha, _config, _gw = build_env(tmp_path)
+    agent.set_enabled(True)
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "manifest.json").write_text(
+        json.dumps({"domain": "oneconnect_bridge", "version": "2026.11.27"}),
+        encoding="utf-8",
+    )
+    (vendor / "hello.py").write_text("# patched\n", encoding="utf-8")
+    agent.vendor_dir = vendor
+
+    synced = agent.sync_bridge(True)
+    assert synced["changed"] is True and synced["restart_required"] is True
+    pending = agent.status()["bridge"]["restart_pending"]
+    assert pending["action"] == "sync" and pending["version"] == "2026.11.27"
+
+    agent2 = agent_mod.OneConnectAgent(
+        agent.config_dir, agent.data_dir, ha=ha, vendor_dir=vendor, registration_wait=0.1
+    )
+    agent2.set_enabled(True)
+    assert agent2.status()["bridge"]["restart_pending"]["action"] == "sync"
+    assert agent2.ack_restart() == {"ok": True, "cleared": True}
+    assert agent2.status()["bridge"]["restart_pending"] is None
 
 
 def test_integration_flow_creates_entry_with_lan_interface(tmp_path):

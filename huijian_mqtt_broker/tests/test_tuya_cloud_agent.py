@@ -330,6 +330,19 @@ def test_tuya_flow_wizard_submits_api_key_shows_qr_and_confirms_bind(tmp_path):
     agent, ha, config = build_env(tmp_path)
     entries_path = _drop_tuya_entries(config)
     calls = []
+    flow_state = {"step": "user"}
+
+    bind_form = {
+        "type": "form", "flow_id": "flow-tuya-1", "handler": "tuya_cloud_ha_bridge",
+        "step_id": "bind_gateway", "errors": {},
+        "data_schema": [{
+            "type": "qr_code", "name": "qr_code", "optional": True,
+            "selector": {"qr_code": {"data": "https://tuya.example/bind/abc"}},
+        }],
+        "description_placeholders": {
+            "device_id": "gw-123", "device_name": "慧尖虚拟网关",
+        },
+    }
 
     def fake_request(method, path, payload=None, *, timeout=None):
         calls.append((method, path, payload))
@@ -338,6 +351,16 @@ def test_tuya_flow_wizard_submits_api_key_shows_qr_and_confirms_bind(tmp_path):
         if method == "GET" and path == "/config/config_entries/flow_handlers":
             return ["tuya_cloud_ha_bridge"]
         if method == "POST" and path == "/config/config_entries/flow":
+            flow_state["step"] = "user"
+            return {
+                "type": "form", "flow_id": "flow-tuya-1", "handler": "tuya_cloud_ha_bridge",
+                "step_id": "user", "errors": {},
+                "data_schema": [{"type": "string", "name": "api_key", "required": True}],
+                "description_placeholders": {"guide_url": "https://tuya.ai"},
+            }
+        if method == "GET" and path == "/config/config_entries/flow/flow-tuya-1":
+            if flow_state["step"] == "bind_gateway":
+                return bind_form
             return {
                 "type": "form", "flow_id": "flow-tuya-1", "handler": "tuya_cloud_ha_bridge",
                 "step_id": "user", "errors": {},
@@ -346,17 +369,8 @@ def test_tuya_flow_wizard_submits_api_key_shows_qr_and_confirms_bind(tmp_path):
             }
         if method == "POST" and path == "/config/config_entries/flow/flow-tuya-1":
             if "api_key" in (payload or {}):
-                return {
-                    "type": "form", "flow_id": "flow-tuya-1", "handler": "tuya_cloud_ha_bridge",
-                    "step_id": "bind_gateway", "errors": {},
-                    "data_schema": [{
-                        "type": "qr_code", "name": "qr_code", "optional": True,
-                        "selector": {"qr_code": {"data": "https://tuya.example/bind/abc"}},
-                    }],
-                    "description_placeholders": {
-                        "device_id": "gw-123", "device_name": "慧尖虚拟网关",
-                    },
-                }
+                flow_state["step"] = "bind_gateway"
+                return bind_form
             # 空 user_input = 用户已扫码并点“提交绑定”
             current = json.loads(entries_path.read_text(encoding="utf-8"))
             current["data"]["entries"].append({
@@ -377,8 +391,23 @@ def test_tuya_flow_wizard_submits_api_key_shows_qr_and_confirms_bind(tmp_path):
     assert step2["qr_code"] == "https://tuya.example/bind/abc"
     assert step2["qr_available"] is True
     assert step2["placeholders"]["device_name"] == "慧尖虚拟网关"
-    key_call = [c for c in calls if c[1] == "/config/config_entries/flow/flow-tuya-1"][0]
+    key_call = [
+        c for c in calls
+        if c[0] == "POST" and c[1] == "/config/config_entries/flow/flow-tuya-1"
+    ][0]
     assert key_call[2] == {"api_key": "sk-AY-test-key"}
+
+    # 第一次响应在到达前端前丢失：重试时不能再次提交 api_key（HA 的
+    # bind_gateway 步不接受它），应读取当前 flow 并直接返回二维码。
+    resumed = agent.submit_tuya_api_key("flow-tuya-1", "sk-AY-test-key")
+    assert resumed["step"] == "bind_gateway"
+    assert resumed["qr_code"] == "https://tuya.example/bind/abc"
+    assert resumed.get("resumed") is True
+    post_payloads = [
+        c[2] for c in calls
+        if c[0] == "POST" and c[1] == "/config/config_entries/flow/flow-tuya-1"
+    ]
+    assert post_payloads == [{"api_key": "sk-AY-test-key"}]
 
     done = agent.confirm_tuya_bind("flow-tuya-1")
     assert done["created"] is True
@@ -409,6 +438,11 @@ def test_tuya_flow_errors_cancel_and_qr_shapes(tmp_path):
             return {"version": ha.version}
         if method == "GET" and path == "/config/config_entries/flow_handlers":
             return ["tuya_cloud_ha_bridge"]
+        if method == "GET" and path == "/config/config_entries/flow/flow-2":
+            return {
+                "type": "form", "flow_id": "flow-2", "step_id": "user",
+                "data_schema": [{"type": "string", "name": "api_key", "required": True}],
+            }
         if method == "DELETE":
             return {"message": "Flow aborted"}
         if method == "POST" and path == "/config/config_entries/flow":
@@ -433,6 +467,37 @@ def test_tuya_flow_errors_cancel_and_qr_shapes(tmp_path):
     assert agent_mod._find_qr_value({"type": "qr_code", "name": "qr_code", "config": {"data": "B"}}) == "B"
     assert agent_mod._find_qr_value({"type": "qr_code", "name": "qr_code", "data": "C"}) == "C"
     assert agent_mod._find_qr_value({"type": "string", "name": "api_key"}) is None
+
+
+def test_tuya_error_map_covers_mqtt_connection_failure():
+    text = agent_mod._tuya_error_text({"base": ["cannot_connect_mqtt"]})
+    assert "MQTT" in text and "网络" in text
+    assert "cannot_connect_mqtt" not in text
+
+
+def test_tuya_sync_restart_pending_survives_new_agent_and_ack_clears(tmp_path):
+    agent, ha, config = build_env(tmp_path)
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "manifest.json").write_text(
+        json.dumps({"domain": "tuya_cloud_ha_bridge", "version": "1.1.2"}),
+        encoding="utf-8",
+    )
+    (vendor / "hello.py").write_text("# patched\n", encoding="utf-8")
+    agent.vendor_dir = vendor
+
+    synced = agent.sync_bridge(True)
+    assert synced["changed"] is True and synced["restart_required"] is True
+    pending = agent.status()["bridge"]["restart_pending"]
+    assert pending["action"] == "sync" and pending["version"] == "1.1.2"
+
+    # 模拟浏览器刷新/新助手进程：待重启提示来自 data_dir 文件，不在 JS 内存里。
+    agent2 = agent_mod.TuyaCloudAgent(config, ha=ha, vendor_dir=vendor)
+    assert agent2.status()["bridge"]["restart_pending"]["action"] == "sync"
+
+    assert agent2.ack_restart() == {"ok": True, "cleared": True}
+    assert agent2.status()["bridge"]["restart_pending"] is None
+    assert agent2.ack_restart() == {"ok": True, "cleared": True}
 
 
 def test_status_and_start_tuya_report_not_loaded_until_restart(tmp_path):

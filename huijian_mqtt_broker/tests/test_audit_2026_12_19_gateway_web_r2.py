@@ -528,8 +528,12 @@ function hidden() { return els.roomEmpty.hidden; }
 
 
 def test_manual_refresh_toast_only_on_manual_failure():
-    assert 'onclick="refreshAll(true)"' in HTML, \
-        "手动刷新按钮没把 manual 标记传给 refreshAll（失败 toast 不会出现）"
+    # 页头刷新按当前页签分派：进 refreshActiveTab 后，首页/小程序路径
+    # 仍以 manual=true 调用 refreshAll，失败 toast 语义不变。
+    assert 'onclick="refreshActiveTab()"' in HTML, "页头刷新按钮必须走当前页签分派"
+    assert "function refreshActiveTab()" in JS
+    at = JS.index("function refreshActiveTab()")
+    assert "refreshAll(true)" in JS[at:at + 1800], "首页/小程序路径丢了 manual=true"
     harness = r"""
 let _refreshRoundBusy = false;
 const toasts = [];

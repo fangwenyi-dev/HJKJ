@@ -7,7 +7,14 @@
 /* 顶部主页签 */
 .top-tabs {
     display: flex;
-    flex-wrap: wrap;
+    /* 五页签均不换行：宽屏一行排开，窄屏横向滑动，绝不再把中文压成竖排。 */
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
     gap: 4px;
     width: fit-content;
     max-width: 100%;
@@ -20,6 +27,7 @@
     backdrop-filter: var(--glass-blur);
     -webkit-backdrop-filter: var(--glass-blur);
 }
+.top-tabs::-webkit-scrollbar { display: none; }
 .top-tab {
     display: inline-flex;
     align-items: center;
@@ -34,6 +42,9 @@
     font-weight: 600;
     cursor: pointer;
     transition: color .15s, background .15s, box-shadow .15s;
+    flex: 0 0 auto;
+    white-space: nowrap;
+    scroll-snap-align: start;
 }
 .top-tab:hover { color: var(--text-primary); background: rgba(255, 255, 255, .06); }
 .top-tab.active {
@@ -560,7 +571,15 @@ body.oc-modal-open { overflow: hidden; }
 
 @media (max-width: 640px) {
     .top-tabs { width: 100%; }
-    .top-tab { flex: 1 1 0; justify-content: center; padding: 9px 10px; }
+    /* 旧版 flex:1 + 无 nowrap 会把 5 个长标签压成 5 根竖条、顶栏高成两行。
+       现在保持整条横向滚动，标签不换行；点中的页签由 switchTab 滚入视野。 */
+    .top-tab {
+        min-height: 40px;
+        justify-content: center;
+        padding: 8px 12px;
+        font-size: 12.5px;
+    }
+    .top-tab-beta { font-size: 9px; padding: 1px 5px; }
     .oc-hero { padding: 16px; }
     .oc-card { padding: 14px; }
     .oc-title { font-size: 20px; }

@@ -39,6 +39,15 @@
         initialized: false,
     };
 
+    // 待重启标记由助手持久化在 data_dir（status.bridge.restart_pending），
+    // 不把任何凭据/状态写进浏览器存储。
+    function restartNoticeText(pending) {
+        if (!pending) return '';
+        var version = pending.version ? (' v' + pending.version) : '';
+        var action = pending.action === 'install' ? '已安装 Tuya Cloud HA Bridge' : '已同步 Tuya Cloud HA Bridge 内置补丁';
+        return action + version + '，需要完整重启 Home Assistant 才能加载新代码。';
+    }
+
     function esc(value) {
         return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
             return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
@@ -105,6 +114,9 @@
             S.status = status;
             var bridge = status.bridge || {};
             var entries = bridge.entries || [];
+            // HA 已加载 config flow handler，说明重启完成；清理安装瞬时标记。
+            if (bridge.config_flow_ready === true) S.justInstalled = false;
+            S.restartNotice = restartNoticeText(bridge.restart_pending);
             if (status.ha_version_ok && bridge.installed && entries.length) {
                 try {
                     S.openers = await request('openers', { timeout: 25000 });
@@ -134,7 +146,6 @@
                var result = await request('install', { method: 'POST', body: { confirm: true }, timeout: 60000 });
                S.installConfirm = false;
                S.justInstalled = true;
-               S.restartNotice = '已安装 Tuya Cloud HA Bridge v' + (result.version || '') + '，请重启 Home Assistant 让新代码生效';
                S.modal = null;
             S.modalBusy = false;
             toast('已安装 Tuya Cloud HA Bridge v' + (result.version || '') + '，请重启 Home Assistant', 'ok');
@@ -158,10 +169,8 @@
                var result = await request('bridge/sync', { method: 'POST', body: { confirm: true }, timeout: 60000 });
                S.syncConfirm = false;
                if (result.changed === false) {
-                   S.restartNotice = '';
                    toast('Tuya Cloud HA Bridge 已是内置快照版本，无需同步', 'ok');
                } else {
-                   S.restartNotice = '已同步 Tuya Cloud HA Bridge v' + (result.version || '') + ' 内置补丁，请重启 Home Assistant 让新代码生效';
                    toast('已同步内置 Tuya Bridge 补丁，请重启 Home Assistant', 'ok');
                }
                S.modal = null;
@@ -177,8 +186,27 @@
            }
        }
 
+       async function ackRestartNotice() {
+           if (S.loading) return;
+           try {
+               await request('bridge/restart-ack', { method: 'POST', body: {}, timeout: 10000 });
+               await refresh();
+               toast('已清除重启提示；请确认 HA 已完整重启并加载新版本', 'ok');
+           } catch (e) {
+               toast(e.message || String(e), 'err');
+           }
+       }
+
        async function openAddIntegration() {
         if (S.busy || S.modalBusy) return;
+        if (!S.status || !S.status.bridge || !S.status.bridge.installed) {
+            toast('请先安装 Tuya Cloud HA Bridge', 'warn');
+            return;
+        }
+        if ((S.status.bridge.entries || []).length) {
+            toast('虚拟网关已创建，无需重复添加；请到涂鸦 App 的网关面板添加子设备', 'warn');
+            return;
+        }
         S.lastFocus = document.activeElement;
         S.busy = true;
         S.modal = 'add-integration';
@@ -351,7 +379,10 @@
                         '<div class="oc-btnrow"><button class="btn btn-primary btn-sm" data-ty-action="open-sync"' + ((S.busy || S.loading) ? ' disabled' : '') +
                         '>同步内置补丁…</button></div></div>'
                     : '') +
-                (S.restartNotice ? '<div class="oc-warn">' + esc(S.restartNotice) + '</div>' : '') +
+                (S.restartNotice
+                    ? '<div class="oc-warn"><b>等待重启 Home Assistant</b>：' + esc(S.restartNotice) +
+                        '<div class="oc-btnrow"><button class="btn btn-ghost btn-sm" data-ty-action="clear-restart">我已重启 HA，清除提示</button></div></div>'
+                    : '') +
                 '</div>';
     }
 
@@ -656,7 +687,9 @@
                 '<p class="oc-hint">API Key 只用于本次 HA 配置流程转发，本页不保存、不写日志；后续绑定/连接由 HA 的 Tuya Cloud HA Bridge 集成处理。</p>';
             footer = '' +
                 '<button class="btn btn-ghost btn-sm" data-ty-action="close-modal">完成</button>' +
-                '<button class="btn btn-primary btn-sm" data-ty-action="add-integration">一键添加 Tuya Cloud HA Bridge 集成…</button>';
+                (((S.status && S.status.bridge && S.status.bridge.entries) || []).length
+                    ? ''
+                    : '<button class="btn btn-primary btn-sm" data-ty-action="add-integration">一键添加 Tuya Cloud HA Bridge 集成…</button>');
         }
 
         host.innerHTML = '' +
@@ -732,6 +765,9 @@
         if (!target) return;
         var action = target.getAttribute('data-ty-action');
         if (action === 'refresh') refresh();
+        else if (action === 'clear-restart') {
+            ackRestartNotice();
+        }
         else if (action === 'install') openModal('install');
         else if (action === 'open-sync') openModal('sync');
         else if (action === 'open-setup') openModal('setup');

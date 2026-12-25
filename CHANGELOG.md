@@ -3,6 +3,77 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.7.4] - 2026-12-25 · 全量 Web 审计修复批（Apple 配对二维码 / 高级管理 / 全局入口 / 设备回滚 / 自适应卡片）
+
+- **Apple Home 配对二维码始终不返回（Web 显示“HA 暂未返回二维码图像”）**
+  - 根因：HA 2026.12 HomeKit QR 视图直接校验原始 `request.query_string`（`entry-secret`），
+    而 Supervisor 的 `/core/api` 代理会把裸 query 重编码成 `entry-secret=`，HA 返回 401，
+    Supervisor 重试后 502，原 `_fetch_qr_data_url()` 把异常吞掉返回 None。
+  - 修复：host_network 加载项先在本地直连 `http://127.0.0.1:8123`、
+    `http://homeassistant:8123` 的 `/api/homekit/pairingqr?...`（无 Authorization；
+    端点本身 `requires_auth=False`），最后才回退旧 Supervisor 代理；响应体是 SVG
+    但 Content-Type 非标准时也能识别。二维码仍是 HA 原始 SVG 的 data URL，页面本地显示。
+    失败时返回脱敏 `qr_error`（只含候选来源/HTTP 状态，不含 entry-secret）。
+- **Apple Home「编辑过滤与模式」卡在 climate 步骤**：HA 2026.12 的真实 schema 用
+  `selector.select` 且没有 `type`，原 `_normalise_options()` 丢弃全部字段。现支持
+  `selector.select/boolean/number/text`；前端可正常渲染、按类型回填/提交；若步骤
+  确实没有任何可渲染字段，明确提示并禁用保存，不再空提交 `{}`。
+- **Apple「重发配对通知」对 UI 创建的桥是空操作**：`homekit.reload` 只对存在 YAML
+  `homekit:` 时生效；改为 `POST /config/config_entries/entry/{entry_id}/reload` 后再等通知。
+- **Apple 改名后主标题/再次预填仍是旧名**：展示名优先取带 `:port` 的条目 title 名称段，
+  `data.name` 作为 `hap_name`；改完立即反映。
+- **Apple include 步骤提示与 HA 语义相反**：明确提示“某域一个都不勾 = 该域全部包含”。
+- **Apple 通知读取失败与“无通知”混淆**：WS 失败在 status 返回 `pairing_error`、
+  refresh 返回可读 502；正常读到空列表仍按原逻辑提示“可能已配对/通知已清除”。
+- **Apple YAML 条目边界**：`source=import` 的条目不再允许 Web 改名/解除配对/删除/
+  编辑过滤（均返回 409 `yaml_managed`），页面显示“YAML 管理”并指引去 YAML 修改。
+- **Apple 按实体过滤时状态卡同步域误报未读取**：状态返回 `effective_domains`
+  （include_domains ∪ include_entities 的域），页面按有效域展示、cover 徽标同源。
+- **页头「检查更新」在默认/华为/涂鸦/Apple 页签点击无反应**：更新卡在微信小程序
+  面板内，点击后先切到该页签并滚入视口；无卡片时给出明确错误。
+- **页头「刷新」只刷首页**：改为 `refreshActiveTab()`，按当前页签调
+  HuaweiLife/TuyaLife/AppleHome.refresh；微信/首页仍走 refreshAll(true)。
+- **华为页 9MXO 空调可能点“开”变“关机”**：`on_mode` 不再取 `off`；从支持的模式里
+  按 cool/heat/heat_cool/auto/dry/fan_only 优先级取，只支持 off 时拒绝映射并提示。
+- **设备控制失败后显示不回滚 / 下一次点击按错状态**：
+  - 位置失败回滚走 force 刷新，忽略滑块仍聚焦的交互保护；速度/力度失败同样强制刷新；
+  - HA 媒体/空调乐观状态失败时作废受影响卡片缓存，强制按服务端真值重绘并刷新详情。
+- **离线窗帘卡误显示已开/已关**：离线统一显示“不可用”，进度条清零，不拿最后位置
+  或 `d.on=false` 冒充开合状态。
+- **Bridge 安装/同步后的重启提醒不可靠**：
+  - 同步/安装成功后的“必须重启 HA”由助手写入 data_dir 的 pending 标记，并在
+    `status.bridge.restart_pending` 暴露；刷新/换浏览器仍可见，直到用户点
+    “我已重启 HA，清除提示”（POST `/bridge/restart-ack` 清除）；Tuya 页不写任何
+    浏览器存储；
+  - `config_flow_ready=true` 后清掉 `justInstalled`，页内刷新不再一边可用一边说
+    “需要重启”；
+  - 同时把 OneConnect 与涂鸦“操作完成后结果卡/错误横幅/配对刷新错误”的遗留状态
+    一并修正（`lastResult` 失效、`modalError` 在配对弹窗所有分支可见、2OY9 提示
+    改回实际支持速度/力度/电量）。
+- **其他审计项**：新增 10999/11000/11001 三个助手端口到 WS 保留端口（含四份
+  文案/测试）；OneConnect 安装/同步补 enabled 风险开关门禁；Tuya 补
+  `cannot_connect_mqtt` 中文；Tuya 已配置后向导不再给必然 409 的“一键添加”按钮；
+  Tuya API Key→二维码前后端/nginx 超时统一（150s > 前端 120s > 后端 90s），
+  提交前 GET flow 幂等校验，避免超时重试把 api_key 投到 bind_gateway。
+- **自适应卡片尺寸**：
+  - 开窗器网格去掉 4/3/2 列写死，改 `repeat(auto-fill, minmax(min(250px,100%),1fr))`：
+    1590 桌面自动 5 列（约 297px，原 374px），1280 4 列、1024 3 列、768 2 列、
+    手机保持 2 列，不再随旧右栏留下的大卡片漂移；
+  - 媒体条不再 `grid-column: 1/-1` 横贯整行，与空调卡统一占 2 个自适应基列
+    （1590 下均为 373px）；媒体内部改为“信息+控制 / 进度条”紧凑两行，音量仍可
+    在设备详情面板调节；
+  - 手机平台顶栏从 `flex-wrap + flex:1` 的竖排挤压改为单行横向滚动（`nowrap` +
+    `overflow-x:auto` + 隐藏滚动条），高度从多行压到一行，切页签自动把选中的
+    tab 滚入可视区；
+  - 新增 `test_v274_adaptive_layout.py` 契约测试，并用 1590/1280/1024/768/390
+    多宽度渲染核对无横向溢出。
+- **验证**：真实 HA 金标 **PASS 26 / FAIL 0**（dry+real，`--no-tts` 标准口径，
+  免检 0 条）；网关全量 **2563 passed / 17 failed**（17 条为既有 Windows 环境基线）；
+  语音全量 **3534 passed / 9 skipped**；`node --check`、`py_compile`、`compileall`、
+  `bash -n run.sh`、CI 范围 `ruff`、`git diff --check` 通过；本地浏览器 1920/1590/
+  1440/1280/1024/768/390/360 宽度渲染无横向溢出。新增 Apple 专项、Web 审计
+  node 真跑和自适应布局回归测试。
+
 ## [2.7.3] - 2026-12-25 · 修复 Apple Home 高级管理按钮看起来被截断
 
 - **现象**：Apple Home 已有桥卡片的高级管理按钮显示成

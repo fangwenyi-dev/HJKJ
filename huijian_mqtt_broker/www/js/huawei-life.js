@@ -40,9 +40,19 @@
         interfaceOptions: [],
         interfaceValue: '',
         justInstalled: false,
+        restartNotice: '',
         lastFocus: null,
         initialized: false,
     };
+
+    // 待重启标记由助手持久化在 data_dir（status.bridge.restart_pending），
+    // 任何浏览器/页签刷新后都能看到，不依赖 localStorage。
+    function restartNoticeText(pending) {
+        if (!pending) return '';
+        var version = pending.version ? (' v' + pending.version) : '';
+        var action = pending.action === 'install' ? '已安装 OneConnect Bridge' : '已同步内置 OneConnect Bridge 补丁';
+        return action + version + '，需要完整重启 Home Assistant 才能加载新代码。';
+    }
 
     function esc(value) {
         return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
@@ -148,7 +158,7 @@
 
     function modelOptionsHtml() {
         var models = modelModels();
-        var hint = '<div class="oc-hint">多服务 OEM 物模型（2R8R / 2QKP）已下架。2OY9 杜亚外开窗以 02C 开窗器类目暴露：自动补 virtual switch / mode / travel（不显示电池/速度/力度），解锁 H5 控制面板；9MY5 仍是最稳的帘类兜底。</div>';
+        var hint = '<div class="oc-hint">多服务 OEM 物模型（2R8R / 2QKP）已下架。2OY9 杜亚外开窗以 02C 开窗器类目暴露：自动补 virtual switch / mode / travel，解锁 H5 控制面板；有对应实体时还会映射 10 档速度/力度与电池电量。9MY5 仍是最稳的帘类兜底。</div>';
         var travelRow = '';
         if (S.model === '2OY9') {
             travelRow = '<label class="oc-select-row oc-travel-row">H5 行程参数' +
@@ -213,6 +223,12 @@
         try {
             var status = await request('status', { timeout: 25000 });
             S.status = status;
+            // handler 已加载说明 HA 的重启已完成；清掉安装时的瞬时标记，
+            // 否则页内"刷新"仍会把"需要重启"钉在文案里直到 F5。
+            if (status.bridge && status.bridge.config_flow_ready === true) {
+                S.justInstalled = false;
+            }
+            S.restartNotice = restartNoticeText(status.bridge && status.bridge.restart_pending);
             var models = status.models || [];
             var modelStillThere = models.some(function (m) { return m.id === S.model; });
             if (!modelStillThere) S.model = (models[0] && models[0].id) || '9MY5';
@@ -295,6 +311,11 @@
         render();
         try {
             await request('reload', { method: 'POST', body: { entry_id: gateway.entry_id }, timeout: 130000 });
+            // 重载成功后旧的"注册待确认/再试一次"结果卡已经过期；
+            // 继续挂着会把上一次失败长期摆在当前网关上方。
+            if (S.lastResult && (!S.lastResult.entry_id || S.lastResult.entry_id === gateway.entry_id)) {
+                S.lastResult = null;
+            }
             toast('已触达「重载子设备配置」；请稍候在华为智慧生活查看', 'ok');
         } catch (e) {
             toast(e.message || String(e), 'err');
@@ -302,6 +323,19 @@
             S.busy = false;
             await refresh();
         }
+    }
+
+    async function ackRestartNotice() {
+        if (S.busy) return;
+        S.busy = true;
+        render();
+        try {
+            await request('bridge/restart-ack', { method: 'POST', body: {}, timeout: 10000 });
+            await refresh();
+            toast('已清除重启提示；请确认 HA 已完整重启并加载新版本', 'ok');
+        } catch (e) {
+            toast(e.message || String(e), 'err');
+        } finally { S.busy = false; render(); }
     }
 
     async function confirmSave() {
@@ -617,6 +651,10 @@
                         '<div class="oc-btnrow"><button class="btn btn-primary btn-sm" data-oc-action="sync-bridge"' + (S.busy ? ' disabled' : '') +
                         '>同步内置 Bridge 补丁…</button></div></div>'
                     : '') +
+                (S.restartNotice
+                    ? '<div class="oc-warn"><b>等待重启 Home Assistant</b>：' + esc(S.restartNotice) +
+                        '<div class="oc-btnrow"><button class="btn btn-ghost btn-sm" data-oc-action="clear-restart">我已重启 HA，清除提示</button></div></div>'
+                    : '') +
             '</div>';
     }
 
@@ -742,6 +780,8 @@
     function resultCardHtml() {
         var result = S.lastResult;
         if (!result) return '';
+        var currentGateway = selectedGateway();
+        if (result.entry_id && currentGateway && result.entry_id !== currentGateway.entry_id) return '';
         var ok = result.ok === true;
         var added = result.added || [];
         var notes = result.notifications || [];
@@ -1179,15 +1219,15 @@
                 body = '<div class="oc-loading"><span class="oc-spinner"></span>正在读取 OneConnect 配对状态…</div>';
                 footer = '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal" disabled>取消</button>';
             } else if (!pairingEntries.length) {
-                body = modalResultBanner() +
+                body = modalResultBanner() + errorHtml +
                     '<p class="oc-p">还没有添加 OneConnect Bridge 父网关。关闭本弹窗后，在主页点「一键添加 OneConnect Bridge 集成…」' +
                         '即可在本页完成创建和网卡选择，无需去 HA 设置页搜索集成。</p>';
                 footer = '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal">完成</button>';
             } else if (!pairingGateway) {
-                body = modalResultBanner() + '<p class="oc-p">请先在主页选中一个父网关。</p>';
+                body = modalResultBanner() + errorHtml + '<p class="oc-p">请先在主页选中一个父网关。</p>';
                 footer = '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal">完成</button>';
             } else if (pairingGateway.pairing && pairingGateway.pairing.pin) {
-                body = modalResultBanner() +
+                body = modalResultBanner() + errorHtml +
                     '<p class="oc-p">检测到已添加父网关 <b>' + esc(pairingGateway.serial || pairingGateway.title) + '</b>，' +
                         '无需再添加集成。配对 PIN 已从 HA 通知读取：</p>' +
                     '<div class="oc-warn"><b>配对 PIN：</b><code class="oc-pairing-pin">' +
@@ -1202,17 +1242,17 @@
                         ? '<button class="btn btn-primary btn-sm" data-oc-action="regen-pairing">重新生成配对 PIN…</button>'
                         : '');
             } else if (pairingGateway.online === true) {
-                body = modalResultBanner() +
+                body = modalResultBanner() + errorHtml +
                     '<p class="oc-p">检测到父网关 <b>' + esc(pairingGateway.serial || pairingGateway.title) + '</b> 已在线，集成已添加，无需再次添加或重新配对。</p>' +
                     '<p class="oc-hint">直接到华为智慧生活 App 查看网关/设备，或回到本页刷新子设备并继续映射开窗器。</p>';
                 footer = '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal">完成</button>';
             } else {
-                body = modalResultBanner() +
+                body = modalResultBanner() + errorHtml +
                     '<p class="oc-p">已检测到父网关 <b>' + esc(pairingGateway.serial || pairingGateway.title) + '</b>，' +
                         '但当前没有读到配对 PIN 通知（可能已配对、通知已过期，或 HA 尚未生成新 PIN）。</p>' +
                     pairingStepsHtml(false, true) +
                     '<p class="oc-hint">配对需要手机与 HA 主机在同一 IPv4 局域网，且 HA 主机 UDP 5683 空闲、允许组播。' +
-                        '如尚未配对，点「重新生成配对 PIN…」会重载该父网关并发起新的配对。</p>' + errorHtml;
+                        '如尚未配对，点「重新生成配对 PIN…」会重载该父网关并发起新的配对。</p>';
                 footer = '' +
                     '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal">完成</button>' +
                     '<button class="btn btn-ghost btn-sm" data-oc-action="refresh-pairing">刷新配对 PIN</button>' +
@@ -1443,6 +1483,9 @@
         if (!target) return;
         var action = target.getAttribute('data-oc-action');
         if (action === 'refresh') refresh();
+        else if (action === 'clear-restart') {
+            ackRestartNotice();
+        }
         else if (action === 'install') openModal('install');
         else if (action === 'sync-bridge') openModal('sync-bridge');
         else if (action === 'add-integration') openAddIntegration();
@@ -1470,6 +1513,7 @@
             S.selectedEntryId = target.value;
             S.selected.clear();
             S.haSelected.clear();
+            S.lastResult = null;
             render();
         } else if (kind === 'select') {
             var entityId = target.getAttribute('data-entity-id');
@@ -1571,7 +1615,19 @@
             el.classList.toggle('active', active);
             el.setAttribute('aria-selected', active ? 'true' : 'false');
         });
-        if (isHuawei && !S.status && !S.loading) refresh();
+        // 窄屏顶栏变成单行横向滚动后，把刚选中的页签滚到可见区域；
+        // 宽屏不溢出时不调用，避免无谓的整页滚动。
+        var tabsBar = document.getElementById('topTabs');
+        var activeTab = tabsBar ? tabsBar.querySelector('.top-tab.active') : null;
+        if (tabsBar && activeTab && tabsBar.scrollWidth > tabsBar.clientWidth + 1
+                && typeof activeTab.scrollIntoView === 'function') {
+            try {
+                activeTab.scrollIntoView({block: 'nearest', inline: 'center', behavior: 'smooth'});
+            } catch (e) {
+                try { activeTab.scrollIntoView(); } catch (e2) { /* 老浏览器忽略 */ }
+            }
+        }
+        if (isHuawei && !S.loading) refresh();
         if (isTuya && window.TuyaLife && typeof window.TuyaLife.refresh === 'function') {
             try { window.TuyaLife.refresh(); } catch (e) { /* 涂鸦助手不可用时保留页内错误提示 */ }
         }

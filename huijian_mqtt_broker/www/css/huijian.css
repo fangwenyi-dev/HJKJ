@@ -1435,8 +1435,12 @@ body.sheet-locked { overflow: hidden; }
 /* 单一设备网格：每台网关的 devices-<entryId> 在网格内做 display:contents，
    设备卡片因此跨网关排进同一个房间网格；旧 id 容器仍保留，刷新/状态更新照旧。 */
 .room-grid {
-    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 12px; margin-top: 0 !important;
+    /* v2.7.4：右栏迁出后主区已铺满，卡片宽度交给容器自身决定。
+       250px 起自适应：1590 桌面（内容约 1527px）正好 5 列，1280 宽 4 列，
+       再窄自动降列；手机端保持 2 列。不再写死 4/3/2 列数。 */
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr));
+    gap: 10px; margin-top: 0 !important;
 }
 .room-grid > * { min-width: 0; }
 .room-grid > .device-list { display: contents; margin-top: 0; }
@@ -1479,11 +1483,7 @@ body.sheet-locked { overflow: hidden; }
 .gw-sheet-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
 .gw-sheet-actions .btn { min-height: 42px; justify-content: center; }
 
-@media (max-width: 1450px) {
-    .room-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
 @media (max-width: 980px) {
-    .room-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .room-bar { align-items: flex-start; flex-direction: column; gap: 4px; }
     .room-note { padding-left: 6px; }
     .room-head { align-items: flex-start; flex-direction: column; }
@@ -1689,15 +1689,10 @@ body.is-scrolling .star-bg div { animation-play-state: paused !important; }
    特异性，否则房间网格会被 auto-fill 覆盖（本地 1600 实测会变 5 列）。 */
 #roomDeviceGrid {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 12px;
+    /* 同一套自适应规则；用 id 收口覆盖上面旧 .device-list 的 auto-fill。 */
+    grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr));
+    gap: 10px;
     margin-top: 0 !important;
-}
-@media (max-width: 1450px) {
-    #roomDeviceGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-@media (max-width: 980px) {
-    #roomDeviceGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
     #roomDeviceGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

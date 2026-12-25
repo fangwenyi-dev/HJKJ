@@ -1380,3 +1380,43 @@
     .ha-detail-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .ha-info-row { font-size: 11px; }
 }
+
+/* ==========================================================================
+   v2.7.4 · 自适应卡片尺寸收口
+   根因：右栏小程序信息迁出后主区变宽，开窗器网格却还写死 4 列；媒体条
+   又强制 `grid-column: 1 / -1` 吃满整行，而空调只跨 2 列——同屏卡片尺度
+   失去比例。这里统一为：
+   - 小卡（灯/开关/感应器/按钮/窗帘等）占 1 个自适应基列；
+   - 空调与媒体都占 2 个基列，成为同一级「大卡」，宽度保持一致；
+   - 媒体卡内部改用紧凑两行布局（信息+控制 / 进度），不再依赖整行宽度；
+     音量仍可在设备详情面板调节。手机端沿用全宽两列规则，不缩成小方块。
+   ========================================================================== */
+.device-item.ha-media-row {
+    grid-column: span 2;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    grid-template-areas:
+        "dot ico info ctl"
+        "dot ico mid mid";
+    row-gap: 7px;
+    column-gap: 10px;
+    align-items: center;
+    padding: 11px 13px;
+    border-radius: 18px;
+}
+.ha-media-row .dev-dot { grid-area: dot; }
+.ha-media-row .hmr-ico { grid-area: ico; }
+.ha-media-row .hmr-info { grid-area: info; }
+.ha-media-row .hmr-mid { grid-area: mid; }
+.ha-media-row .hmr-ctl { grid-area: ctl; }
+.ha-media-row .hmr-vol { grid-area: vol; display: none; }
+
+/* 手机端：媒体组仍是满宽（基网格 2 列时 span 2）；保留原有缩放与时间隐藏。 */
+@media (max-width: 640px) {
+    .device-item.ha-media-row {
+        padding: 11px 12px;
+        border-radius: 16px;
+    }
+    .hmr-ctl { gap: 5px; }
+    .hmr-btn { width: 24px; height: 24px; }
+    .hmr-play { width: 28px; height: 28px; }
+}

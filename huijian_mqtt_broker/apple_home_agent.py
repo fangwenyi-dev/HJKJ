@@ -10,7 +10,8 @@
   * 通过 HA WebSocket ``persistent_notification/get`` 读取 HomeKit Pairing
     持久通知，解析 8 位配对 PIN 与二维码，并将二维码 SVG 以 data URL 回传
     给页面本地展示（不把 secret 写日志/落盘）；
-  * 对已有桥可在用户点击后调用 ``homekit.reload`` 重发未配对通知。
+  * 对已有桥可在用户点击后重载对应 config entry 以重发未配对通知
+    （``homekit.reload`` 服务只对 YAML 配置生效）。
 
 不做：不直接控制 HomeKit/HAP；Apple 家庭 App 扫码与添加配件必须在 iPhone/iPad
 上完成；不持久化 secret/二维码。
@@ -36,7 +37,7 @@ from pathlib import Path
 from typing import Any
 from urllib import error as urlerror
 from urllib import request as urlrequest
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 LOGGER = logging.getLogger("huijian.apple_home")
 
@@ -48,6 +49,13 @@ DEFAULT_HTTP_PORT = 11001
 DEFAULT_HA_API = "http://supervisor/core/api"
 COVER_FEATURE_SET_POSITION = 4
 MAX_BODY_BYTES = 64 * 1024
+# 加载项是 host_network：Supervisor 的 /core/api 代理会把配对二维码 URL 里的
+# 裸 query key（entry-secret）重编码成 entry-secret=，HA 2026.12.x 的
+# HomeKitPairingQRView 要求原样 query_string，因此先直连 HA Core。
+_SUPERVISOR_DIRECT_BASES = (
+    ("http://127.0.0.1:8123", "直连 127.0.0.1:8123"),
+    ("http://homeassistant:8123", "直连 homeassistant:8123"),
+)
 
 # 页面展示用中文名；未收录的域名用 HA 返回的英文标签兜底。
 DOMAIN_LABELS = {
@@ -135,6 +143,22 @@ def read_json_with_retry(path: Path) -> Any:
     raise AgentError(f"读取 {path.name} 失败：{last_error}", 500, "storage_read_failed")
 
 
+def _option_pairs(raw_options: Any) -> list[tuple[str, str]]:
+    """解析 HA selector / options 的多种选项形状，返回 (value, label)。"""
+    pairs: list[tuple[str, str]] = []
+    if isinstance(raw_options, dict):
+        pairs = [(str(key), str(value)) for key, value in raw_options.items()]
+    elif isinstance(raw_options, (list, tuple)):
+        for item in raw_options:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                pairs.append((str(item[0]), str(item[1])))
+            elif isinstance(item, dict) and item.get("value") is not None:
+                pairs.append((str(item["value"]), str(item.get("label") or item["value"])))
+            elif isinstance(item, str):
+                pairs.append((item, item))
+    return pairs
+
+
 def _extract_domains(schema: Any, field_name: str = "include_domains") -> tuple[list[dict[str, str]], list[str]]:
     """从 HomeKit config flow 的 data_schema 里取 include_domains 多选项与默认值。"""
     options: list[dict[str, str]] = []
@@ -144,18 +168,7 @@ def _extract_domains(schema: Any, field_name: str = "include_domains") -> tuple[
     for field in schema:
         if not isinstance(field, dict) or field.get("name") != field_name:
             continue
-        raw_options = field.get("options")
-        pairs: list[tuple[str, str]] = []
-        if isinstance(raw_options, dict):
-            pairs = [(str(k), str(v)) for k, v in raw_options.items()]
-        elif isinstance(raw_options, list):
-            for item in raw_options:
-                if isinstance(item, (list, tuple)) and len(item) >= 2:
-                    pairs.append((str(item[0]), str(item[1])))
-                elif isinstance(item, dict) and item.get("value") is not None:
-                    pairs.append((str(item["value"]), str(item.get("label") or item["value"])))
-                elif isinstance(item, str):
-                    pairs.append((item, item))
+        pairs = _option_pairs(field.get("options"))
         options = [
             {"value": value, "label": DOMAIN_LABELS.get(value, label or value)}
             for value, label in pairs
@@ -168,7 +181,12 @@ def _extract_domains(schema: Any, field_name: str = "include_domains") -> tuple[
 
 
 def _normalise_options(schema: Any) -> list[dict[str, Any]]:
-    """把 HomeKit options flow 的表单字段规整成前端可渲染的结构。"""
+    """把 HomeKit options flow 的表单字段规整成前端可渲染的结构。
+
+    HA 2026.12.x 的 options flow 字段是 selector 序列化形状
+    （``{"name": ..., "selector": {"select": {...}}, "required": True}``，没有
+    顶层 ``type``）；旧版显式 ``type`` 形状保持兼容。
+    """
     fields: list[dict[str, Any]] = []
     if not isinstance(schema, list):
         return fields
@@ -178,44 +196,106 @@ def _normalise_options(schema: Any) -> list[dict[str, Any]]:
         name = field.get("name")
         if not isinstance(name, str) or not name:
             continue
-        if "selector" in field and isinstance(field["selector"], dict):
-            selector = field["selector"]
-            if isinstance(selector.get("entity"), dict):
-                config = selector["entity"]
-                entities = config.get("include_entities") or []
-                options = [
-                    {"value": str(entity), "label": str(entity)}
-                    for entity in entities
-                    if isinstance(entity, str)
-                ]
-                multiple = bool(config.get("multiple"))
-                default = field.get("default")
-                fields.append(
-                    {
-                        "name": name,
-                        "type": "entity",
-                        "multiple": multiple,
-                        "options": options,
-                        "default": default if default is not None else ([] if multiple else ""),
-                        "required": bool(field.get("required", False)),
-                        "optional": bool(field.get("optional", False)),
-                    }
-                )
-                continue
+        required = bool(field.get("required", False))
+        optional = bool(field.get("optional", False))
+        raw_default = field.get("default")
+
+        selector_type = ""
+        selector_config: dict[str, Any] = {}
+        selector = field.get("selector")
+        if isinstance(selector, dict):
+            for key, value in selector.items():
+                if isinstance(key, str):
+                    selector_type = key
+                    selector_config = value if isinstance(value, dict) else {}
+                    break
+
+        if selector_type == "entity":
+            entities = selector_config.get("include_entities") or []
+            options = [
+                {"value": str(entity), "label": str(entity)}
+                for entity in entities
+                if isinstance(entity, str)
+            ]
+            multiple = bool(selector_config.get("multiple"))
+            fields.append(
+                {
+                    "name": name,
+                    "type": "entity",
+                    "multiple": multiple,
+                    "options": options,
+                    "default": raw_default if raw_default is not None else ([] if multiple else ""),
+                    "required": required,
+                    "optional": optional,
+                }
+            )
+            continue
+
+        if selector_type == "select":
+            multiple = bool(selector_config.get("multiple"))
+            pairs = _option_pairs(selector_config.get("options"))
+            fields.append(
+                {
+                    "name": name,
+                    "type": "multi_select" if multiple else "select",
+                    "multiple": multiple,
+                    "options": [{"value": value, "label": label or value} for value, label in pairs],
+                    "default": raw_default if raw_default is not None else ([] if multiple else ""),
+                    "required": required,
+                    "optional": optional,
+                }
+            )
+            continue
+
+        if selector_type == "boolean":
+            fields.append(
+                {
+                    "name": name,
+                    "type": "boolean",
+                    "default": raw_default if isinstance(raw_default, bool) else False,
+                    "required": required,
+                    "optional": optional,
+                }
+            )
+            continue
+
+        if selector_type == "number":
+            entry: dict[str, Any] = {
+                "name": name,
+                "type": "number",
+                "default": (
+                    raw_default
+                    if isinstance(raw_default, (int, float)) and not isinstance(raw_default, bool)
+                    else None
+                ),
+                "required": required,
+                "optional": optional,
+            }
+            for key in ("min", "max", "step", "unit_of_measurement", "mode"):
+                if key in selector_config:
+                    entry[key] = selector_config[key]
+            fields.append(entry)
+            continue
+
+        if selector_type == "text":
+            entry = {
+                "name": name,
+                "type": "text",
+                "default": raw_default if raw_default is not None else "",
+                "multiline": bool(selector_config.get("multiline")),
+                "required": required,
+                "optional": optional,
+            }
+            input_type = selector_config.get("type")
+            if isinstance(input_type, str) and input_type:
+                entry["input_type"] = input_type
+            fields.append(entry)
+            continue
+
+        # 旧版 / 非 selector 形状：显式 type。
         field_type = str(field.get("type") or "")
         if field_type in ("select", "multi_select"):
-            raw_options = field.get("options")
-            pairs: list[tuple[str, str]] = []
-            if isinstance(raw_options, dict):
-                pairs = [(str(key), str(value)) for key, value in raw_options.items()]
-            elif isinstance(raw_options, list):
-                for item in raw_options:
-                    if isinstance(item, (list, tuple)) and len(item) >= 2:
-                        pairs.append((str(item[0]), str(item[1])))
-                    elif isinstance(item, dict) and item.get("value") is not None:
-                        pairs.append((str(item["value"]), str(item.get("label") or item["value"])))
-                    elif isinstance(item, str):
-                        pairs.append((item, item))
+            pairs = _option_pairs(field.get("options"))
             if name == "domains":
                 pairs = [
                     (value, DOMAIN_LABELS.get(value, label or value))
@@ -227,8 +307,8 @@ def _normalise_options(schema: Any) -> list[dict[str, Any]]:
                     "type": field_type,
                     "options": [{"value": value, "label": label or value} for value, label in pairs],
                     "default": field.get("default", [] if field_type == "multi_select" else ""),
-                    "required": bool(field.get("required", False)),
-                    "optional": bool(field.get("optional", False)),
+                    "required": required,
+                    "optional": optional,
                 }
             )
         elif field_type in ("string", "text"):
@@ -237,10 +317,36 @@ def _normalise_options(schema: Any) -> list[dict[str, Any]]:
                     "name": name,
                     "type": field_type,
                     "default": field.get("default") or "",
-                    "required": bool(field.get("required", False)),
-                    "optional": bool(field.get("optional", False)),
+                    "required": required,
+                    "optional": optional,
                 }
             )
+        elif field_type == "boolean":
+            fields.append(
+                {
+                    "name": name,
+                    "type": "boolean",
+                    "default": raw_default if isinstance(raw_default, bool) else False,
+                    "required": required,
+                    "optional": optional,
+                }
+            )
+        elif field_type == "number":
+            entry = {
+                "name": name,
+                "type": "number",
+                "default": (
+                    raw_default
+                    if isinstance(raw_default, (int, float)) and not isinstance(raw_default, bool)
+                    else None
+                ),
+                "required": required,
+                "optional": optional,
+            }
+            for key in ("min", "max", "step", "unit_of_measurement", "mode"):
+                if key in field:
+                    entry[key] = field[key]
+            fields.append(entry)
     return fields
 
 
@@ -508,6 +614,8 @@ class AppleHomeAgent:
         self.ha = ha or HAClient(DEFAULT_HA_API, os.environ.get("SUPERVISOR_TOKEN", ""))
         self.timeout = timeout
         self._lock = threading.RLock()
+        # 最近一次二维码抓取的脱敏诊断（只含候选来源与错误类别，不含 URL/secret）。
+        self._last_qr_error: str | None = None
 
     # ---- HA facts ------------------------------------------------------
 
@@ -582,6 +690,7 @@ class AppleHomeAgent:
             file_entry = file_entries.get(entry_id, {})
             runtime_entry = runtime_entries.get(entry_id, {})
             title = str(runtime_entry.get("title") or file_entry.get("title") or "HASS Bridge")
+            source = str(runtime_entry.get("source") or file_entry.get("source") or "")
             data = file_entry.get("data") if isinstance(file_entry.get("data"), dict) else {}
             options = file_entry.get("options") if isinstance(file_entry.get("options"), dict) else {}
             filter_data = data.get("filter") if isinstance(data.get("filter"), dict) else {}
@@ -599,32 +708,40 @@ class AppleHomeAgent:
             if not isinstance(exclude_entities, list):
                 exclude_entities = []
             exclude_entities = [str(item) for item in exclude_entities if isinstance(item, str)]
-            name = str(data.get("name") or "")
+            # data.name 是 HomeKit/HAP 侧的桥名；HA 的 Web 改名只更新 title。
+            # 展示名必须优先用 title（去掉 :端口 后缀），否则改名后卡片仍显示旧名。
+            hap_name = str(data.get("name") or "")
+            display_name = title
             port = data.get("port")
             if ":" in title:
                 head, _, tail = title.rpartition(":")
-                if head and not name:
-                    name = head
                 if port is None and tail.isdigit():
                     port = int(tail)
+                if head and tail.isdigit():
+                    display_name = head
             if isinstance(port, str) and port.isdigit():
                 port = int(port)
             if not isinstance(port, int):
                 port = None
+            effective_domains = sorted(
+                set(include_domains)
+                | {item.split(".", 1)[0] for item in include_entities if "." in item}
+            )
             result.append(
                 {
                     "entry_id": entry_id,
                     "title": title,
-                    "name": name or title,
+                    "name": display_name or hap_name or title,
+                    "hap_name": hap_name,
                     "port": port,
                     "state": str(runtime_entry.get("state") or "unknown"),
+                    "source": source,
+                    "yaml_managed": source == "import",
                     "include_domains": include_domains,
                     "include_entities": include_entities,
                     "exclude_entities": exclude_entities,
-                    "covers_included": (
-                        "cover" in include_domains
-                        or any(item.startswith("cover.") for item in include_entities)
-                    ),
+                    "effective_domains": effective_domains,
+                    "covers_included": "cover" in effective_domains,
                     "homekit_mode": str(
                         options.get("mode")
                         or data.get("mode")
@@ -678,9 +795,22 @@ class AppleHomeAgent:
             )
         except (AgentError, OSError, ConnectionError, ValueError, TimeoutError) as exc:
             LOGGER.debug("读取 HA persistent_notification 失败：%s", exc)
-            return []
+            detail = (
+                exc.message
+                if isinstance(exc, AgentError)
+                else "无法连接 HA WebSocket 或认证/协议异常"
+            )
+            raise AgentError(
+                f"读取 HA 配对通知失败：{detail}。请确认 Home Assistant 正在运行后重试。",
+                502,
+                "pairing_notifications_unavailable",
+            ) from exc
         if not isinstance(result, list):
-            return []
+            raise AgentError(
+                "读取 HA 配对通知失败：HA 返回了意外的通知数据格式。请稍后重试。",
+                502,
+                "pairing_notifications_unavailable",
+            )
         return [item for item in result if isinstance(item, dict)]
 
     def _pairing_raw(self, entry_id: str, notifications: list[dict[str, Any]] | None = None) -> dict[str, str] | None:
@@ -695,40 +825,81 @@ class AppleHomeAgent:
                 return parsed
         return None
 
-    def _fetch_qr_data_url(self, qr_path: str) -> str | None:
-        if not qr_path.startswith("/api/homekit/pairingqr?"):
-            return None
-        base = self.ha.base_url.rstrip("/")
+    def _qr_candidates(self, qr_path: str) -> list[tuple[str, bool, str]]:
+        """返回 (URL, 是否带 Authorization, 脱敏来源标签) 的有序候选。
+
+        Supervisor 的 /core/api 代理会重编码裸 query key，因此 host_network
+        加载项先直连 HA Core（不带 token），最后才回退旧的 Supervisor 代理。
+        """
+        base = str(self.ha.base_url or "").rstrip("/")
         root = base[:-4] if base.endswith("/api") else base
-        url = root + qr_path
-        req = urlrequest.Request(
-            url,
-            headers={
-                "Authorization": f"Bearer {self.ha.token}",
-                "Accept": "image/svg+xml",
-            },
+        if urlparse(base).hostname == "supervisor":
+            candidates: list[tuple[str, bool, str]] = [
+                (direct_root + qr_path, False, label)
+                for direct_root, label in _SUPERVISOR_DIRECT_BASES
+            ]
+            candidates.append((root + qr_path, True, "Supervisor 代理"))
+            return candidates
+        return [(root + qr_path, True, "HA 根路径")]
+
+    def _fetch_qr_data_url(self, qr_path: str) -> str | None:
+        self._last_qr_error = None
+        if not isinstance(qr_path, str) or not qr_path.startswith("/api/homekit/pairingqr?"):
+            self._last_qr_error = "配对通知里的二维码路径无效"
+            return None
+        failures: list[str] = []
+        for url, use_auth, label in self._qr_candidates(qr_path):
+            headers = {"Accept": "image/svg+xml, image/*;q=0.8, */*;q=0.5"}
+            if use_auth:
+                headers["Authorization"] = f"Bearer {self.ha.token}"
+            req = urlrequest.Request(url, headers=headers)
+            try:
+                # 本机直连通常毫秒级；单候选超时压到 6s，避免两个候选
+                # 都挂住时把 /status 的 30s 前端预算吃穿。
+                with urlrequest.urlopen(req, timeout=6) as resp:
+                    raw = resp.read(2 * 1024 * 1024)
+                    content_type = str(resp.headers.get("Content-Type", "") or "")
+            except urlerror.HTTPError as exc:
+                # 只记状态码，绝不把含 entry-secret 的 URL 写进诊断/日志。
+                failures.append(f"{label}：HTTP {exc.code}")
+                continue
+            except (urlerror.URLError, TimeoutError, OSError, ValueError):
+                failures.append(f"{label}：无法连接")
+                continue
+            if not raw:
+                failures.append(f"{label}：响应为空")
+                continue
+            # Content-Type 缺失/非标准（部分代理返回 text/plain/octet-stream）
+            # 时，只要响应体显然是 SVG 就接受。
+            is_svg_body = b"<svg" in raw[:4096].lower()
+            if not is_svg_body and "svg" not in content_type.lower():
+                failures.append(f"{label}：返回内容不是 SVG")
+                continue
+            encoded = base64.b64encode(raw).decode("ascii")
+            return "data:image/svg+xml;base64," + encoded
+        self._last_qr_error = (
+            "获取 HomeKit 配对二维码失败（" + "；".join(failures) + "）"
+            if failures
+            else "获取 HomeKit 配对二维码失败"
         )
-        try:
-            with urlrequest.urlopen(req, timeout=15) as resp:
-                raw = resp.read(2 * 1024 * 1024)
-                content_type = resp.headers.get("Content-Type", "")
-        except (urlerror.URLError, TimeoutError, OSError):
-            return None
-        if not raw or "svg" not in content_type.lower():
-            return None
-        encoded = base64.b64encode(raw).decode("ascii")
-        return "data:image/svg+xml;base64," + encoded
+        return None
 
     def _pairing_payload(self, entry_id: str, notifications: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
         parsed = self._pairing_raw(entry_id, notifications)
         if not parsed:
             return None
-        qr_data_url = self._fetch_qr_data_url(parsed["qr_path"])
-        return {
+        with self._lock:
+            self._last_qr_error = None
+            qr_data_url = self._fetch_qr_data_url(parsed["qr_path"])
+            qr_error = None if qr_data_url else self._last_qr_error
+        payload: dict[str, Any] = {
             "pin": parsed["pin"],
             "qr_data_url": qr_data_url,
             "qr_available": bool(qr_data_url),
         }
+        if qr_error:
+            payload["qr_error"] = qr_error
+        return payload
 
     def _openers_from(
         self, registry: list[dict[str, Any]], states: dict[str, dict[str, Any]]
@@ -793,10 +964,21 @@ class AppleHomeAgent:
     def status(self) -> dict[str, Any]:
         version, available = self._read_ha_info()
         entries = self._homekit_entries()
-        notifications = self._notifications() if entries else []
+        notifications: list[dict[str, Any]] = []
+        pairing_error: str | None = None
+        if entries:
+            try:
+                notifications = self._notifications()
+            except AgentError as exc:
+                # 通知读取失败 ≠ 没有通知：让前端能把“无法读取”与“桥已配对/通知已清理”区分开。
+                pairing_error = exc.message
         for entry in entries:
-            pairing = self._pairing_payload(entry["entry_id"], notifications)
-            entry["pairing"] = pairing
+            if pairing_error:
+                entry["pairing"] = None
+                entry["pairing_error"] = pairing_error
+            else:
+                entry["pairing"] = self._pairing_payload(entry["entry_id"], notifications)
+                entry["pairing_error"] = None
         return {
             "ok": True,
             "min_ha_version": MIN_HA_VERSION,
@@ -997,10 +1179,18 @@ class AppleHomeAgent:
             "pairing_available": bool(pairing),
         }
 
-    def _wait_for_pairing(self, entry_id: str, timeout: float = 8.0) -> dict[str, Any] | None:
+    def _wait_for_pairing(
+        self, entry_id: str, timeout: float = 8.0, *, raise_notification_errors: bool = False
+    ) -> dict[str, Any] | None:
         deadline = time.monotonic() + timeout
         while True:
-            notifications = self._notifications()
+            try:
+                notifications = self._notifications()
+            except AgentError:
+                if raise_notification_errors:
+                    raise
+                # 兼容旧行为：创建/解除配对后的等待不因通知读取失败而整体失败。
+                notifications = []
             pairing = self._pairing_payload(entry_id, notifications)
             if pairing:
                 return pairing
@@ -1018,13 +1208,24 @@ class AppleHomeAgent:
         reloaded = False
         if reload is True:
             try:
-                self.ha.request("POST", "/services/homekit/reload", {}, timeout=60)
+                # /services/homekit/reload 仅对 YAML homekit: 配置生效；UI 创建的
+                # entry 必须直接重载自身，否则是空操作。
+                self.ha.request(
+                    "POST",
+                    f"/config/config_entries/entry/{quote(entry_id, safe='')}/reload",
+                    {},
+                    timeout=60,
+                )
                 reloaded = True
             except AgentError as exc:
                 raise AgentError(
                     f"重载 HomeKit 集成失败：{exc.message}", 502, "reload_failed"
                 ) from exc
-        pairing = self._wait_for_pairing(entry_id, timeout=8.0 if reloaded else 1.0)
+        pairing = self._wait_for_pairing(
+            entry_id,
+            timeout=8.0 if reloaded else 1.0,
+            raise_notification_errors=True,
+        )
         return {"ok": True, "entry_id": entry_id, "pairing": pairing, "reloaded": reloaded}
 
     # ---- options flow: 编辑模式 / 域 / 实体级过滤 ---------------------
@@ -1208,6 +1409,16 @@ class AppleHomeAgent:
 
     # ---- rename / unpair / delete --------------------------------------
 
+    @staticmethod
+    def _require_not_yaml_managed(entry: dict[str, Any]) -> None:
+        if entry.get("yaml_managed"):
+            raise AgentError(
+                "该 HomeKit Bridge 由 YAML 管理，无法在 Web 中修改；"
+                "请在 configuration.yaml 的 homekit: 配置中修改后重新加载 Home Assistant",
+                409,
+                "yaml_managed",
+            )
+
     def rename_bridge(self, entry_id: Any, name: Any) -> dict[str, Any]:
         self._require_supported()
         if not isinstance(entry_id, str) or not entry_id:
@@ -1221,6 +1432,7 @@ class AppleHomeAgent:
         entry = next((item for item in entries if item["entry_id"] == entry_id), None)
         if entry is None:
             raise AgentError("未找到对应的 HomeKit Bridge 条目", 404, "not_found")
+        self._require_not_yaml_managed(entry)
         port = entry.get("port")
         title = f"{clean}:{port}" if isinstance(port, int) else clean
         try:
@@ -1247,8 +1459,12 @@ class AppleHomeAgent:
         self._require_supported()
         if not isinstance(entry_id, str) or not entry_id:
             raise AgentError("缺少 HomeKit Bridge 条目 ID", 400, "entry_id_required")
-        if not any(item["entry_id"] == entry_id for item in self._homekit_entries()):
+        entry = next(
+            (item for item in self._homekit_entries() if item["entry_id"] == entry_id), None
+        )
+        if entry is None:
             raise AgentError("未找到对应的 HomeKit Bridge 条目", 404, "not_found")
+        self._require_not_yaml_managed(entry)
         device_id = self._bridge_device_id(entry_id)
         if not device_id:
             raise AgentError(
@@ -1280,8 +1496,12 @@ class AppleHomeAgent:
         self._require_supported()
         if not isinstance(entry_id, str) or not entry_id:
             raise AgentError("缺少 HomeKit Bridge 条目 ID", 400, "entry_id_required")
-        if not any(item["entry_id"] == entry_id for item in self._homekit_entries()):
+        entry = next(
+            (item for item in self._homekit_entries() if item["entry_id"] == entry_id), None
+        )
+        if entry is None:
             raise AgentError("未找到对应的 HomeKit Bridge 条目", 404, "not_found")
+        self._require_not_yaml_managed(entry)
         try:
             self.ha.request(
                 "DELETE", f"/config/config_entries/entry/{entry_id}", timeout=30

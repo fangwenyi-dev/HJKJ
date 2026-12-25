@@ -237,15 +237,26 @@
         var values = {};
         (fields || []).forEach(function (field) {
             var d = field["default"];
+            var options = field.options || [];
             if (field.type === 'entity') {
-                if (field.multiple) values[field.name] = Array.isArray(d) ? d.slice() : (d ? [d] : []);
-                else values[field.name] = Array.isArray(d) ? (d[0] || '') : (d || '');
+                if (field.multiple) {
+                    values[field.name] = Array.isArray(d) ? d.slice() : (d ? [d] : []);
+                } else {
+                    var firstEntity = options.length ? options[0].value : '';
+                    values[field.name] = Array.isArray(d) ? (d[0] || firstEntity) : (d || firstEntity);
+                }
             } else if (field.type === 'multi_select') {
                 values[field.name] = Array.isArray(d) ? d.slice() : [];
             } else if (field.type === 'select') {
-                values[field.name] = typeof d === 'string' ? d : '';
+                values[field.name] = (typeof d === 'string' && d !== '')
+                    ? d
+                    : (options.length ? options[0].value : '');
+            } else if (field.type === 'boolean') {
+                values[field.name] = d === true;
+            } else if (field.type === 'number') {
+                values[field.name] = (d === '' || d == null || !isFinite(Number(d))) ? '' : Number(d);
             } else {
-                values[field.name] = d == null ? '' : d;
+                values[field.name] = d == null ? '' : String(d);
             }
         });
         return values;
@@ -311,15 +322,19 @@
 
     async function submitOptions() {
         if (S.modalBusy || !S.optionFlowId || !S.optionStepId) return;
-        var values = {};
-        (S.optionFields || []).forEach(function (field) {
-            var value = S.optionValues[field.name];
-            if (field.type === 'multi_select' || (field.type === 'entity' && field.multiple)) {
-                values[field.name] = Array.isArray(value) ? value.slice() : [];
-            } else {
-                values[field.name] = value == null ? '' : value;
-            }
-        });
+        var renderableFields = optionFieldsRenderable(S.optionFields);
+        if (!renderableFields.length) {
+            S.modalError = '当前步骤没有可渲染的字段，已阻止空提交。请更新助手/HA 后重试，或到 HA 集成页面完成该步骤。';
+            renderModal();
+            return;
+        }
+        var collected = collectOptionValues(renderableFields, S.optionValues);
+        if (!collected.ok) {
+            S.modalError = collected.error;
+            renderModal();
+            return;
+        }
+        var values = collected.values;
         if (S.optionStepId === 'init' && !values.mode) {
             S.modalError = '请选择 HomeKit 模式';
             renderModal();
@@ -551,7 +566,10 @@
         var pin = pairing.pin || '';
         var qrHtml = pairing.qr_data_url
             ? '<div class="apple-qr-center"><img class="apple-qr-img" src="' + esc(pairing.qr_data_url) + '" alt="Apple 家庭配对二维码"></div>'
-            : '<div class="oc-warn">HA 暂未返回二维码图像；请用下面的 PIN 在「家庭」App 里手动输入配对码。</div>';
+            : '<div class="oc-warn">HA 暂未返回二维码图像；请用下面的 PIN 在「家庭」App 里手动输入配对码。</div>' +
+                (pairing.qr_error
+                    ? '<p class="oc-hint">二维码获取诊断：' + esc(pairing.qr_error) + '</p>'
+                    : '');
         return '' +
             '<div class="apple-pin-row"><span class="oc-muted">配对码</span>' +
                 '<span class="apple-pin">' + esc(pin || '—') + '</span></div>' +
@@ -568,29 +586,33 @@
         var anyCover = entries.some(function (entry) { return entry.covers_included; });
         var blocks = entries.map(function (entry) {
             var title = entry.name || entry.title || 'HomeKit Bridge';
-               var domains = entry.include_domains || [];
-               var domainText = domains.length ? domains.join(', ') : '未读取到（旧配置或默认筛选）';
-               var modeText = entry.homekit_mode === 'accessory'
-                   ? '单配件（accessory）'
-                   : (entry.homekit_mode === 'bridge' ? '桥（bridge）' : '未读取（旧配置）');
-               var filterText = (entry.include_entities && entry.include_entities.length)
-                   ? '包含 ' + entry.include_entities.length + ' 个实体'
-                   : ((entry.exclude_entities && entry.exclude_entities.length)
-                       ? '排除 ' + entry.exclude_entities.length + ' 个实体'
-                       : '按域全部');
+            var yamlManaged = !!entry.yaml_managed || entry.source === 'import';
+            var domains = Array.isArray(entry.effective_domains)
+                ? entry.effective_domains
+                : (entry.include_domains || []);
+            var domainText = domains.length ? domains.join(', ') : '未读取到（旧配置或默认筛选）';
+            var modeText = entry.homekit_mode === 'accessory'
+                ? '单配件（accessory）'
+                : (entry.homekit_mode === 'bridge' ? '桥（bridge）' : '未读取（旧配置）');
+            var filterText = (entry.include_entities && entry.include_entities.length)
+                ? '包含 ' + entry.include_entities.length + ' 个实体'
+                : ((entry.exclude_entities && entry.exclude_entities.length)
+                    ? '排除 ' + entry.exclude_entities.length + ' 个实体'
+                    : '按域全部');
             var coverBadge = entry.covers_included
                 ? '<span class="oc-tag">已包含 cover</span>'
                 : '<span class="oc-warn-inline">未包含 cover</span>';
+            var sourceBadge = yamlManaged ? '<span class="oc-tag">YAML 管理</span>' : '';
             var html = '' +
                 '<div class="apple-bridge-block">' +
-                    '<div class="apple-bridge-title"><b>' + esc(title) + '</b>' + coverBadge +
+                    '<div class="apple-bridge-title"><b>' + esc(title) + '</b>' + sourceBadge + coverBadge +
                         '<span class="oc-muted">' + esc(entry.state || 'unknown') + (entry.port ? ' · 端口 ' + esc(entry.port) : '') + '</span></div>' +
                     '<div class="oc-kv">' +
-                           '<div class="oc-kv-row"><span class="oc-k">条目</span><span class="oc-v"><code>' + esc(entry.title || '') + '</code></span></div>' +
-                           '<div class="oc-kv-row"><span class="oc-k">同步域</span><span class="oc-v">' + esc(domainText) + '</span></div>' +
-                           '<div class="oc-kv-row"><span class="oc-k">模式</span><span class="oc-v">' + esc(modeText) + '</span></div>' +
-                           '<div class="oc-kv-row"><span class="oc-k">实体过滤</span><span class="oc-v">' + esc(filterText) + '</span></div>' +
-                       '</div>';
+                        '<div class="oc-kv-row"><span class="oc-k">条目</span><span class="oc-v"><code>' + esc(entry.title || '') + '</code></span></div>' +
+                        '<div class="oc-kv-row"><span class="oc-k">同步域</span><span class="oc-v">' + esc(domainText) + '</span></div>' +
+                        '<div class="oc-kv-row"><span class="oc-k">模式</span><span class="oc-v">' + esc(modeText) + '</span></div>' +
+                        '<div class="oc-kv-row"><span class="oc-k">实体过滤</span><span class="oc-v">' + esc(filterText) + '</span></div>' +
+                    '</div>';
             if (entry.pairing) {
                 html += pairingBlockHtml(entry.pairing, entry);
             } else {
@@ -599,23 +621,33 @@
                         '<button class="btn btn-primary btn-sm" data-apple-action="refresh-pairing" data-entry-id="' + esc(entry.entry_id) + '">刷新配对通知</button>' +
                         '<button class="btn btn-ghost btn-sm" data-apple-action="reload-pairing" data-entry-id="' + esc(entry.entry_id) + '">重发配对通知（仅未配对桥）</button>' +
                     '</div>' +
-                       '<p class="oc-hint">只有尚未配对的桥才有配对二维码 / PIN；已配对的桥不会再显示通知。重发会 reload HomeKit 集成，仅对未配对桥有效。</p>';
-               }
-               html += '' +
-                   '<div class="apple-manage-label">高级管理</div>' +
-                   '<div class="apple-bridge-actions">' +
-                       '<button class="btn btn-ghost btn-sm" data-apple-action="edit-options" data-entry-id="' + esc(entry.entry_id) + '">编辑过滤与模式</button>' +
-                       '<button class="btn btn-ghost btn-sm" data-apple-action="rename" data-entry-id="' + esc(entry.entry_id) + '">修改桥名称</button>' +
-                       '<button class="btn btn-ghost btn-sm" data-apple-action="unpair" data-entry-id="' + esc(entry.entry_id) + '">解除 Apple 家庭配对</button>' +
-                       '<button class="btn btn-ghost btn-sm" data-apple-action="delete" data-entry-id="' + esc(entry.entry_id) + '">删除 HomeKit Bridge</button>' +
-                   '</div>';
-               html += '</div>';
+                    '<p class="oc-hint">只有尚未配对的桥才有配对二维码 / PIN；已配对的桥不会再显示通知。重发会重载该 HomeKit 条目，仅对未配对桥有效。</p>';
+            }
+            if (entry.pairing_error) {
+                html += '<div class="oc-warn">读取配对通知失败：' + esc(entry.pairing_error) + '</div>';
+            }
+            if (yamlManaged) {
+                html += '' +
+                    '<div class="apple-manage-label">YAML 管理</div>' +
+                    '<p class="oc-hint apple-yaml-note">该桥由 YAML（<code>configuration.yaml</code> 的 <code>homekit:</code>）管理，' +
+                        '无法在 Web 中改名、解除配对、删除或编辑过滤；请在 YAML 中修改后重新加载 Home Assistant。</p>';
+            } else {
+                html += '' +
+                    '<div class="apple-manage-label">高级管理</div>' +
+                    '<div class="apple-bridge-actions">' +
+                        '<button class="btn btn-ghost btn-sm" data-apple-action="edit-options" data-entry-id="' + esc(entry.entry_id) + '">编辑过滤与模式</button>' +
+                        '<button class="btn btn-ghost btn-sm" data-apple-action="rename" data-entry-id="' + esc(entry.entry_id) + '">修改桥名称</button>' +
+                        '<button class="btn btn-ghost btn-sm" data-apple-action="unpair" data-entry-id="' + esc(entry.entry_id) + '">解除 Apple 家庭配对</button>' +
+                        '<button class="btn btn-ghost btn-sm" data-apple-action="delete" data-entry-id="' + esc(entry.entry_id) + '">删除 HomeKit Bridge</button>' +
+                    '</div>';
+            }
+            html += '</div>';
             return html;
         }).join('');
         var extra = '';
         if (!anyCover) {
             extra = '' +
-                '<div class="oc-warn">当前 HomeKit Bridge 的 <code>include_domains</code> 里没有看到 <b>cover</b>；慧尖开窗器不会出现在 Apple 家庭。' +
+                '<div class="oc-warn">当前 HomeKit Bridge 的同步域（<code>include_domains</code> / <code>include_entities</code>）里没有看到 <b>cover</b>；慧尖开窗器不会出现在 Apple 家庭。' +
                     '点该桥的「编辑过滤与模式」把 cover 加进去，或者新建一个只包含 cover 的专用桥。</div>' +
                 '<div class="oc-btnrow">' +
                     '<button class="btn btn-primary btn-sm" data-apple-action="add-bridge"' + ((S.busy || S.loading) ? ' disabled' : '') + '>新建仅含 cover 的 Bridge</button>' +
@@ -713,22 +745,78 @@
 
     // ------------------------------------------------------------------ 弹窗
 
-    function optionFieldHtml(field) {
-        var name = field.name;
-        var value = S.optionValues[name];
-        var isArray = field.type === 'multi_select' || (field.type === 'entity' && field.multiple);
-        var selected = isArray ? (Array.isArray(value) ? value : []) : value;
+    function optionFieldLabel(field) {
+        var name = field && field.name;
         var fieldLabels = {
             mode: 'HomeKit 模式',
             include_exclude_mode: '包含 / 排除方式',
             domains: '同步域',
-            entities: field.type === 'entity' && !field.multiple ? '单配件实体' : '实体（可多选）',
+            entities: (field && field.type === 'entity' && !field.multiple) ? '单配件实体' : '实体（可多选）',
             devices: '桥接触发设备',
             camera_copy: '支持视频复制（cameras with copy）',
             camera_audio: '支持音频（cameras with audio）',
             camera_mode: '摄像头模式',
         };
-        var fieldLabel = fieldLabels[name] || name;
+        if (fieldLabels[name]) return fieldLabels[name];
+        if (field && field.label) return field.label;
+        return name || '';
+    }
+
+    // HA 2026.12.x 的 selector 字段（select/boolean/number/text）与旧 type 字段
+    // 归一化后只会有这些类型；无法渲染的字段不参与提交。
+    function optionFieldRenderable(field) {
+        if (!field || !field.name) return false;
+        var type = field.type || 'text';
+        if (type === 'select' || type === 'multi_select' || type === 'entity') {
+            return !!(field.options && field.options.length);
+        }
+        return type === 'boolean' || type === 'number' || type === 'text' || type === 'string';
+    }
+
+    function optionFieldsRenderable(fields) {
+        return (fields || []).filter(optionFieldRenderable);
+    }
+
+    function optionFieldHtml(field) {
+        var name = field.name;
+        var value = S.optionValues[name];
+        var isArray = field.type === 'multi_select' || (field.type === 'entity' && field.multiple);
+        var selected = isArray ? (Array.isArray(value) ? value : []) : value;
+        var fieldLabel = optionFieldLabel(field);
+        if (field.type === 'boolean') {
+            var checked = value === true || value === 'true';
+            return '<label class="apple-domain apple-option-check">' +
+                '<input type="checkbox" data-apple-change="option" data-field-name="' + esc(name) + '"' +
+                (checked ? ' checked' : '') + '>' +
+                '<span>' + esc(fieldLabel) + '</span>' +
+                '</label>';
+        }
+        if (field.type === 'number') {
+            var numberAttrs = '';
+            if (typeof field.min === 'number') numberAttrs += ' min="' + esc(field.min) + '"';
+            if (typeof field.max === 'number') numberAttrs += ' max="' + esc(field.max) + '"';
+            if (typeof field.step === 'number' || field.step === 'any') {
+                numberAttrs += ' step="' + esc(field.step) + '"';
+            }
+            return '<div class="apple-option-label">' + esc(fieldLabel) + '</div>' +
+                '<input class="oc-select ty-key-input" type="number" data-apple-change="option"' +
+                ' data-field-name="' + esc(name) + '" value="' +
+                esc(selected == null ? '' : String(selected)) + '"' + numberAttrs + '>';
+        }
+        if (field.type === 'text' || field.type === 'string') {
+            var textValue = selected == null ? '' : String(selected);
+            if (field.multiline) {
+                return '<div class="apple-option-label">' + esc(fieldLabel) + '</div>' +
+                    '<textarea class="oc-select ty-key-input" rows="3" data-apple-change="option"' +
+                    ' data-field-name="' + esc(name) + '">' + esc(textValue) + '</textarea>';
+            }
+            var allowedInputTypes = ['text', 'search', 'email', 'url', 'tel', 'number', 'password'];
+            var inputType = allowedInputTypes.indexOf(field.input_type) >= 0 ? field.input_type : 'text';
+            return '<div class="apple-option-label">' + esc(fieldLabel) + '</div>' +
+                '<input class="oc-select ty-key-input" type="' + esc(inputType) +
+                '" data-apple-change="option" data-field-name="' + esc(name) +
+                '" value="' + esc(textValue) + '">';
+        }
         if (field.type === 'select' || (field.type === 'entity' && !field.multiple)) {
             var opts = (field.options || []).map(function (item) {
                 var label = field.type === 'entity'
@@ -763,12 +851,50 @@
             ' data-field-name="' + esc(name) + '" value="' + esc(selected == null ? '' : String(selected)) + '">';
     }
 
+    // 提交前按字段类型收敛：number → JS number，boolean → bool，select/text → string，
+    // multi_select/多选 entity → array。required 且为空的 number 直接阻止提交。
+    function collectOptionValues(fields, values) {
+        var source = values || {};
+        var payload = {};
+        var list = fields || [];
+        for (var i = 0; i < list.length; i += 1) {
+            var field = list[i];
+            var name = field.name;
+            var value = source[name];
+            if (field.type === 'multi_select' || (field.type === 'entity' && field.multiple)) {
+                payload[name] = Array.isArray(value) ? value.slice() : [];
+            } else if (field.type === 'entity') {
+                payload[name] = value == null ? '' : String(value);
+            } else if (field.type === 'boolean') {
+                payload[name] = value === true || value === 'true';
+            } else if (field.type === 'number') {
+                var raw = value == null ? '' : String(value).trim();
+                if (raw === '') {
+                    if (field.required) {
+                        return { ok: false, error: '请填写「' + optionFieldLabel(field) + '」' };
+                    }
+                    continue;
+                }
+                var numberValue = Number(raw);
+                if (!isFinite(numberValue)) {
+                    return { ok: false, error: '「' + optionFieldLabel(field) + '」必须是数字' };
+                }
+                payload[name] = numberValue;
+            } else if (field.type === 'text' || field.type === 'string') {
+                payload[name] = value == null ? '' : String(value);
+            } else {
+                payload[name] = value == null ? '' : value;
+            }
+        }
+        return { ok: true, values: payload };
+    }
+
     function optionStepHint(step) {
         if (step === 'init') {
             return '选择 HomeKit Bridge 的模式、包含/排除方式与同步域。默认桥模式（bridge）会暴露多个配件；accessory 模式只暴露一个实体。';
         }
         if (step === 'include') {
-            return '只把下面勾选的实体暴露到 Apple 家庭（未勾选的 cover 等不会出现在家庭 App）。';
+            return '按实体精细包含：只把下面勾选的实体暴露到 Apple 家庭。注意：如果某个域一个实体都不勾选，HA 会把该域的全部实体都包含进来；确实不想暴露某域时，请回到上一步修改同步域。';
         }
         if (step === 'exclude') {
             return '下面勾选的实体不会暴露到 Apple 家庭；其余已选域里的实体会被暴露。';
@@ -856,17 +982,21 @@
                 footer = '<button class="btn btn-ghost btn-sm" data-apple-action="close-modal">取消</button>' +
                     '<button class="btn btn-primary btn-sm" data-apple-action="edit-options" data-entry-id="' + esc(S.optionEntryId || '') + '">重试</button>';
             } else {
-                var fieldsHtml = (S.optionFields || []).map(function (field) {
+                var renderableFields = optionFieldsRenderable(S.optionFields);
+                var hasRenderableFields = renderableFields.length > 0;
+                var fieldsHtml = renderableFields.map(function (field) {
                     return '<div class="apple-option-field">' + optionFieldHtml(field) + '</div>';
                 }).join('');
                 body = '<p class="oc-p">' + esc(optionStepHint(S.optionStepId)) + '</p>' +
-                    (fieldsHtml || '<div class="oc-empty">该步骤没有可编辑字段</div>') +
+                    (hasRenderableFields
+                        ? fieldsHtml
+                        : '<div class="oc-warn">HA 返回了「' + esc(S.optionStepId || '当前') + '」步骤，但本页没有可渲染的字段（可能字段类型暂不支持）。为避免提交空表单导致保存失败，已禁用「保存并继续」。请更新助手/HA 后重试，或到 HA 集成页面完成该步骤。</div>') +
                     (S.optionStepId === 'init'
                         ? '<p class="oc-hint">默认桥模式（bridge）适合大多数场景，会按下方同步域和过滤规则暴露多个配件；accessory 模式只暴露一个配件。后续若出现摄像头/空调/桥接设备触发器选项，也会继续在本弹窗按步骤完成。端口由 HA 自动分配（当前桥端口见主页桥卡片）。</p>'
                         : '') +
                     errorHtml;
                 footer = '<button class="btn btn-ghost btn-sm" data-apple-action="close-modal"' + (busy ? ' disabled' : '') + '>取消</button>' +
-                    '<button class="btn btn-primary btn-sm" data-apple-action="submit-options"' + (busy ? ' disabled' : '') + '>' +
+                    '<button class="btn btn-primary btn-sm" data-apple-action="submit-options"' + ((busy || !hasRenderableFields) ? ' disabled' : '') + '>' +
                     (S.optionStepId === 'init' ? '下一步：选择实体' : '保存并继续') + '</button>';
             }
         } else if (S.modal === 'rename') {
@@ -1005,6 +1135,11 @@
                     current = current.filter(function (value) { return value !== target.value; });
                 }
                 S.optionValues[fieldName] = current;
+            } else if (field.type === 'boolean') {
+                S.optionValues[fieldName] = !!target.checked;
+            } else if (field.type === 'number') {
+                var rawNumber = target.value;
+                S.optionValues[fieldName] = rawNumber === '' ? '' : Number(rawNumber);
             } else {
                 S.optionValues[fieldName] = target.value || '';
             }

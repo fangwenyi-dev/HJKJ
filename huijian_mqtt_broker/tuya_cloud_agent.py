@@ -80,6 +80,7 @@ _TUYA_ERROR_TEXT = {
     "api_key_required": "API Key 不能为空",
     "unsupported_region": "API Key 区域不支持；请确认来自 tuya.ai（中国大陆账号通常以 sk-AY 开头）",
     "cannot_create_gateway": "涂鸦云端创建虚拟网关失败，请确认 API Key 有效、区域支持且网络可达",
+    "cannot_connect_mqtt": "网关无法连接涂鸦 MQTT 服务，请检查 HA 主机的网络/DNS/区域可达性后重试",
     "already_configured": "Tuya Cloud HA Bridge 集成已存在，无需重复添加",
 }
 
@@ -249,6 +250,48 @@ class TuyaCloudAgent:
         else:
             self.data_dir = self.config_dir / ".huijian_tuya"
         self._lock = threading.RLock()
+        self.restart_marker_path = self.data_dir / "tuya_cloud_ha_bridge_restart_pending.json"
+
+    # ---- 等待重启标记（用于跨刷新/跨浏览器的提示） ------------------------
+
+    def _restart_pending(self) -> dict[str, Any] | None:
+        try:
+            value = json.loads(self.restart_marker_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(value, dict):
+            return None
+        return {
+            "action": str(value.get("action") or "update"),
+            "version": str(value.get("version") or ""),
+            "at": value.get("at") if isinstance(value.get("at"), (int, float)) else None,
+        }
+
+    def _set_restart_pending(self, action: str, version: str) -> None:
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            temporary = self.restart_marker_path.with_suffix(".json.tmp")
+            temporary.write_text(
+                json.dumps({
+                    "action": action,
+                    "version": version,
+                    "at": time.time(),
+                }, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            os.replace(temporary, self.restart_marker_path)
+        except OSError:
+            LOGGER.warning("写入 Tuya Bridge 待重启标记失败（不影响本次文件同步）", exc_info=True)
+
+    def ack_restart(self) -> dict[str, Any]:
+        """用户确认已重启 HA 后，清除待重启提示。"""
+        try:
+            self.restart_marker_path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise AgentError(f"清除重启提示失败：{exc}", 500, "restart_ack_failed") from exc
+        return {"ok": True, "cleared": not self.restart_marker_path.exists()}
 
     # ---- HA 事实来源（文件 + REST） --------------------------------------
 
@@ -493,6 +536,50 @@ class TuyaCloudAgent:
                 409,
                 "already_configured",
             )
+        # 提交 API Key 前先确认 flow 仍在 user 步。上一次请求可能已在 HA
+        # 完成但前端因超时/断线没收到响应；此时盲目重发会把 {"api_key":…}
+        # 投到 bind_gateway 步（该步只接受空的绑定确认）。若已经走到
+        # bind_gateway，则把当前的二维码结果幂等返回，前端直接进入扫码步。
+        try:
+            current_flow = self.ha.request(
+                "GET", f"/config/config_entries/flow/{flow_id}", timeout=15
+            )
+        except AgentError as exc:
+            if "HTTP 404" in exc.message or "Unknown flow" in exc.message:
+                raise AgentError(
+                    "涂鸦配置流程已失效，请取消后重新打开「一键添加」",
+                    409,
+                    "flow_expired",
+                ) from exc
+            raise AgentError(
+                f"读取涂鸦配置流程状态失败：{exc.message}", 502, "integration_flow_failed"
+            ) from exc
+        if not isinstance(current_flow, dict):
+            raise AgentError(
+                f"涂鸦配置流程状态异常：{current_flow!r}", 502, "integration_flow_failed"
+            )
+        current_type = current_flow.get("type")
+        current_step = str(current_flow.get("step_id") or "")
+        if current_type == "form" and current_step == "bind_gateway":
+            qr_code = _find_qr_value(current_flow.get("data_schema"))
+            return {
+                "ok": True,
+                "flow_id": flow_id,
+                "step": "bind_gateway",
+                "step_id": current_step,
+                "qr_code": qr_code,
+                "qr_available": bool(qr_code),
+                "placeholders": _safe_tuya_placeholders(
+                    current_flow.get("description_placeholders")
+                ),
+                "resumed": True,
+            }
+        if current_type != "form" or current_step != "user":
+            raise AgentError(
+                "涂鸦配置流程已不在可提交 API Key 的步骤；请取消后重新打开「一键添加」",
+                409,
+                "flow_step_mismatch",
+            )
         try:
             result = self.ha.request(
                 "POST",
@@ -691,6 +778,7 @@ class TuyaCloudAgent:
                 ),
                 "config_flow_ready": config_flow_ready,
                 "config_flow_error": config_flow_error,
+                "restart_pending": self._restart_pending(),
                 "entries": entries,
             },
         }
@@ -813,6 +901,7 @@ class TuyaCloudAgent:
             except OSError:
                 pass
         LOGGER.info("已从内置副本安装 Tuya Cloud HA Bridge %s → %s", vendor_manifest.get("version"), target)
+        self._set_restart_pending("install", str(vendor_manifest.get("version") or ""))
         return {
             "ok": True,
             "version": str(vendor_manifest.get("version") or ""),
@@ -903,6 +992,7 @@ class TuyaCloudAgent:
         LOGGER.info(
             "已同步内置 Tuya Cloud HA Bridge %s → %s（备份 %s）", version, target, backup
         )
+        self._set_restart_pending("sync", version)
         return {
             "ok": True,
             "changed": True,
@@ -991,6 +1081,8 @@ class _TuyaHandler(BaseHTTPRequestHandler):
                 self._send(200, self.agent.install_bridge(body.get("confirm")))
             elif path == "/bridge/sync":
                 self._send(200, self.agent.sync_bridge(body.get("confirm")))
+            elif path == "/bridge/restart-ack":
+                self._send(200, self.agent.ack_restart())
             elif path == "/integration/flow/start":
                 self._send(200, self.agent.start_tuya_integration())
             elif path == "/integration/flow/submit-api-key":

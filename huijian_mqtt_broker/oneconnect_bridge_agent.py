@@ -522,7 +522,27 @@ def build_ha_child_plan(device: dict[str, Any]) -> tuple[str, dict[str, Any]]:
             positions = sorted({round(i * (len(non_auto) - 1) / 2) for i in range(3)})
             for gear, position in zip((1, 2, 3), positions):
                 gear_values[str(non_auto[position])] = gear
-        on_mode = "cool" if not hvac_modes or "cool" in hvac_modes else str(hvac_modes[0])
+        if hvac_modes:
+            usable_on_modes = [
+                str(mode).strip()
+                for mode in hvac_modes
+                if isinstance(mode, str)
+                and mode.strip()
+                and mode.strip() not in {"off", "unknown", "unavailable"}
+            ]
+            # 首选 cool 保持旧行为；其余常见可开机模式按可使用性兜底。
+            # 绝不能把 "off" 当 on_mode：Bridge 的 switch 打开时会直接发
+            # set_hvac_mode(off)，用户点"开"反而关机。
+            preferred = next(
+                (mode for mode in ("cool", "heat", "heat_cool", "auto", "dry", "fan_only")
+                 if mode in usable_on_modes),
+                None,
+            )
+            on_mode = preferred or (usable_on_modes[0] if usable_on_modes else "")
+            if not on_mode:
+                raise ValueError("该空调没有可用的开机模式（只支持 off），无法生成开关映射")
+        else:
+            on_mode = "cool"
         services = [{"st": "switch", "sid": "switch", "contract": {"on_mode": on_mode}}]
         bindings = [{"sid": "switch", "entities": [entity_id]}]
         if mode_values:
@@ -650,7 +670,44 @@ class OneConnectAgent:
         self.vendor_dir = Path(vendor_dir) if vendor_dir else None
         self.registration_wait = float(registration_wait)
         self.settings_path = self.data_dir / "oneconnect_bridge_ui.json"
+        self.restart_marker_path = self.data_dir / "oneconnect_bridge_restart_pending.json"
         self._lock = threading.RLock()
+
+    # ---- 等待重启标记（跨页面刷新保留提示） --------------------------------
+
+    def _restart_pending(self) -> dict[str, Any] | None:
+        try:
+            value = json.loads(self.restart_marker_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(value, dict):
+            return None
+        return {
+            "action": str(value.get("action") or "update"),
+            "version": str(value.get("version") or ""),
+            "at": value.get("at") if isinstance(value.get("at"), (int, float)) else None,
+        }
+
+    def _set_restart_pending(self, action: str, version: str) -> None:
+        try:
+            atomic_write_text(
+                self.restart_marker_path,
+                json.dumps(
+                    {"action": action, "version": version, "at": time.time()},
+                    ensure_ascii=False,
+                ) + "\n",
+            )
+        except OSError:
+            LOGGER.warning("写入 OneConnect Bridge 待重启标记失败（不影响本次文件同步）", exc_info=True)
+
+    def ack_restart(self) -> dict[str, Any]:
+        try:
+            self.restart_marker_path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise AgentError(f"清除重启提示失败：{exc}", 500, "restart_ack_failed") from exc
+        return {"ok": True, "cleared": not self.restart_marker_path.exists()}
 
     # ---- 设置（默认关闭） -------------------------------------------------
 
@@ -1372,6 +1429,7 @@ class OneConnectAgent:
                 ),
                 "config_flow_ready": config_flow_ready,
                 "config_flow_error": config_flow_error,
+                "restart_pending": self._restart_pending(),
                 "entries": entries,
             },
         }
@@ -2180,6 +2238,10 @@ class OneConnectAgent:
     def install_bridge(self, confirm: Any) -> dict[str, Any]:
         if confirm is not True:
             raise AgentError("安装前需要显式确认（confirm: true）", 400, "confirm_required")
+        if not self.is_enabled():
+            raise AgentError(
+                "「华为智慧生活」功能当前为关闭状态，请先勾选免责声明并开启", 403, "disabled"
+            )
         if not version_is_supported(self._read_ha_version()):
             raise AgentError(
                 f"当前 HA 版本低于 {MIN_HA_VERSION}，不开放此功能", 409, "ha_version_too_old"
@@ -2216,6 +2278,7 @@ class OneConnectAgent:
             except OSError:
                 pass
         LOGGER.info("已从内置副本安装 OneConnect Bridge %s → %s", vendor_manifest.get("version"), target)
+        self._set_restart_pending("install", str(vendor_manifest.get("version") or ""))
         return {
             "ok": True,
             "version": str(vendor_manifest.get("version") or ""),
@@ -2227,6 +2290,10 @@ class OneConnectAgent:
         """把加载项内置的 Bridge 快照同步到已安装副本（保留 .storage 配对/映射）。"""
         if confirm is not True:
             raise AgentError("同步前需要显式确认（confirm: true）", 400, "confirm_required")
+        if not self.is_enabled():
+            raise AgentError(
+                "「华为智慧生活」功能当前为关闭状态，请先勾选免责声明并开启", 403, "disabled"
+            )
         if not version_is_supported(self._read_ha_version()):
             raise AgentError(
                 f"当前 HA 版本低于 {MIN_HA_VERSION}，不开放此功能", 409, "ha_version_too_old"
@@ -2304,6 +2371,7 @@ class OneConnectAgent:
         LOGGER.info(
             "已同步内置 OneConnect Bridge %s → %s（备份 %s）", version, target, backup
         )
+        self._set_restart_pending("sync", version)
         return {
             "ok": True,
             "changed": True,
@@ -2395,6 +2463,8 @@ class _OneConnectHandler(BaseHTTPRequestHandler):
             body = self._read_json()
             if path == "/enabled":
                 self._send(200, self.agent.set_enabled(body.get("enabled")))
+            elif path == "/bridge/restart-ack":
+                self._send(200, self.agent.ack_restart())
             elif path == "/mapping":
                 self._send(
                     200,
