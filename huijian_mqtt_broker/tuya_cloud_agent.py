@@ -321,6 +321,11 @@ class TuyaCloudAgent:
             relative = path.relative_to(directory)
             if "__pycache__" in relative.parts:
                 continue
+            # Tuya 集成运行时会把云端规则缓存写到 rules/rules.json（HA 启动后
+            # 才生成/刷新），它不是 Bridge 代码补丁。若把它算进指纹，同步完
+            # 再重启 HA 会永远显示“内置与已安装不同”（v2.7.1 实机根因）。
+            if relative.as_posix() == "rules/rules.json":
+                continue
             if path.suffix.lower() not in BRIDGE_DIGEST_SUFFIXES:
                 continue
             try:

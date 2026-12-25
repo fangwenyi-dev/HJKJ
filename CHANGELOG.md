@@ -3,6 +3,23 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.7.2] - 2026-12-25 · 修复 Tuya 同步补丁后仍提示「内置与已安装不同」
+
+- **现象**：Tuya 页显示「本页内置快照 v1.1.2 与已安装 v1.1.2 不同（同版本也可能是
+  补丁差异）」，点「同步内置补丁…」并重启 HA 后仍一直显示。
+- **根因**：Tuya 集成在 HA 启动后会向自己的包目录写入云端规则缓存
+  `custom_components/tuya_cloud_ha_bridge/rules/rules.json`（`rules/__init__.py`）。
+  v2.7.1 的补丁指纹把包内所有 `.json` 都计入，因此**同步刚完成时指纹一致，
+  HA 一重启该运行时缓存文件生成/刷新 → 已安装指纹立刻又与内置快照不同**，
+  页面判定 `update_available=true`，形成死循环。
+- **修复**：Tuya 内容指纹跳过运行时生成的 `rules/rules.json`，其余 `.py/.json/.yaml/.yml`
+  仍逐文件比对（防同版本补丁差异）；同步仍会备份并替换代码，保留
+  `.storage/tuya_cloud_ha_bridge` 凭据/虚拟网关绑定。新增回归测试在同步后写入
+  运行时 `rules/rules.json`，确认 `update_available` 仍为 false。
+- **验证**：网关全量 **2526 passed / 17 failed**（17 条既有 Windows 基线红）；
+  语音 **3534 passed / 9 skipped**；真实 HA 金标 **PASS 26 / FAIL 0**；
+  `node --check`、`py_compile`、`bash -n run.sh`、ruff 通过。
+
 ## [2.7.1] - 2026-12-25 · 涂鸦 / 华为 / Apple 配置尽量收进 Web
 
 - **目标**：三个页签都能在本页完成安装/同步 Bridge、添加集成、配对/绑定、基础配置与

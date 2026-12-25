@@ -260,6 +260,12 @@ def test_sync_bridge_updates_patch_and_preserves_tuya_storage(tmp_path):
     assert (Path(result["backup"]) / "manifest.json").is_file()
     assert credential.read_text(encoding="utf-8") == '{"api_key":"keep-me"}'
 
+    # HA 启动后 Tuya 集成会把云端规则缓存写进 rules/rules.json；
+    # 这不是补丁代码，不能导致同步成功后仍提示版本/补丁不同。
+    rules_dir = target / "rules"
+    rules_dir.mkdir(exist_ok=True)
+    (rules_dir / "rules.json").write_text('{"rule_version":7}', encoding="utf-8")
+
     after = agent.status()["bridge"]
     assert after["update_available"] is False
     again = agent.sync_bridge(True)
