@@ -918,6 +918,15 @@ class AppleHomeAgent:
             "qr_data_url": qr_data_url,
             "qr_available": bool(qr_data_url),
         }
+        if not qr_data_url and str(parsed.get("qr_path") or "").startswith(
+            "/api/homekit/pairingqr?"
+        ):
+            # 加载项容器可能既无法直连 HA Core，也拿不到 Supervisor 代理
+            # （现场 2026.12.25：127.0.0.1/homeassistant 均不可达，代理 HTTP 502）。
+            # 浏览器已经登录 HA，且当前页面 origin 就是 HA；返回同源相对路径，
+            # 前端用 <img> 直接读取 HA 通知里的原图。只在后端取图失败时回传，
+            # 不写入日志/存储，也不出现在 qr_error。
+            payload["qr_path"] = parsed["qr_path"]
         if qr_error:
             payload["qr_error"] = qr_error
         return payload

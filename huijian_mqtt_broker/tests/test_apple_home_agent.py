@@ -165,6 +165,8 @@ def test_status_reads_existing_bridge_with_cover_and_pairing(tmp_path):
     assert entry["pairing"]["pin"] == "123-45-678"
     assert entry["pairing"]["qr_data_url"].startswith("data:image/svg+xml;base64,")
     assert entry["pairing"]["qr_available"] is True
+    # 后端已拿到 data URL 时，不把配对密钥路径额外暴露给页面。
+    assert "qr_path" not in entry["pairing"]
 
 
 def test_start_flow_recommends_cover_and_cancel(tmp_path):

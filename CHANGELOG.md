@@ -3,6 +3,25 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.7.6] - 2026-12-25 · 修复 Apple Home 后端取二维码在加载项网络下失败（浏览器同源回退）
+
+- **现象**：升级 2.7.5 后 HomeKit Bridge 可创建、通知里能看到二维码，但 Web 仍显示
+  「HA 暂未返回二维码图像」，诊断提示 `127.0.0.1:8123` / `homeassistant:8123`
+  无法连接、Supervisor 代理 HTTP 502。
+- **根因**：2.7.4 让助手在后端直连 HA Core 以绕过 Supervisor 代理的 `entry-secret`
+  query 重编码问题，但当前加载项容器实际既到不了 HA Core 的 127.0.0.1/8123，
+  也解析/连不上 `homeassistant:8123`；Supervisor `/core/api` 代理对该裸 query
+  仍返回 502。后端三条取图路径全部不可用，是环境边界，不是 HA 没有返回二维码。
+- **修复**：后端直连/代理都失败时，把配对通知里的 `qr_path`（HA 原二维码地址）
+  随配对 payload 回传给页面；页面 origin 就是已登录的 HA，前端用
+  `<img src="/api/homekit/pairingqr?...">` 同源读取 HA 返回的原 SVG 二维码。
+  仅在后端取图失败时走此回退；不再只依赖容器内网络。图片加载失败时隐藏破图、
+  显示 PIN 手动输入兜底提示。配对 secret 不写日志/存储，成功取图时也不额外回传。
+- **验证**：本次仅修改网关/Web，网关全量 **2565 passed / 17 failed**（17 条为既有
+  Windows 环境基线）；`py_compile`、`node --check`、CI 范围 `ruff`、
+  `git diff --check` 通过。新增回归测试覆盖失败时回传 `qr_path`、成功时不暴露
+  `qr_path`、前端同源 img 回退与加载失败兜底。
+
 ## [2.7.5] - 2026-12-25 · 修复 Apple Home 在无已加载 Bridge 时误报 HomeKit 不可用
 
 - **现象**：升级 2.7.4 后 Apple Home 页签显示「未加载 homekit 组件」/「HomeKit Bridge

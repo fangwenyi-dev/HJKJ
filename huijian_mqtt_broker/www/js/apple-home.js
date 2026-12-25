@@ -564,12 +564,25 @@
         if (!pairing) return '';
         var name = (entry && (entry.name || entry.title)) || 'HomeKit Bridge';
         var pin = pairing.pin || '';
-        var qrHtml = pairing.qr_data_url
-            ? '<div class="apple-qr-center"><img class="apple-qr-img" src="' + esc(pairing.qr_data_url) + '" alt="Apple 家庭配对二维码"></div>'
-            : '<div class="oc-warn">HA 暂未返回二维码图像；请用下面的 PIN 在「家庭」App 里手动输入配对码。</div>' +
+        var qrSrc = pairing.qr_data_url || pairing.qr_path;
+        var qrHtml;
+        if (qrSrc) {
+            // 后端直连/Supervisor 都拿不到图时（容器网络不可达 HA Core），
+            // qr_path 是 HA 配对通知里的同源相对地址；页面 origin 就是 HA，
+            // <img> 可直接使用 HA 登录态拿到原图。只在回退时带 data 标记。
+            var browserFallback = !pairing.qr_data_url;
+            qrHtml = '<div class="apple-qr-center"><img class="apple-qr-img" src="' + esc(qrSrc) +
+                '" alt="Apple 家庭配对二维码"' +
+                (browserFallback ? ' data-apple-qr-browser="1"' : '') + '></div>' +
+                (browserFallback
+                    ? '<p class="oc-hint" data-apple-qr-fallback hidden>二维码图像未显示？请用下面 PIN 在「家庭」App 里手动输入配对码。</p>'
+                    : '');
+        } else {
+            qrHtml = '<div class="oc-warn">HA 暂未返回二维码图像；请用下面的 PIN 在「家庭」App 里手动输入配对码。</div>' +
                 (pairing.qr_error
                     ? '<p class="oc-hint">二维码获取诊断：' + esc(pairing.qr_error) + '</p>'
                     : '');
+        }
         return '' +
             '<div class="apple-pin-row"><span class="oc-muted">配对码</span>' +
                 '<span class="apple-pin">' + esc(pin || '—') + '</span></div>' +
@@ -579,6 +592,27 @@
                 '<li><b>打开「家庭」App</b>：右上角 + → 添加配件 → 扫描上面的二维码；或选择手动输入配对码，填 <b>' + esc(pin || 'PIN') + '</b>。</li>' +
                 '<li>按提示把 <b>' + esc(name) + '</b> 加入家庭。若提示未找到，确认 HomeKit Bridge 为 loaded，且 HA 主机 UDP 5353 与桥端口可达。</li>' +
             '</ol>';
+    }
+
+    // 浏览器 <img> 加载同源 HA 原图失败时，显式退回到 PIN 指引，不留下破图。
+    function hydratePairingQr(root) {
+        var scope = root || document;
+        var imgs = scope.querySelectorAll ? scope.querySelectorAll('img[data-apple-qr-browser]') : [];
+        Array.prototype.forEach.call(imgs, function (img) {
+            if (img.getAttribute('data-apple-qr-bound') === '1') return;
+            img.setAttribute('data-apple-qr-bound', '1');
+            var center = img.closest ? img.closest('.apple-qr-center') : null;
+            var fallback = center && center.nextElementSibling;
+            function failed() {
+                img.hidden = true;
+                if (fallback && fallback.hasAttribute
+                        && fallback.hasAttribute('data-apple-qr-fallback')) {
+                    fallback.hidden = false;
+                }
+            }
+            img.addEventListener('error', failed);
+            if (img.complete && img.naturalWidth === 0) failed();
+        });
     }
 
     function bridgesCardHtml() {
@@ -741,6 +775,7 @@
             html += boundaryCardHtml();
         }
         root.innerHTML = html;
+        hydratePairingQr(root);
     }
 
     // ------------------------------------------------------------------ 弹窗
@@ -1044,6 +1079,7 @@
                 '<div class="oc-modal-body">' + body + '</div>' +
                 '<div class="oc-modal-foot">' + footer + '</div>' +
             '</div>';
+        hydratePairingQr(host);
     }
 
     function openIntegrations() {

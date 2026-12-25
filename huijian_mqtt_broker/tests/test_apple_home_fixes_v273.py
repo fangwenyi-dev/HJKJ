@@ -389,6 +389,8 @@ def test_qr_all_candidates_fail_returns_none_and_sanitized_diagnostic(tmp_path, 
     assert payload["pin"] == "123-45-678"
     assert payload["qr_data_url"] is None
     assert payload["qr_available"] is False
+    # 后端直连/代理都失败时，回传同源二维码路径给已登录 HA 的浏览器直接取原图。
+    assert payload["qr_path"] == f"/api/homekit/pairingqr?{base.ENTRY_ID}-secret123"
     error = payload.get("qr_error", "")
     assert "HTTP 401" in error and "HTTP 502" in error
     for forbidden in ("secret123", "pairingqr", "supervisor-token", "test-token"):
@@ -833,6 +835,7 @@ def test_js_empty_options_step_shows_hint_blocks_submit_and_disables_save():
         " requests.push({ path: path, body: options && options.body });"
         " return Promise.resolve({ done: true }); }\n"
         "function render() {}\n"
+        "function hydratePairingQr() {}\n"
         "function toast() {}\n"
         "async function refresh() {}\n"
         + _js_lib(
@@ -964,3 +967,52 @@ def test_new_option_and_yaml_styles_are_present():
     assert ".apple-option-check" in CSS
     assert "textarea.oc-select" in CSS
     assert ".apple-yaml-note" in CSS
+
+
+def test_js_pairing_block_uses_same_origin_qr_path_when_backend_fetch_failed():
+    assert "hydratePairingQr(root);" in JS
+    assert "hydratePairingQr(host);" in JS
+    script = (
+        "var S = {};\n"
+        + _js_lib("esc", "pairingBlockHtml", "hydratePairingQr")
+        + r"""
+var bad = [];
+function want(cond, msg) { if (!cond) bad.push(msg); }
+var pairing = {
+  pin: '123-45-678',
+  qr_data_url: null,
+  qr_available: false,
+  qr_path: '/api/homekit/pairingqr?entry-secret',
+  qr_error: '获取 HomeKit 配对二维码失败（Supervisor 代理：HTTP 502）'
+};
+var html = pairingBlockHtml(pairing, { name: 'Bridge' });
+want(html.indexOf('src="/api/homekit/pairingqr?entry-secret"') >= 0,
+     '后端取图失败时没有把同源 HA 二维码地址交给 <img>');
+want(html.indexOf('data-apple-qr-browser="1"') >= 0, '没有标记浏览器回退图片');
+want(html.indexOf('二维码获取诊断') < 0, '回退成功路径不应再显示后端失败警告');
+want(html.indexOf('data-apple-qr-fallback') >= 0, '缺少图片加载失败时的 PIN 兜底提示');
+
+// 模拟图片加载失败：隐藏破图并露出 PIN 手动配对提示。
+var listeners = {};
+var fallback = {
+  hidden: true,
+  hasAttribute: function (n) { return n === 'data-apple-qr-fallback'; }
+};
+var img = {
+  hidden: false, complete: false, naturalWidth: 0,
+  attrs: {},
+  getAttribute: function (n) { return this.attrs[n] || null; },
+  setAttribute: function (n, v) { this.attrs[n] = v; },
+  addEventListener: function (n, fn) { listeners[n] = fn; },
+  closest: function () { return { nextElementSibling: fallback }; }
+};
+hydratePairingQr({ querySelectorAll: function () { return [img]; } });
+if (typeof listeners.error !== 'function') throw new Error('没有绑定 error 事件');
+listeners.error();
+want(img.hidden === true, '加载失败后破图没有隐藏');
+want(fallback.hidden === false, '加载失败后 PIN 手动输入提示未显示');
+if (bad.length) { console.log(bad.join(' / ')); process.exit(1); }
+console.log('OK');
+"""
+    )
+    _run_node(script, "browser-qr-fallback")
