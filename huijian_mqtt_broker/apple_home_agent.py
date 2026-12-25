@@ -756,6 +756,11 @@ class AppleHomeAgent:
                     "hap_name": hap_name,
                     "port": port,
                     "state": str(runtime_entry.get("state") or "unknown"),
+                    "modified_at": (
+                        runtime_entry.get("modified_at")
+                        if runtime_entry.get("modified_at") is not None
+                        else file_entry.get("modified_at")
+                    ),
                     "source": source,
                     "yaml_managed": source == "import",
                     "include_domains": include_domains,
@@ -773,6 +778,40 @@ class AppleHomeAgent:
                 }
             )
         return result
+
+    def _entry_modified_stamp(self, entry_id: str) -> float | None:
+        entry = next(
+            (item for item in self._homekit_entries() if item["entry_id"] == entry_id),
+            None,
+        )
+        value = entry.get("modified_at") if entry else None
+        if isinstance(value, (int, float)):
+            return float(value)
+        return None
+
+    def _wait_for_entry_reload(
+        self, entry_id: str, before_modified: float | None, timeout: float = 12.0
+    ) -> bool:
+        """选项保存后等 HA 完成 config entry reload，避免紧接着读到旧状态。
+
+        HA 的原生 OptionsFlow 返回 create_entry 时，配置监听器还会异步重载
+        HomeKit；若前端立刻拉 /status，可能拿到旧的 filter 和已作废的旧二维码。
+        config entry 的 modified_at 在选项落盘时更新，state 最终回到 loaded。
+        """
+        if before_modified is None:
+            return False
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            entry = next(
+                (item for item in self._homekit_entries() if item["entry_id"] == entry_id),
+                None,
+            )
+            if entry and entry.get("state") == "loaded":
+                after = entry.get("modified_at")
+                if isinstance(after, (int, float)) and float(after) > before_modified + 1e-6:
+                    return True
+            time.sleep(0.25)
+        return False
 
     def _read_device_registry(self) -> list[dict[str, Any]]:
         path = self.config_dir / ".storage" / "core.device_registry"
@@ -1384,6 +1423,7 @@ class AppleHomeAgent:
             # 由页面渲染字段并按 HA 返回的 schema 回填，原样提交即可。
             payload = dict(values)
 
+        before_modified = self._entry_modified_stamp(entry_id)
         try:
             result = self.ha.request(
                 "POST",
@@ -1410,6 +1450,7 @@ class AppleHomeAgent:
             if flow_type == "form" and result.get("step_id") in ("include", "exclude", "accessory"):
                 return self._options_form_payload(result, entry_id, flow_id)
             if flow_type == "create_entry":
+                self._wait_for_entry_reload(entry_id, before_modified)
                 return {"ok": True, "entry_id": entry_id, "flow_id": flow_id, "done": True}
             raise AgentError(
                 f"HomeKit 选项流程进入意外步骤：{result.get('step_id') or flow_type}",
@@ -1421,6 +1462,7 @@ class AppleHomeAgent:
         # 页面渲染，由用户修改后继续提交，直至 create_entry。
         flow_type = result.get("type")
         if flow_type == "create_entry":
+            self._wait_for_entry_reload(entry_id, before_modified)
             return {"ok": True, "entry_id": entry_id, "flow_id": flow_id, "done": True}
         if flow_type == "form":
             return self._options_form_payload(result, entry_id, flow_id)

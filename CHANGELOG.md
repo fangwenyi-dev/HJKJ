@@ -3,6 +3,35 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.7.8] - 2026-12-25 · 修复 Apple 配对页仍显示旧二维码/旧筛选（切回前台不刷新 + 选项保存后抢读旧状态）
+
+- **现象**：v2.7.7 页面仍提示“同步域里没有 cover”，二维码 PIN 为旧值；扫描该码
+  提示无法添加配件。现场同一时刻 HA 的 HomeKit 条目已包含 `cover` 且实际有 53 个
+  accessory，最新配对通知的 PIN 与页面显示的完全不同。
+- **根因（两条叠加）**：
+  1. `huijian.js` 的 `kickOnReturn()` 在 visibilitychange/focus 时只调用
+     `silentRefresh()`（首页数据），没有刷新当前平台页签（华为/涂鸦/Apple）。
+     用户从 HA 原生 HomeKit Bridge 页面或另一个浏览器标签切回来时，Apple 页仍
+     缓存旧条目/旧同步域/旧 PIN 与旧二维码；HomeKit reload/重建后旧码已经失效，
+     扫描旧码必然提示无法添加配件。
+  2. 保存 HomeKit 选项后，HA 的 `OptionsFlow` 返回 `create_entry` 时配置监听器
+     还会异步重载 HomeKit；Web 立刻只 `refresh()` 一次，可能读到重载前的旧
+     filter、旧通知与旧二维码，页面就此停在过期快照上。
+- **修复**：
+  - `kickOnReturn` 在补刷首页之外，若当前是 `tab-huawei/tab-tuya/tab-apple`
+    则调用 `refreshActiveTab()` 刷新当前平台状态（沿用 1500ms 去重，不增加轮询）；
+  - `apple_home_agent` 的 HomeKit 条目补 `modified_at`，`advance_options` 在
+    `create_entry` 后等待条目 `modified_at` 前进且 `state=loaded`（最长 12s，
+    既有未返回 modified_at 的测试桩不等待），避免把重载前快照返回给前端；
+  - 选项保存成功时先撤下旧 pairing（旧码立即作废，不能继续摆在页面上），后端
+    等待重载完成后前端再刷新；若 refreshing 后配对签名仍与保存前相同，再延迟
+    1.5s 补刷一次。
+- **验证**：本次仅修改网关/Web；网关全量 **2568 passed / 17 failed**（17 条为既有
+  Windows 环境基线）；`py_compile`、`node --check`、CI 范围 `ruff`、
+  `git diff --check` 通过。新增 `kickOnReturn` 在 `tab-apple` 下确实调用
+  `refreshActiveTab` 的 Node 真跑，以及 `_wait_for_entry_reload` 等
+  `modified_at` 前进且 `state=loaded` 的回归。
+
 ## [2.7.7] - 2026-12-25 · 对照 HA 原生 HomeKit Bridge 重做选项流程的空步骤/空选项提交
 
 - **现象**：Apple Home 里通过 HA 原生 HomeKit Bridge 可以完成配置和配对，但走

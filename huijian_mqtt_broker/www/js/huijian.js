@@ -321,6 +321,18 @@
                 }
             }
             silentRefresh();
+            // 平台页签（华为/涂鸦/Apple）各自持有 status/pairing 等状态；从 HA 原生页
+            // 或别的后台标签切回来时，不能只刷首页数据。否则 Apple 页仍显示旧的
+            // PIN/二维码（HomeKit reload 后旧码已经失效），用户扫旧码必然失败。
+            try {
+                var classes = document.body && document.body.classList;
+                if (classes && (classes.contains('tab-huawei')
+                        || classes.contains('tab-tuya')
+                        || classes.contains('tab-apple'))
+                        && typeof refreshActiveTab === 'function') {
+                    refreshActiveTab();
+                }
+            } catch (e) { /* 平台助手不可用时保留首页刷新 */ }
         }
 
         function refreshBindQr() {

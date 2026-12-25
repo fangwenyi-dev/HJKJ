@@ -453,3 +453,28 @@ def test_homekit_available_uses_config_flow_when_component_not_loaded(tmp_path):
     # 真正不可配置时仍应报不可用，而不是为了放行一味返回 True。
     ha.flow_handlers = ["cover"]
     assert agent.status()["homekit_available"] is False
+
+
+def test_wait_for_entry_reload_waits_until_modified_and_loaded(tmp_path, monkeypatch):
+    """选项保存后必须等 HA config entry 真正重载完，不能立刻返回旧状态。"""
+    agent, ha, _config = build_env(tmp_path, entries=[_existing_entry()])
+    ha.runtime_entries = [{
+        "entry_id": ENTRY_ID, "domain": "homekit", "title": "HASS Bridge:21064",
+        "state": "loaded", "modified_at": 12345,
+    }]
+    entry = next(e for e in agent._homekit_entries() if e["entry_id"] == ENTRY_ID)
+    assert entry["modified_at"] == 12345
+
+    monkeypatch.setattr(agent_mod.time, "sleep", lambda _seconds: None)
+    sequence = [
+        [{"entry_id": ENTRY_ID, "state": "unloading", "modified_at": 100.0}],
+        [{"entry_id": ENTRY_ID, "state": "unloading", "modified_at": 100.0}],
+        [{"entry_id": ENTRY_ID, "state": "loaded", "modified_at": 101.0}],
+    ]
+    calls = []
+    def fake_entries():
+        calls.append(1)
+        return sequence.pop(0) if sequence else sequence[-1]
+    monkeypatch.setattr(agent, "_homekit_entries", fake_entries)
+    assert agent._wait_for_entry_reload(ENTRY_ID, 100.0, timeout=5.0) is True
+    assert len(calls) == 3

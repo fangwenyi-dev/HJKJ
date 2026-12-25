@@ -371,3 +371,40 @@ def test_settle_window_still_leaves_the_30s_baseline_alone():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+def test_kick_on_return_refreshes_active_apple_tab():
+    """从 HA 原生页/后台标签切回 Apple 页时，必须同时刷新 Apple 自己的状态。
+
+    否则 HA reload 后页面仍拿旧 PIN/旧二维码；旧码已作废，扫描会报无法添加配件。
+    """
+    body = _body("kickOnReturn")
+    assert "refreshActiveTab" in body, "切回前台只刷首页，平台页签的二维码/筛选不会更新"
+    _run_node(_decls() + body + """
+let hidden = false;
+let activeClass = 'tab-apple';
+const document = {
+  get hidden() { return hidden; },
+  body: { classList: { contains: function (name) { return name === activeClass; } } }
+};
+let mainRefreshed = 0;
+let tabRefreshed = 0;
+function silentRefresh() { mainRefreshed++; }
+function renderSyncTip() {}
+function refreshActiveTab() { tabRefreshed++; }
+let now = 5000000;
+Date.now = () => now;
+performance.now = () => now;
+
+let bad = [];
+function want(cond, msg) { if (!cond) bad.push(msg); }
+kickOnReturn();
+want(mainRefreshed === 1, '切回前台没有补刷首页');
+want(tabRefreshed === 1, '在 Apple 页签切回前台时没有刷新 Apple 状态');
+now += 5000;
+activeClass = 'tab-home';
+kickOnReturn();
+want(tabRefreshed === 1, '首页页签不应调用平台 refreshActiveTab');
+if (bad.length) { console.log(bad.join(' / ')); process.exit(1); }
+console.log('OK');
+""")

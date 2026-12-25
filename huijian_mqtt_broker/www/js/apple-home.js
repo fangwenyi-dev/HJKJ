@@ -129,6 +129,12 @@
         return null;
     }
 
+    function pairingSignature(pairing) {
+        if (!pairing) return '';
+        return String(pairing.pin || '') + '|' + String(pairing.qr_path || '')
+            + '|' + String(pairing.qr_data_url || '').slice(0, 80);
+    }
+
     async function openAddBridge() {
         if (S.busy || S.modalBusy) return;
         S.lastFocus = document.activeElement;
@@ -323,6 +329,10 @@
 
     async function submitOptions() {
         if (S.modalBusy || !S.optionFlowId || !S.optionStepId) return;
+        var oldEntryForPairing = entryById(S.optionEntryId);
+        var oldPairingSignature = pairingSignature(
+            oldEntryForPairing && oldEntryForPairing.pairing
+        );
         // 与 HA 原生配置流程一致：空步骤/空选项字段也是合法的一步（用户点
         // “下一步”就是提交 {} 或 []，HA 才会进入下一步）。这里必须提交全部
         // 已识别字段（包括渲染层因 options=[] 没显示出来的多选空值），不能因
@@ -364,8 +374,22 @@
                 S.optionValues = {};
                 S.modal = null;
                 S.modalBusy = false;
-                toast('HomeKit Bridge 设置已保存；HomeKit 会自动重载', 'ok');
+                // HomeKit reload 会让旧二维码立即作废；先撤下旧图，避免用户扫旧码。
+                var savedEntry = entryById(S.optionEntryId);
+                if (savedEntry) {
+                    savedEntry.pairing = null;
+                    savedEntry.pairing_error = null;
+                }
+                toast('HomeKit Bridge 设置已保存，正在等待 HomeKit 重载并刷新配对二维码…', 'ok');
+                render();
                 await refresh();
+                var freshEntry = entryById(S.optionEntryId);
+                if (oldPairingSignature
+                        && pairingSignature(freshEntry && freshEntry.pairing) === oldPairingSignature) {
+                    // 极端情况下 HA reload 比后端等待更慢：再给一次机会刷新。
+                    await new Promise(function (resolve) { setTimeout(resolve, 1500); });
+                    await refresh();
+                }
             } else {
                 S.optionStepId = result.step_id || '';
                 S.optionFields = result.fields || [];

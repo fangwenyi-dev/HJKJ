@@ -842,6 +842,7 @@ def test_js_empty_options_step_matches_native_continue_with_empty_submit():
             "esc", "optionDefaults", "optionFieldLabel", "optionLabel", "entityLabel",
             "optionFieldRenderable", "optionFieldsRenderable", "optionFieldHtml",
             "collectOptionValues", "optionStepHint", "renderModal", "submitOptions",
+            "entryById", "pairingSignature",
         )
         + """
 var bad = [];
