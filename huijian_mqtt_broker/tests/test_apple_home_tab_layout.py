@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v2.7.2：新增「Apple Home」页签（Web + HomeKit Bridge 助手）的静态契约。"""
+"""v2.7.3：新增「Apple Home」页签（Web + HomeKit Bridge 助手）的静态契约。"""
 
 from pathlib import Path
 
@@ -25,8 +25,8 @@ def test_apple_home_tab_and_panel_are_in_index():
     # 旧四张主平台页签都还在
     for tab in ("tabHome", "tabHuawei", "tabTuya", "tabWeapp"):
         assert f'id="{tab}"' in INDEX
-    assert 'css/apple-home.css?v=2.7.2"' in INDEX
-    assert 'js/apple-home.js?v=2.7.2"' in INDEX
+    assert 'css/apple-home.css?v=2.7.3"' in INDEX
+    assert 'js/apple-home.js?v=2.7.3"' in INDEX
 
 
 def test_apple_home_tab_is_wired_into_shared_switch_tab():
@@ -40,7 +40,7 @@ def test_apple_home_tab_is_wired_into_shared_switch_tab():
     assert "body.tab-apple #statusCard" in CSS
     assert "body.tab-apple .layout" in CSS
     assert ".apple-wrap[hidden]" in CSS
-    # v2.7.2：值不再右对齐到卡片外，改用标签 + 左对齐值网格并允许长文本换行
+    # v2.7.3：值不再右对齐到卡片外，改用标签 + 左对齐值网格并允许长文本换行
     assert ".apple-root .oc-kv-row" in CSS
     assert "grid-template-columns: max-content minmax(0, 1fr)" in CSS
     assert "overflow-wrap: anywhere" in CSS
@@ -67,6 +67,15 @@ def test_apple_home_calls_own_agent_and_never_persists_secret():
         assert token in JS
     assert "HomeKit Bridge" in JS
     assert "二维码" in JS
+
+
+def test_apple_management_buttons_use_complete_labels_without_ellipsis():
+    # 用户反馈红框按钮像被截断：按钮文案不得用字面省略号，改为完整动作名
+    for label in ("编辑过滤与模式", "修改桥名称", "解除 Apple 家庭配对", "删除 HomeKit Bridge"):
+        assert label in JS
+    for old in ("编辑过滤 / 模式…", ">改名…<", ">解除配对…<", ">删除桥…<"):
+        assert old not in JS
+    assert "高级管理" in JS and ".apple-manage-label" in CSS
 
 
 def test_apple_home_agent_route_and_startup_are_wired():

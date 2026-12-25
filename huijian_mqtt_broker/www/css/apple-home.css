@@ -49,6 +49,7 @@ body.tab-apple #roomBar { display: none !important; }
 .apple-bridge-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
 .apple-bridge-title b { font-size: 13px; color: var(--text-primary); }
 .apple-bridge-block .oc-kv { margin: 4px 0 8px; }
+.apple-manage-label { margin-top: 12px; font-size: 11px; color: var(--text-secondary); letter-spacing: .04em; }
 .apple-bridge-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 
 .apple-qr-center { display: flex; flex-direction: column; align-items: center; gap: 8px; margin: 10px 0 12px; }

@@ -539,7 +539,7 @@
                     '<li>Apple 家庭最多约 150 个 accessory；HA 主机需允许 <b>UDP 5353</b> 与桥端口（默认从 TCP 21064 起）。</li>' +
                 '</ul>' +
                 '<div class="oc-btnrow">' +
-                    '<button class="btn btn-primary btn-sm" data-apple-action="add-bridge"' + ((S.busy || S.loading) ? ' disabled' : '') + '>创建 HomeKit Bridge…</button>' +
+                    '<button class="btn btn-primary btn-sm" data-apple-action="add-bridge"' + ((S.busy || S.loading) ? ' disabled' : '') + '>创建 HomeKit Bridge</button>' +
                 '</div>' +
                 '<p class="oc-hint">创建后还需要在 iPhone / iPad 的「家庭」App 里扫码添加配件；扫码这一步无法由 Web 代替。</p>' +
             '</div>';
@@ -602,11 +602,12 @@
                        '<p class="oc-hint">只有尚未配对的桥才有配对二维码 / PIN；已配对的桥不会再显示通知。重发会 reload HomeKit 集成，仅对未配对桥有效。</p>';
                }
                html += '' +
+                   '<div class="apple-manage-label">高级管理</div>' +
                    '<div class="apple-bridge-actions">' +
-                       '<button class="btn btn-ghost btn-sm" data-apple-action="edit-options" data-entry-id="' + esc(entry.entry_id) + '">编辑过滤 / 模式…</button>' +
-                       '<button class="btn btn-ghost btn-sm" data-apple-action="rename" data-entry-id="' + esc(entry.entry_id) + '">改名…</button>' +
-                       '<button class="btn btn-ghost btn-sm" data-apple-action="unpair" data-entry-id="' + esc(entry.entry_id) + '">解除配对…</button>' +
-                       '<button class="btn btn-ghost btn-sm" data-apple-action="delete" data-entry-id="' + esc(entry.entry_id) + '">删除桥…</button>' +
+                       '<button class="btn btn-ghost btn-sm" data-apple-action="edit-options" data-entry-id="' + esc(entry.entry_id) + '">编辑过滤与模式</button>' +
+                       '<button class="btn btn-ghost btn-sm" data-apple-action="rename" data-entry-id="' + esc(entry.entry_id) + '">修改桥名称</button>' +
+                       '<button class="btn btn-ghost btn-sm" data-apple-action="unpair" data-entry-id="' + esc(entry.entry_id) + '">解除 Apple 家庭配对</button>' +
+                       '<button class="btn btn-ghost btn-sm" data-apple-action="delete" data-entry-id="' + esc(entry.entry_id) + '">删除 HomeKit Bridge</button>' +
                    '</div>';
                html += '</div>';
             return html;
@@ -615,9 +616,9 @@
         if (!anyCover) {
             extra = '' +
                 '<div class="oc-warn">当前 HomeKit Bridge 的 <code>include_domains</code> 里没有看到 <b>cover</b>；慧尖开窗器不会出现在 Apple 家庭。' +
-                    '点该桥的「编辑过滤 / 模式…」把 cover 加进去，或者新建一个只包含 cover 的专用桥。</div>' +
+                    '点该桥的「编辑过滤与模式」把 cover 加进去，或者新建一个只包含 cover 的专用桥。</div>' +
                 '<div class="oc-btnrow">' +
-                    '<button class="btn btn-primary btn-sm" data-apple-action="add-bridge"' + ((S.busy || S.loading) ? ' disabled' : '') + '>新建仅含 cover 的 Bridge…</button>' +
+                    '<button class="btn btn-primary btn-sm" data-apple-action="add-bridge"' + ((S.busy || S.loading) ? ' disabled' : '') + '>新建仅含 cover 的 Bridge</button>' +
                 '</div>' +
                 '<p class="oc-hint">新建第二个桥不会修改原桥，Apple 家庭里会多一个桥；端口会由 HA 自动分配下一个空闲端口。</p>';
         }
