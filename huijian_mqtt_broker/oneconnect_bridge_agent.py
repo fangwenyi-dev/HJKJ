@@ -880,8 +880,12 @@ class OneConnectAgent:
                 {"type": "persistent_notification/get"},
                 timeout=8.0,
             )
-        except Exception:  # noqa: BLE001 - 读不到通知不影响状态页
-            return []
+        except Exception as exc:  # noqa: BLE001 - 明确区分“读取失败”和“无通知”
+            raise AgentError(
+                "读取 HA 配对通知失败：无法连接 HA WebSocket 或认证/协议异常",
+                502,
+                "pairing_notifications_unavailable",
+            ) from exc
         return [item for item in result if isinstance(item, dict)] if isinstance(result, list) else []
 
     def refresh_pairing(self, entry_id: Any, reload: bool = False) -> dict[str, Any]:
@@ -1379,7 +1383,13 @@ class OneConnectAgent:
             installed_digest and vendor.get("digest") and installed_digest == vendor["digest"]
         )
         entries = snapshot["gateways"]
-        notifications = self._pairing_notifications() if entries else []
+        notifications: list[dict[str, Any]] = []
+        pairing_error: str | None = None
+        if entries:
+            try:
+                notifications = self._pairing_notifications()
+            except AgentError as exc:
+                pairing_error = exc.message
         for entry in entries:
             entry["pairing"] = _pairing_from_notifications(
                 str(entry.get("serial") or ""), notifications
@@ -1403,6 +1413,7 @@ class OneConnectAgent:
             "ha_api_ok": snapshot["states_error"] is None,
             "ha_api_error": snapshot["states_error"],
             "registry_error": snapshot["registry_error"],
+            "pairing_error": pairing_error,
             "models": [
                 {
                     "id": model_id,
@@ -1564,9 +1575,17 @@ class OneConnectAgent:
                     "capacity_exceeded",
                 )
 
-            # 优先在文件末尾追加文本块（保留原注释/手工条目）；只有 children 不是
-            # 最后一个顶层键时才退回整份 YAML 重写（会丢注释，结果里如实告知）。
-            preserve_comments = list(mapping.keys())[-1:] == ["children"]
+            # 优先在文件末尾追加文本块（保留原注释/手工条目）；但只有 children
+            # 是最后一个顶层键且是非空块映射时才能安全追加。删除最后一个子设备
+            # 后 mapping 是 `children: {}`（flow 空映射），直接追加缩进块会变成
+            # 非法 YAML；4 空格手工缩进/flow 非空映射也会追加失败。追加后统一
+            # 解析校验，失败则退回整份 safe_dump（会丢注释，结果里如实告知）。
+            preserve_comments = (
+                list(mapping.keys())[-1:] == ["children"]
+                and isinstance(children, dict)
+                and len(children) > 0
+            )
+            parsed: Any = None
             if preserve_comments:
                 snippet = yaml.safe_dump(
                     new_children, allow_unicode=True, sort_keys=False, default_flow_style=False
@@ -1577,16 +1596,17 @@ class OneConnectAgent:
                     f"\n  # --- 慧尖 Web「华为智慧生活」生成（{model_label}，绑定慧尖 cover） ---\n"
                 )
                 new_text += _indent_yaml_snippet(snippet)
-            else:
+                try:
+                    parsed = yaml.safe_load(new_text)
+                except Exception:  # noqa: BLE001 - 追加失败则退回整份重写
+                    preserve_comments = False
+            if not preserve_comments:
                 merged = dict(mapping)
                 merged["children"] = {**children, **new_children}
                 new_text = yaml.safe_dump(
                     merged, allow_unicode=True, sort_keys=False, default_flow_style=False
                 )
-            try:
                 parsed = yaml.safe_load(new_text)
-            except Exception as exc:  # noqa: BLE001
-                raise AgentError(f"生成的 mapping.yaml 校验失败：{exc}", 500, "mapping_build_failed") from exc
             if not isinstance(parsed, dict) or not all(
                 key in (parsed.get("children") or {}) for key in new_order
             ):
@@ -2096,7 +2116,14 @@ class OneConnectAgent:
                     "capacity_exceeded",
                 )
 
-            preserve_comments = list(mapping.keys())[-1:] == ["children"]
+            # 与 save_mapping 同一判据：空 children（删除最后一个子设备后的
+            # `children: {}`）或 flow/缩进不一致时不能追加文本块，退回整份重写。
+            preserve_comments = (
+                list(mapping.keys())[-1:] == ["children"]
+                and isinstance(children, dict)
+                and len(children) > 0
+            )
+            parsed: Any = None
             if preserve_comments:
                 snippet = yaml.safe_dump(
                     new_children, allow_unicode=True, sort_keys=False, default_flow_style=False
@@ -2104,16 +2131,17 @@ class OneConnectAgent:
                 new_text = original_text if original_text.endswith("\n") else original_text + "\n"
                 new_text += f"\n  # --- 慧尖 Web「华为智慧生活」生成（{comment_label}） ---\n"
                 new_text += _indent_yaml_snippet(snippet)
-            else:
+                try:
+                    parsed = yaml.safe_load(new_text)
+                except Exception:  # noqa: BLE001 - 追加失败则退回整份重写
+                    preserve_comments = False
+            if not preserve_comments:
                 merged = dict(mapping)
                 merged["children"] = {**children, **new_children}
                 new_text = yaml.safe_dump(
                     merged, allow_unicode=True, sort_keys=False, default_flow_style=False
                 )
-            try:
                 parsed = yaml.safe_load(new_text)
-            except Exception as exc:  # noqa: BLE001
-                raise AgentError(f"生成的 mapping.yaml 校验失败：{exc}", 500, "mapping_build_failed") from exc
             if not isinstance(parsed, dict) or not all(
                 key in (parsed.get("children") or {}) for key in new_order
             ):

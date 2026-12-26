@@ -44,6 +44,7 @@
         lastFocus: null,
         initialized: false,
     };
+    var _refreshPromise = null;
 
     // 待重启标记由助手持久化在 data_dir（status.bridge.restart_pending），
     // 任何浏览器/页签刷新后都能看到，不依赖 localStorage。
@@ -215,8 +216,7 @@
 
     // ------------------------------------------------------------------ 数据
 
-    async function refresh() {
-        if (S.loading) return;
+    async function refreshOnce() {
         S.loading = true;
         S.error = null;
         render();
@@ -285,6 +285,22 @@
         }
     }
 
+    // 并发刷新的去重/续跑：refresh() 共享同一轮 Promise；写操作完成后用
+    // refreshAfterWrite() 等旧的一轮结束再强制跑新一轮，避免旧的延迟响应把
+    // 写后的新状态覆盖回去。
+    function refresh() {
+        if (!_refreshPromise) {
+            _refreshPromise = refreshOnce().finally(function () { _refreshPromise = null; });
+        }
+        return _refreshPromise;
+    }
+
+    function refreshAfterWrite() {
+        var pending = _refreshPromise;
+        if (!pending) return refresh();
+        return pending.then(function () { return refresh(); }, function () { return refresh(); });
+    }
+
     async function setEnabled(want) {
         if (S.busy) return;
         S.busy = true;
@@ -296,7 +312,7 @@
             toast(e.message || String(e), 'err');
         } finally {
             S.busy = false;
-            await refresh();
+            await refreshAfterWrite();
         }
     }
 
@@ -321,7 +337,7 @@
             toast(e.message || String(e), 'err');
         } finally {
             S.busy = false;
-            await refresh();
+            await refreshAfterWrite();
         }
     }
 
@@ -331,7 +347,7 @@
         render();
         try {
             await request('bridge/restart-ack', { method: 'POST', body: {}, timeout: 10000 });
-            await refresh();
+            await refreshAfterWrite();
             toast('已清除重启提示；请确认 HA 已完整重启并加载新版本', 'ok');
         } catch (e) {
             toast(e.message || String(e), 'err');
@@ -359,7 +375,7 @@
             S.modalResult = result;
             S.modalBusy = false;
             toast(result.ok ? ('已接入 ' + result.added.length + ' 台开窗器') : (result.error || '映射已写入，注册待确认'), result.ok ? 'ok' : 'warn');
-            await refresh();
+            await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
             S.modalError = e.message || String(e);
@@ -392,7 +408,7 @@
             S.modalResult = result;
             S.modalBusy = false;
             toast(result.ok ? ('已接入 ' + result.added.length + ' 台 HA 设备') : (result.error || '映射已写入，注册待确认'), result.ok ? 'ok' : 'warn');
-            await refresh();
+            await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
             S.modalError = e.message || String(e);
@@ -418,13 +434,15 @@
                 body: { entry_id: target.entry_id, child_key: target.key },
                 timeout: 200000,
             });
-            S.lastResult = null;
+            // 删除结果也要保留：reload.error / comments_preserved / notifications
+            // 是用户在页面刷新后唯一能看到的持久诊断，不能只闪 3 秒 toast。
+            S.lastResult = result;
             S.modal = null;
             S.deleteTarget = null;
             S.modalBusy = false;
             S.modalError = null;
             toast(result.ok ? ('已删除映射：' + (target.name || target.key)) : (result.error || '映射已删除，重载待确认'), result.ok ? 'ok' : 'warn');
-            await refresh();
+            await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
             S.modalError = e.message || String(e);
@@ -448,7 +466,7 @@
             S.modal = null;
             S.modalBusy = false;
             toast('已安装 OneConnect Bridge v' + (result.version || '') + '，请重启 Home Assistant', 'ok');
-            await refresh();
+            await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
             S.modalError = e.message || String(e);
@@ -474,7 +492,7 @@
             } else {
                 toast('内置 OneConnect Bridge 与已安装副本一致，无需同步', 'ok');
             }
-            await refresh();
+            await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
             S.modalError = e.message || String(e);
@@ -531,7 +549,7 @@
             S.modal = null;
             S.modalBusy = false;
             toast('已添加 OneConnect Bridge 集成（' + (result.title || result.interface_ip || '') + '），正在等待配对 PIN…', 'ok');
-            await refresh();
+            await refreshAfterWrite();
             S.modal = 'pairing';
             S.modalError = null;
             S.modalResult = null;
@@ -767,6 +785,10 @@
                             esc(gateway.pairing.expires_hint || '约 5 分钟') + '</span>' +
                             '<div class="oc-hint">在华为智慧生活 App → 添加设备/网关 → 选择发现到的网关 → 手动输入 PIN。本页已自动读取 HA 配对通知，无需去 HA 通知中心。</div></div>'
                         : '') +
+                    ((!gateway.pairing || !gateway.pairing.pin) && S.status.pairing_error
+                        ? '<div class="oc-warn">读取 HA 配对通知失败：' + esc(S.status.pairing_error) +
+                            '。当前无法确认是否存在 PIN，请检查 HA WebSocket/通知读取后刷新，不要反复重新生成。</div>'
+                        : '') +
                     (chips ? '<div class="oc-chips">' + chips + '</div>' : '<div class="oc-hint">还没有已注册的子设备。</div>') +
                     retiredModelsWarningHtml(children) +
                     '<div class="oc-meta">映射文件：<code>' + esc(gateway.mapping_path) + '</code>' +
@@ -783,14 +805,22 @@
         var currentGateway = selectedGateway();
         if (result.entry_id && currentGateway && result.entry_id !== currentGateway.entry_id) return '';
         var ok = result.ok === true;
+        var isDelete = !!result.removed;
         var added = result.added || [];
         var notes = result.notifications || [];
         return '' +
             '<div class="card oc-card oc-result ' + (ok ? 'is-ok' : 'is-warn') + '">' +
                 '<div class="oc-card-head">' +
-                    '<div class="oc-card-title">' + (ok ? '已接入华为智慧生活' : '映射已写入，注册待确认') + '</div>' +
+                    '<div class="oc-card-title">' +
+                        (isDelete
+                            ? (ok ? '已删除华为映射' : '映射已删除，重载待确认')
+                            : (ok ? '已接入华为智慧生活' : '映射已写入，注册待确认')) +
+                    '</div>' +
                     '<button class="btn btn-ghost btn-sm" data-oc-action="dismiss-result" aria-label="关闭结果提示">×</button>' +
                 '</div>' +
+                (isDelete
+                    ? '<div class="oc-meta">已删除映射：<code>' + esc(result.removed) + '</code></div>'
+                    : '') +
                 (added.length
                     ? '<ul class="oc-result-list">' + added.map(function (item) {
                         return '<li><b>' + esc(item.name) + '</b><span>' + esc(item.entity_id) +
@@ -1247,9 +1277,16 @@
                     '<p class="oc-hint">直接到华为智慧生活 App 查看网关/设备，或回到本页刷新子设备并继续映射开窗器。</p>';
                 footer = '<button class="btn btn-ghost btn-sm" data-oc-action="close-modal">完成</button>';
             } else {
+                var pairingReadError = S.status && S.status.pairing_error;
                 body = modalResultBanner() + errorHtml +
-                    '<p class="oc-p">已检测到父网关 <b>' + esc(pairingGateway.serial || pairingGateway.title) + '</b>，' +
-                        '但当前没有读到配对 PIN 通知（可能已配对、通知已过期，或 HA 尚未生成新 PIN）。</p>' +
+                    (pairingReadError
+                        ? '<div class="oc-warn">读取 HA 配对通知失败：' + esc(pairingReadError) +
+                            '。当前无法确认是否存在 PIN；请先检查 HA WebSocket/通知读取后刷新，不要反复重生成。</div>'
+                        : '') +
+                    '<p class="oc-p">已检测到父网关 <b>' + esc(pairingGateway.serial || pairingGateway.title) + '</b>' +
+                        (pairingReadError
+                            ? '。配对通知读取失败，不能据此判断是否已配对或 PIN 过期。</p>'
+                            : '，但当前没有读到配对 PIN 通知（可能已配对、通知已过期，或 HA 尚未生成新 PIN）。</p>') +
                     pairingStepsHtml(false, true) +
                     '<p class="oc-hint">配对需要手机与 HA 主机在同一 IPv4 局域网，且 HA 主机 UDP 5683 空闲、允许组播。' +
                         '如尚未配对，点「重新生成配对 PIN…」会重载该父网关并发起新的配对。</p>';
@@ -1366,7 +1403,7 @@
             S.modal = null;
             S.modalBusy = false;
             toast('父网关网卡已保存；HA 会自动重载该父网关', 'ok');
-            await refresh();
+            await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
             S.modalError = e.message || String(e);

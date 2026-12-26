@@ -566,3 +566,24 @@ def test_options_form_payload_enriches_entity_labels_with_friendly_names(tmp_pat
     assert options[0]["area_name"] == "客厅"
     assert options[0]["device_name"] == "客厅射灯设备"
     assert options[1]["label"] == "light.unknown"
+
+
+def test_create_bridge_failure_aborts_started_flow(tmp_path):
+    agent, ha, _config = build_env(tmp_path)
+    ha.flow_user_response = {
+        "type": "form", "flow_id": "flow-fail", "step_id": "user", "errors": {},
+        "data_schema": [{
+            "type": "multi_select", "name": "include_domains", "required": True,
+            "default": [], "options": {"cover": "Cover"},
+        }],
+    }
+    ha.flow_pairing_response = {
+        "type": "form", "flow_id": "flow-fail", "step_id": "pairing",
+        "errors": {"base": "invalid"},
+    }
+    with pytest.raises(agent_mod.AgentError):
+        agent.create_bridge("flow-fail", ["cover"])
+    assert any(
+        method == "DELETE" and path == "/config/config_entries/flow/flow-fail"
+        for method, path, _payload in ha.calls
+    ), "create_bridge 失败后没有回收已启动的 HA flow"

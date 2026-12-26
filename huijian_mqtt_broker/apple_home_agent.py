@@ -908,6 +908,7 @@ class AppleHomeAgent:
             self._last_qr_error = "配对通知里的二维码路径无效"
             return None
         failures: list[str] = []
+        deadline = time.monotonic() + 8.0
         for url, use_auth, label in self._qr_candidates(qr_path):
             headers = {"Accept": "image/svg+xml, image/*;q=0.8, */*;q=0.5"}
             if use_auth:
@@ -916,7 +917,11 @@ class AppleHomeAgent:
             try:
                 # 本机直连通常毫秒级；单候选超时压到 6s，避免两个候选
                 # 都挂住时把 /status 的 30s 前端预算吃穿。
-                with urlrequest.urlopen(req, timeout=6) as resp:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    failures.append(f"{label}：超时预算耗尽")
+                    break
+                with urlrequest.urlopen(req, timeout=max(0.5, min(6.0, remaining))) as resp:
                     raw = resp.read(2 * 1024 * 1024)
                     content_type = str(resp.headers.get("Content-Type", "") or "")
             except urlerror.HTTPError as exc:
@@ -1138,6 +1143,15 @@ class AppleHomeAgent:
         }
 
     def create_bridge(self, flow_id: Any, include_domains: Any) -> dict[str, Any]:
+        """失败时清理已启动的 flow，避免重试向已消费/悬空 flow 再提交。"""
+        try:
+            return self._create_bridge_impl(flow_id, include_domains)
+        except AgentError:
+            if isinstance(flow_id, str) and flow_id:
+                self._abort_flow(flow_id)
+            raise
+
+    def _create_bridge_impl(self, flow_id: Any, include_domains: Any) -> dict[str, Any]:
         self._require_supported()
         if not isinstance(flow_id, str) or not flow_id:
             raise AgentError("缺少配置流程 ID，请重新发起", 400, "flow_id_required")

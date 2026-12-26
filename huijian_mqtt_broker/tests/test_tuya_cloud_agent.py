@@ -548,3 +548,95 @@ def test_http_health_and_post_requires_ui_header_and_confirm(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_confirm_tuya_bind_recovers_existing_entry_after_flow_gone(tmp_path, monkeypatch):
+    agent, ha, _config = build_env(tmp_path)
+    monkeypatch.setattr(agent, "_require_tuya_integration_ready", lambda: None)
+    monkeypatch.setattr(agent, "_bridge_entries", lambda: [
+        {"entry_id": "entry-already", "title": "Gateway"},
+    ])
+    calls: list[tuple[str, str, object]] = []
+    monkeypatch.setattr(ha, "request", lambda *a, **k: calls.append(a))
+    result = agent.confirm_tuya_bind("flow-gone")
+    assert result["ok"] is True and result["created"] is True
+    assert result["resumed"] is True
+    assert result["entry_id"] == "entry-already"
+    assert calls == []
+
+
+def test_confirm_tuya_bind_recovers_after_timeout_entry_written(tmp_path, monkeypatch):
+    agent, ha, _config = build_env(tmp_path)
+    monkeypatch.setattr(agent, "_require_tuya_integration_ready", lambda: None)
+    rows: list[dict] = []
+    monkeypatch.setattr(agent, "_bridge_entries", lambda: list(rows))
+
+    def fake_request(method, path, payload=None, *, timeout=None):
+        if method == "POST" and path == "/config/config_entries/flow/flow-timeout":
+            rows.append({"entry_id": "entry-timeout", "title": "Tuya Gateway"})
+            raise agent_mod.AgentError("请求超时", 502, "integration_flow_failed")
+        raise AssertionError(f"unexpected request: {method} {path}")
+
+    monkeypatch.setattr(ha, "request", fake_request)
+    result = agent.confirm_tuya_bind("flow-timeout")
+    assert result["ok"] is True and result["created"] is True
+    assert result["resumed"] is True
+    assert result["entry_id"] == "entry-timeout"
+
+
+def test_sync_tuya_bridge_preserves_runtime_rules_cache(tmp_path):
+    agent, _ha, config = build_env(tmp_path)
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "manifest.json").write_text(
+        json.dumps({"domain": "tuya_cloud_ha_bridge", "version": "1.1.2"}), encoding="utf-8"
+    )
+    (vendor / "patched.py").write_text("# patched\n", encoding="utf-8")
+    agent.vendor_dir = vendor
+    target = config / "custom_components" / "tuya_cloud_ha_bridge"
+    (target / "rules").mkdir(parents=True, exist_ok=True)
+    (target / "rules" / "rules.json").write_text('{"rule_version":7}', encoding="utf-8")
+    result = agent.sync_bridge(True)
+    assert result["changed"] is True
+    assert result["rules_cache_preserved"] is True
+    assert (target / "rules" / "rules.json").read_text(encoding="utf-8") == '{"rule_version":7}'
+    assert (target / "patched.py").read_text(encoding="utf-8") == "# patched\n"
+
+
+def test_tuya_newer_installed_does_not_advertise_or_allow_downgrade(tmp_path):
+    agent, _ha, config = build_env(tmp_path)
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "manifest.json").write_text(
+        json.dumps({"domain": "tuya_cloud_ha_bridge", "version": "1.1.2"}), encoding="utf-8"
+    )
+    (vendor / "hello.py").write_text("old bundled\n", encoding="utf-8")
+    agent.vendor_dir = vendor
+    target = config / "custom_components" / "tuya_cloud_ha_bridge"
+    (target / "manifest.json").write_text(
+        json.dumps({"domain": "tuya_cloud_ha_bridge", "version": "1.2.0"}), encoding="utf-8"
+    )
+    bridge = agent.status()["bridge"]
+    assert bridge["update_available"] is False
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.sync_bridge(True)
+    assert excinfo.value.code == "installed_newer"
+
+
+def test_install_tuya_bridge_repairs_invalid_directory(tmp_path):
+    agent, _ha, config = build_env(tmp_path)
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "manifest.json").write_text(
+        json.dumps({"domain": "tuya_cloud_ha_bridge", "version": "1.1.2"}), encoding="utf-8"
+    )
+    (vendor / "hello.py").write_text("fresh code\n", encoding="utf-8")
+    agent.vendor_dir = vendor
+    target = config / "custom_components" / "tuya_cloud_ha_bridge"
+    (target / "manifest.json").unlink()
+    assert agent.status()["bridge"]["installed"] is False
+    result = agent.install_bridge(True)
+    assert result["ok"] is True and result["repaired_invalid"] is True
+    assert result["backup"]
+    assert (target / "manifest.json").is_file()
+    assert (target / "hello.py").read_text(encoding="utf-8") == "fresh code\n"

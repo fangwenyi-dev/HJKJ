@@ -1016,3 +1016,48 @@ def test_http_get_health_and_post_requires_ui_header(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_save_mapping_after_removing_last_child_rewrites_empty_children(tmp_path):
+    """删除最后一个子设备后 children: {} 不能走文本追加（会生成非法 YAML）。"""
+    agent, ha, _config, gateway_dir = build_env(tmp_path)
+    enable(agent)
+    # 初始 mapping 只有一个手工子设备；删除它后 children 变成 {}。
+    removed = agent.remove_mapping(ENTRY_ID, "color_bulb_9mu7")
+    assert removed["ok"] is True
+    mapping = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))
+    assert mapping["children"] == {}
+
+    result = agent.save_mapping(ENTRY_ID, [COVER_ID])
+    assert result["saved"] is True
+    mapping = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))
+    key = result["added"][0]["key"]
+    assert key in mapping["children"]
+
+    # 再删掉刚添加的设备，验证 save_ha_mapping 路径同样能处理空 children。
+    assert agent.remove_mapping(ENTRY_ID, key)["ok"] is True
+    ha.overview = {"devices": [{
+        "domain": "light", "entity_id": "light.test_lamp", "name": "射灯",
+        "room": "办公室", "type_label": "灯光", "supports_brightness": True,
+        "supports_color_temp": False, "online": True,
+    }]}
+    ha_result = agent.save_ha_mapping(ENTRY_ID, ["light.test_lamp"])
+    assert ha_result["saved"] is True
+    mapping = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))
+    assert ha_result["added"][0]["key"] in mapping["children"]
+
+
+def test_status_surfaces_pairing_notification_read_error(tmp_path, monkeypatch):
+    agent, _ha, _config, _gateway_dir = build_env(tmp_path)
+
+    def broken_notifications():
+        raise agent_mod.AgentError(
+            "读取 HA 配对通知失败：无法连接 HA WebSocket 或认证/协议异常",
+            502,
+            "pairing_notifications_unavailable",
+        )
+
+    monkeypatch.setattr(agent, "_pairing_notifications", broken_notifications)
+    status = agent.status()
+    assert "读取 HA 配对通知失败" in status["pairing_error"]
+    assert all(entry.get("pairing") is None for entry in status["bridge"]["entries"])

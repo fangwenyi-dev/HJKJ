@@ -38,6 +38,7 @@
         lastFocus: null,
         initialized: false,
     };
+    var _refreshPromise = null;
 
     // 待重启标记由助手持久化在 data_dir（status.bridge.restart_pending），
     // 不把任何凭据/状态写进浏览器存储。
@@ -104,13 +105,12 @@
 
     // ------------------------------------------------------------------ 数据
 
-    async function refresh() {
-        if (S.loading) return;
+    async function refreshOnce() {
         S.loading = true;
         S.error = null;
         render();
         try {
-            var status = await request('status', { timeout: 25000 });
+            var status = await request('status', { timeout: 60000 });
             S.status = status;
             var bridge = status.bridge || {};
             var entries = bridge.entries || [];
@@ -119,7 +119,7 @@
             S.restartNotice = restartNoticeText(bridge.restart_pending);
             if (status.ha_version_ok && bridge.installed && entries.length) {
                 try {
-                    S.openers = await request('openers', { timeout: 25000 });
+                    S.openers = await request('openers', { timeout: 60000 });
                     S.openersError = null;
                 } catch (e) {
                     S.openers = null;
@@ -137,6 +137,21 @@
         }
     }
 
+    // 与华为页同一套并发刷新语义：refresh() 共享在飞 Promise；写操作后用
+    // refreshAfterWrite() 等旧快照结束再强制刷新，避免旧响应覆盖写后状态。
+    function refresh() {
+        if (!_refreshPromise) {
+            _refreshPromise = refreshOnce().finally(function () { _refreshPromise = null; });
+        }
+        return _refreshPromise;
+    }
+
+    function refreshAfterWrite() {
+        var pending = _refreshPromise;
+        if (!pending) return refresh();
+        return pending.then(function () { return refresh(); }, function () { return refresh(); });
+    }
+
     async function confirmInstall() {
         if (!S.installConfirm || S.modalBusy) return;
         S.modalBusy = true;
@@ -149,7 +164,7 @@
                S.modal = null;
             S.modalBusy = false;
             toast('已安装 Tuya Cloud HA Bridge v' + (result.version || '') + '，请重启 Home Assistant', 'ok');
-            await refresh();
+            await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
             S.modalError = e.message || String(e);
@@ -175,7 +190,7 @@
                }
                S.modal = null;
                S.modalBusy = false;
-               await refresh();
+               await refreshAfterWrite();
            } catch (e) {
                S.modalBusy = false;
                S.modalError = e.message || String(e);
@@ -190,7 +205,7 @@
            if (S.loading) return;
            try {
                await request('bridge/restart-ack', { method: 'POST', body: {}, timeout: 10000 });
-               await refresh();
+               await refreshAfterWrite();
                toast('已清除重启提示；请确认 HA 已完整重启并加载新版本', 'ok');
            } catch (e) {
                toast(e.message || String(e), 'err');
@@ -274,7 +289,7 @@
             var result = await request('integration/flow/confirm-bind', {
                 method: 'POST',
                 body: { flow_id: S.integrationFlow },
-                timeout: 60000,
+                timeout: 120000,
             });
             S.integrationFlow = null;
             S.integrationStep = '';
@@ -285,7 +300,7 @@
             S.modal = null;
             S.modalBusy = false;
             toast('Tuya Cloud HA Bridge 已创建（' + (result.title || '') + '），正在刷新…', 'ok');
-            await refresh();
+            await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
             S.modalError = e.message || String(e);
@@ -668,7 +683,7 @@
                     '复制到 <code>/config/custom_components/tuya_cloud_ha_bridge/</code>。</p>' +
                 '<ul class="oc-bullets">' +
                     '<li>这是涂鸦官方账号发布的 Home Assistant 自定义集成，使用涂鸦云做双向同步。</li>' +
-                    '<li>若目标目录已存在，<b>不会覆盖</b>，请改用 HACS 管理版本。</li>' +
+                    '<li>若目标目录已是有效安装，<b>不会覆盖</b>；若目录存在但 manifest 缺失/损坏，会先备份损坏目录再重装修复。</li>' +
                     '<li>复制完成后必须<b>重启 Home Assistant</b> 才会加载；之后还要在 HA 里添加集成并扫码绑定。</li>' +
                 '</ul>' +
                 '<label class="oc-check-row"><input type="checkbox" data-ty-change="install-confirm"' + (S.installConfirm ? ' checked' : '') + '>' +

@@ -643,17 +643,38 @@ class TuyaCloudAgent:
         self._require_tuya_integration_ready()
         if not isinstance(flow_id, str) or not flow_id:
             raise AgentError("缺少配置流程 ID，请重新发起添加", 400, "flow_id_required")
+        def existing_result(rows: list[dict[str, Any]]) -> dict[str, Any]:
+            created = rows[-1]
+            return {
+                "ok": True,
+                "created": True,
+                "resumed": True,
+                "entry_id": str(created.get("entry_id") or ""),
+                "title": str(created.get("title") or ""),
+                "entries": rows,
+            }
+        entries = self._bridge_entries()
+        if entries:
+            return existing_result(entries)
         try:
             result = self.ha.request(
-                "POST", f"/config/config_entries/flow/{flow_id}", {}, timeout=60
+                "POST", f"/config/config_entries/flow/{flow_id}", {}, timeout=90
             )
         except AgentError as exc:
+            # 首次 POST 可能已在 HA 侧创建条目但响应超时/断开，flow 随后被
+            # 删除；重试不能盲目把 404 当成失败——先复查真实条目。
+            entries = self._bridge_entries()
+            if entries:
+                return existing_result(entries)
             raise AgentError(
                 f"提交涂鸦绑定确认失败：{exc.message}",
                 502,
                 "integration_flow_failed",
             ) from exc
         if isinstance(result, dict) and result.get("errors"):
+            entries = self._bridge_entries()
+            if entries:
+                return existing_result(entries)
             raise AgentError(
                 _tuya_error_text(result.get("errors")),
                 400,
@@ -772,8 +793,12 @@ class TuyaCloudAgent:
                     installed_version
                     and vendor.get("version")
                     and (
-                        vendor["version"] != installed_version
-                        or (vendor.get("digest") and not vendor_matches_installed)
+                        version_tuple(str(vendor["version"])) > version_tuple(str(installed_version))
+                        or (
+                            version_tuple(str(vendor["version"])) == version_tuple(str(installed_version))
+                            and vendor.get("digest")
+                            and not vendor_matches_installed
+                        )
                     )
                 ),
                 "config_flow_ready": config_flow_ready,
@@ -869,7 +894,9 @@ class TuyaCloudAgent:
             )
         with self._lock:
             target = self._installed_dir()
-            if target.exists():
+            target_exists = target.exists()
+            installed_manifest = self._manifest(target) if target_exists else None
+            if target_exists and installed_manifest is not None:
                 raise AgentError(
                     "Tuya Cloud HA Bridge 已存在于 /config/custom_components/tuya_cloud_ha_bridge，未做覆盖",
                     409,
@@ -886,13 +913,46 @@ class TuyaCloudAgent:
             temporary = target.parent / f".{BRIDGE_DOMAIN}.installing-{os.getpid()}"
             if temporary.exists():
                 shutil.rmtree(temporary)
+            ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+            repair_backup = None
+            if target_exists:
+                # 目录存在但 manifest 缺失/损坏：不是可用的安装。先备份
+                # 损坏目录再重装，打破“状态说未安装→安装又 already_installed”
+                # 的 Web 死路；有效安装仍然绝不覆盖。
+                backup_root = self.data_dir / "tuya_cloud_ha_bridge_backups"
+                backup_root.mkdir(parents=True, exist_ok=True)
+                stamp = time.strftime("%Y%m%d-%H%M%S")
+                repair_backup = backup_root / f"tuya_cloud_ha_bridge-invalid-{stamp}"
+                counter = 1
+                while repair_backup.exists():
+                    counter += 1
+                    repair_backup = backup_root / f"tuya_cloud_ha_bridge-invalid-{stamp}-{counter}"
+                try:
+                    shutil.copytree(target, repair_backup, ignore=ignore)
+                except OSError as exc:
+                    raise AgentError(
+                        f"备份损坏的 Tuya Cloud HA Bridge 目录失败：{exc}", 500, "install_failed"
+                    ) from exc
+            retired = target.parent / f".{BRIDGE_DOMAIN}.installing-old-{os.getpid()}"
+            if retired.exists():
+                shutil.rmtree(retired, ignore_errors=True)
             try:
                 shutil.copytree(
                     self.vendor_dir,
                     temporary,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+                    ignore=ignore,
                 )
-                os.replace(temporary, target)
+                if target_exists:
+                    os.replace(target, retired)
+                    try:
+                        os.replace(temporary, target)
+                    except OSError:
+                        if not target.exists() and retired.exists():
+                            os.replace(retired, target)
+                        raise
+                    shutil.rmtree(retired, ignore_errors=True)
+                else:
+                    os.replace(temporary, target)
             except OSError as exc:
                 shutil.rmtree(temporary, ignore_errors=True)
                 raise AgentError(f"安装 Tuya Cloud HA Bridge 失败：{exc}", 500, "install_failed") from exc
@@ -906,6 +966,8 @@ class TuyaCloudAgent:
             "ok": True,
             "version": str(vendor_manifest.get("version") or ""),
             "installed_to": str(target),
+            "repaired_invalid": bool(target_exists and installed_manifest is None),
+            "backup": str(repair_backup) if repair_backup else None,
             "restart_required": True,
         }
 
@@ -940,6 +1002,14 @@ class TuyaCloudAgent:
             vendor_digest = self._dir_digest(self.vendor_dir)
             installed_digest = self._dir_digest(target)
             version = str(vendor_manifest.get("version") or "")
+            installed_version = str(installed_manifest.get("version") or "")
+            if installed_version and version_tuple(installed_version) > version_tuple(version):
+                raise AgentError(
+                    f"已安装的 Tuya Cloud HA Bridge v{installed_version} 比内置快照 v{version} 更新，"
+                    "拒绝自动降级；如需回退请用 HACS 或手动处理",
+                    409,
+                    "installed_newer",
+                )
             if not vendor_digest or vendor_digest == installed_digest:
                 return {
                     "ok": True,
@@ -964,9 +1034,24 @@ class TuyaCloudAgent:
                 if stale.exists():
                     shutil.rmtree(stale, ignore_errors=True)
             ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+            preserved_rules = False
             try:
                 shutil.copytree(target, backup, ignore=ignore)
                 shutil.copytree(self.vendor_dir, temporary, ignore=ignore)
+                # rules/rules.json 是集成运行期从云端落盘的规则缓存，vendor
+                # 快照里没有它；必须从旧安装目录带回来，否则每次同步后重启
+                # 都要冷启动重拉规则（云端慢时拖慢 setup/绑定）。
+                runtime_rules = target / "rules" / "rules.json"
+                if runtime_rules.is_file():
+                    try:
+                        dest_rules = temporary / "rules" / "rules.json"
+                        dest_rules.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(runtime_rules, dest_rules)
+                        preserved_rules = True
+                    except OSError:
+                        # 缓存不是代码，复制失败不应让整个补丁同步失败；
+                        # 集成重启后仍会按既有逻辑重新从云端获取。
+                        preserved_rules = False
                 os.replace(target, retired)
                 try:
                     os.replace(temporary, target)
@@ -999,6 +1084,7 @@ class TuyaCloudAgent:
             "version": version,
             "installed_to": str(target),
             "backup": str(backup),
+            "rules_cache_preserved": preserved_rules,
             "restart_required": True,
         }
 

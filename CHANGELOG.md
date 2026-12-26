@@ -3,6 +3,51 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.8.0] - 2026-12-26 · 三平台 Web 对接审计修复批（OneConnect 空映射 / 跨平台刷新竞态 / Tuya 绑定幂等 / Apple 弹窗 QR）
+
+- **OneConnect（华为智慧生活）删掉最后一个子设备后无法再添加（P1）**
+  - 根因：删除最后一个 child 会把 mapping 改成 `children: {}`；添加时只判断
+    `children` 是否最后一个顶层键就追加带缩进的块，`children: {}` 后追加变成
+    非法 YAML，保存 500 `mapping_build_failed`。`save_ha_mapping` 同样受影响。
+  - 修复：只有非空块映射才走文本追加；追加后 `safe_load` 校验失败（空 children、
+    手工 4 空格缩进、flow 映射等）自动回退整份 `safe_dump` 重写；两条写路径共用。
+- **跨平台刷新竞态（P2）**
+  - 根因：华为/涂鸦/Apple 的 `refresh()` 遇到 `S.loading` 直接 return；写操作
+    完成后 `await refresh()` 被丢弃，在飞旧响应随后覆盖写后的新状态（旧筛选/旧
+    QR/旧映射）。
+  - 修复：三个页面统一为共享在飞 Promise 的 `refresh()`；写操作用
+    `refreshAfterWrite()` 等旧刷新结束后强制再跑一轮，旧快照不再覆盖新状态。
+- **Tuya 绑定确认不幂等（P2）**
+  - 根因：bind POST 超时/404 后不复查 `_bridge_entries()`；HA 已创建条目、flow
+    被删除后，重试必报 502；前端超时 60s 与服务端最坏耗时贴边。
+  - 修复：确认前及 POST 异常/返回 errors 后先复查条目，已存在返回
+    `created/resumed`；前端 confirm-bind 超时 120s、后端 POST 90s（nginx 150s）。
+- **Apple 配对弹窗旧 QR / `/status` 超时预算（P2）**
+  - 修复：`refresh()` 后若 pairing 弹窗仍打开，按当前 entry 最新的
+    `status.entries[].pairing` 更新 S.pairing（无 pairing 则关闭并提示）；
+    二维码抓取增加 8 秒总 deadline；前端 status 超时放宽到 60 秒。
+- **Apple create_bridge 失败不回收 flow（P3）**
+  - 修复：`create_bridge` 失败统一 abort 已启动 flow；前端 catch 清空已消费的
+    `S.flowId`，不再向已结束 flow 重试。
+- **华为其他（P3）**
+  - 删除映射结果保留并显示删除专属结果卡（reload.error / comments_preserved /
+    HA 通知不再被无条件清掉）；
+  - HA 配对通知读取失败返回 `pairing_error`，页面明确显示“读取失败”，不再误报
+    “没有 PIN，可能已配对或过期”。
+- **涂鸦其他（P3）**
+  - `sync_bridge` 把旧安装目录的运行期 `rules/rules.json` 带回新目录，避免每次
+    同步后重启都冷启动重拉云端规则；
+  - `update_available` 按版本方向判断；已安装版本高于内置快照时不再提示更新、
+    `sync_bridge` 拒绝隐式降级（409 `installed_newer`）；
+  - 目标目录存在但 manifest 缺失/损坏时允许安装先备份损坏目录再重装修复，
+    不再“状态称未安装→安装又说已存在”死路；前端安装说明同步；
+  - 涂鸦 status/openers 前端超时 25s→60s，覆盖后端串行读取最坏耗时。
+- **验证**：网关全量 **2579 passed / 17 failed**（17 条为既有 Windows 环境基线）；
+  平台定向 **111 passed**；真实 HA 金标 **PASS 26 / FAIL 0**（dry+real，`--no-tts`）；
+  `py_compile`、`node --check`、CI 范围 `ruff`、`git diff --check` 通过。新增回归覆盖
+  OneConnect 删空后再添加两条写路径、配对通知读取错误、Tuya 绑定超时/404 幂等、
+  rules 缓存保留、版本降级守卫、损坏目录修复、Apple create_bridge 失败 abort。
+
 ## [2.7.9] - 2026-12-25 · 修复 HomeKit「设备触发器」被当成产品桥接选择（Apple 家庭出现空配件/类型不对）
 
 - **现象**：v2.7.8 已能添加 Bridge，但 Apple 家庭里有些配件“类型不对”；尤其是

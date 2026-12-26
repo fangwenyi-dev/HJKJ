@@ -37,6 +37,7 @@
         lastFocus: null,
         initialized: false,
     };
+    var _refreshPromise = null;
 
     function esc(value) {
         return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
@@ -94,14 +95,31 @@
 
     // ------------------------------------------------------------------ 数据
 
-    async function refresh() {
-        if (S.loading) return;
+    async function refreshOnce() {
         S.loading = true;
         S.error = null;
         render();
         try {
-            var status = await request('status', { timeout: 30000 });
+            var status = await request('status', { timeout: 60000 });
             S.status = status;
+            // 配对弹窗打开时若 HomeKit 在后台被重载/重创建，旧 PIN/QR 已作废；
+            // 跟随最新 status 同步弹窗内容（没有 pairing 时关闭弹窗并提示）。
+            if (S.modal === 'pairing' && S.pairingEntry && status && Array.isArray(status.entries)) {
+                var pairingEntryId = S.pairingEntry.entry_id;
+                var freshPairingEntry = status.entries.filter(function (entry) {
+                    return entry && entry.entry_id === pairingEntryId;
+                })[0];
+                if (freshPairingEntry && freshPairingEntry.pairing) {
+                    S.pairing = freshPairingEntry.pairing;
+                    if (typeof renderModal === 'function') renderModal();
+                } else if (freshPairingEntry) {
+                    S.pairing = null;
+                    S.pairingEntry = null;
+                    S.modal = null;
+                    if (typeof renderModal === 'function') renderModal();
+                    toast('配对状态已更新：当前没有可用的配对通知（可能已配对或通知已过期）', 'warn');
+                }
+            }
             if (status.ha_version_ok && status.homekit_available !== false) {
                 try {
                     S.openers = await request('openers', { timeout: 25000 });
@@ -120,6 +138,20 @@
             S.loading = false;
             render();
         }
+    }
+
+    // 并发刷新去重 + 写后强制续跑。避免旧的延迟 /status 覆盖刚保存的新状态。
+    function refresh() {
+        if (!_refreshPromise) {
+            _refreshPromise = refreshOnce().finally(function () { _refreshPromise = null; });
+        }
+        return _refreshPromise;
+    }
+
+    function refreshAfterWrite() {
+        var pending = _refreshPromise;
+        if (!pending) return refresh();
+        return pending.then(function () { return refresh(); }, function () { return refresh(); });
     }
 
     function entryById(entryId) {
@@ -188,15 +220,18 @@
                 S.modal = 'pairing';
                 renderModal();
                 toast('HomeKit Bridge 已创建，请用 iPhone / iPad 的「家庭」App 扫码配对', 'ok');
-                await refresh();
+                await refreshAfterWrite();
             } else {
                 S.modal = null;
                 renderModal();
                 toast('HomeKit Bridge 已创建；暂未获取到配对通知，请在桥卡片点「刷新配对通知」', 'warn');
-                await refresh();
+                await refreshAfterWrite();
             }
         } catch (e) {
             S.modalBusy = false;
+            // 助手已尽力 abort 该 flow；前端不能保留已消费的 flowId 让重试
+            // 继续向已结束的 flow 提交（HA 会返回 404）。
+            S.flowId = null;
             S.modalError = e.message || String(e);
         } finally {
             S.modalBusy = false;
@@ -223,7 +258,7 @@
                 S.modalError = null;
                 renderModal();
                 toast('已获取配对二维码，请用 iPhone / iPad 的「家庭」App 扫码', 'ok');
-                await refresh();
+                await refreshAfterWrite();
                 renderModal();
             } else {
                 toast(reload
@@ -503,13 +538,13 @@
                 }
                 toast('HomeKit Bridge 设置已保存，正在等待 HomeKit 重载并刷新配对二维码…', 'ok');
                 render();
-                await refresh();
+                await refreshAfterWrite();
                 var freshEntry = entryById(S.optionEntryId);
                 if (oldPairingSignature
                         && pairingSignature(freshEntry && freshEntry.pairing) === oldPairingSignature) {
                     // 极端情况下 HA reload 比后端等待更慢：再给一次机会刷新。
                     await new Promise(function (resolve) { setTimeout(resolve, 1500); });
-                    await refresh();
+                    await refreshAfterWrite();
                 }
             } else {
                 S.optionStepId = result.step_id || '';
@@ -561,7 +596,7 @@
             S.modal = null;
             S.modalBusy = false;
             toast('桥名称已改为「' + (result.name || name) + '」，HomeKit 会重载', 'ok');
-            await refresh();
+            await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
             S.modalError = e.message || String(e);
@@ -608,7 +643,7 @@
                 } else {
                     toast('已请求解除配对；暂未获取到新配对通知，请点「刷新配对通知」', 'warn');
                 }
-                await refresh();
+                await refreshAfterWrite();
             } else if (action === 'delete') {
                 await request('integration/delete', {
                     method: 'POST', body: { entry_id: entryId }, timeout: 60000,
@@ -616,7 +651,7 @@
                 S.modal = null;
                 S.modalBusy = false;
                 toast('HomeKit Bridge 已删除', 'ok');
-                await refresh();
+                await refreshAfterWrite();
             }
         } catch (e) {
             S.modalBusy = false;
