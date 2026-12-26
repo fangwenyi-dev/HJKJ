@@ -30,6 +30,7 @@
         optionFields: [],
         optionValues: {},
         optionRemovedTriggers: [],
+        optionRemovedAggregates: [],
         renameEntryId: null,
         renameValue: '',
         dangerAction: null,
@@ -473,6 +474,7 @@
             S.optionFields = result.fields || [];
             S.optionValues = optionDefaults(S.optionFields);
             S.optionRemovedTriggers = result.removed_trigger_devices || [];
+            S.optionRemovedAggregates = result.removed_aggregate_entities || [];
         } catch (e) {
             S.modalError = e.message || String(e);
         } finally {
@@ -551,6 +553,7 @@
                 S.optionFields = result.fields || [];
                 S.optionValues = optionDefaults(S.optionFields);
                 S.optionRemovedTriggers = result.removed_trigger_devices || [];
+            S.optionRemovedAggregates = result.removed_aggregate_entities || [];
                 S.modalBusy = false;
             }
         } catch (e) {
@@ -1246,6 +1249,14 @@
                             '。保存本步骤后这些空配件会从 Apple 家庭移除；要桥接对应的灯/空调/开窗器，请回到同步域/实体过滤选择实体。</div>';
                     }
                 }
+                var removedAggregates = S.optionRemovedAggregates || [];
+                if (removedAggregates.length) {
+                    triggerNotice += '<div class="oc-warn"><b>已自动取消 ' + removedAggregates.length +
+                        ' 个 Linus Dashboard 聚合组实体：</b>' + esc(removedAggregates.join('、')) +
+                        '。这些 “All Thermostats / All Lights / All Switches” 是仪表盘聚合卡，不是真实空调/灯；' +
+                        '桥到 Apple 家庭会变成错误的 Thermostat 卡或重复组卡，设温会改一整组设备。' +
+                        '保存后它们会从桥移除；要桥接空调/灯，请选择真实设备实体（例如真实空调而不是 All Thermostats）。</div>';
+                }
                 body = '<p class="oc-p">' + esc(optionStepHint(S.optionStepId)) + '</p>' +
                     triggerNotice +
                     (hasRenderableFields
@@ -1347,6 +1358,7 @@
         S.optionFields = [];
         S.optionValues = {};
         S.optionRemovedTriggers = [];
+        S.optionRemovedAggregates = [];
         S.renameEntryId = null;
         S.renameValue = '';
         S.dangerAction = null;

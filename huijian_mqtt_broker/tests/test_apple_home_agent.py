@@ -568,6 +568,57 @@ def test_options_form_payload_enriches_entity_labels_with_friendly_names(tmp_pat
     assert options[1]["label"] == "light.unknown"
 
 
+def test_options_flow_prunes_linus_dashboard_aggregate_entities(tmp_path):
+    agent, ha, config = build_env(tmp_path, entries=[_existing_entry()])
+    (config / ".storage" / "core.entity_registry").write_text(json.dumps({
+        "version": 1,
+        "data": {"entities": [
+            {"entity_id": "climate.linus_dashboard_all_climates_area_ban_gong_shi",
+             "platform": "linus_dashboard", "original_name": "All Thermostats",
+             "unique_id": "linus_dashboard_all_climates_area_ban_gong_shi"},
+            {"entity_id": "climate.xiaomi_mc9_aeaf_air_conditioner",
+             "platform": "xiaomi_miot", "original_name": "Air Conditioner",
+             "unique_id": "real-ac"},
+        ]},
+    }, ensure_ascii=False), encoding="utf-8")
+    ha.states = {
+        "climate.linus_dashboard_all_climates_area_ban_gong_shi": {
+            "entity_id": "climate.linus_dashboard_all_climates_area_ban_gong_shi",
+            "state": "heat", "attributes": {"friendly_name": "办公室 All Thermostats"},
+        },
+        "climate.xiaomi_mc9_aeaf_air_conditioner": {
+            "entity_id": "climate.xiaomi_mc9_aeaf_air_conditioner",
+            "state": "heat", "attributes": {"friendly_name": "办公室空调 Air Conditioner"},
+        },
+    }
+    payload = agent._options_form_payload(
+        {
+            "type": "form", "flow_id": "opt-1", "step_id": "include",
+            "data_schema": [{
+                "name": "entities", "optional": True,
+                "default": [
+                    "climate.linus_dashboard_all_climates_area_ban_gong_shi",
+                    "climate.xiaomi_mc9_aeaf_air_conditioner",
+                ],
+                "selector": {"entity": {
+                    "multiple": True,
+                    "include_entities": [
+                        "climate.linus_dashboard_all_climates_area_ban_gong_shi",
+                        "climate.xiaomi_mc9_aeaf_air_conditioner",
+                    ],
+                }},
+            }],
+        },
+        ENTRY_ID, "opt-1",
+    )
+    field = payload["fields"][0]
+    assert payload["removed_aggregate_entities"] == ["办公室 All Thermostats"]
+    assert field["default"] == ["climate.xiaomi_mc9_aeaf_air_conditioner"]
+    assert [item["value"] for item in field["options"]] == [
+        "climate.xiaomi_mc9_aeaf_air_conditioner"
+    ]
+
+
 def test_create_bridge_failure_aborts_started_flow(tmp_path):
     agent, ha, _config = build_env(tmp_path)
     ha.flow_user_response = {

@@ -3,6 +3,32 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.8.1] - 2026-12-26 · 修复 Apple Home 空调温度卡片不对（过滤 Linus Dashboard 聚合组实体）
+
+- **现象**：Apple 家庭里“All Thermostats”空调/温度卡片不对；真实空调设置温度不直观。
+- **现场证据**：本次桥的 `include_entities` 同时包含真实的小米空调
+  `climate.xiaomi_mc9_aeaf_air_conditioner`（`entity_config.type=heater_cooler`，
+  HomeKit 服务 `BC`，制冷/制热阈值 `0D/12` 都在，可正常设温）和 Linus Dashboard
+  的聚合组 `climate.linus_dashboard_all_climates_area_ban_gong_shi`（名称
+  “办公室 All Thermostats”，`platform=linus_dashboard`，HomeKit 映射为
+  `Thermostat` `4A/96`）。后者不是真实空调，而是“一个区域全部温控器”的仪表盘组；
+  选中后 Apple 家庭会出现错误的 Thermostat 聚合卡，设置温度会改一整组设备。
+- **根因**：Web 实体选择器把所有同域实体都当产品，未区分真实设备与 Linus Dashboard
+  的 `All Thermostats / All Lights / All Switches` 聚合组。用户按名称/类型选择了组卡。
+- **修复**：
+  - `_enrich_entity_option_labels` 标记 `platform=linus_dashboard` 且
+    `original_name` 以 `All ` 开头或 `unique_id` 含 `_all_` 的实体为 `aggregate`；
+  - `_prune_aggregate_entity_defaults` 从 include/exclude/accessory 的默认勾选和
+    可选项中移除聚合组，响应返回 `removed_aggregate_entities`；既有选中也会被自动
+    取消，Web 显示取消名单并提示改选真实设备；
+  - 保存选项后这些聚合组从 HomeKit 桥移除，只保留真实空调 `HeaterCooler` 卡；
+    不影响真实实体（小米空调、真实灯、cover）。
+- **验证**：本次仅修改网关/Web；网关全量 **2580 passed / 17 failed**（17 条为既有
+  Windows 环境基线）；`py_compile`、`node --check`、CI 范围 `ruff`、
+  `git diff --check` 通过。新增 `_options_form_payload` 聚合组裁剪回归，并将现场
+  entity registry 复制到临时目录做只读验证：自动取消 `3d 打印 All Lights`、
+  `办公室 All Thermostats`，真实 `climate.xiaomi_mc9_aeaf_air_conditioner` 保留。
+
 ## [2.8.0] - 2026-12-26 · 三平台 Web 对接审计修复批（OneConnect 空映射 / 跨平台刷新竞态 / Tuya 绑定幂等 / Apple 弹窗 QR）
 
 - **OneConnect（华为智慧生活）删掉最后一个子设备后无法再添加（P1）**

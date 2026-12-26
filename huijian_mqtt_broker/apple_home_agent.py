@@ -1350,6 +1350,7 @@ class AppleHomeAgent:
             )
         fields = _normalise_options(result.get("data_schema"))
         self._enrich_entity_option_labels(fields)
+        removed_aggregates = self._prune_aggregate_entity_defaults(fields)
         removed_triggers = self._prune_invalid_trigger_defaults(step, fields)
         return {
             "ok": True,
@@ -1358,6 +1359,7 @@ class AppleHomeAgent:
             "step_id": step,
             "fields": fields,
             "description_placeholders": result.get("description_placeholders") or {},
+            "removed_aggregate_entities": removed_aggregates,
             "removed_trigger_devices": removed_triggers,
         }
 
@@ -1428,6 +1430,49 @@ class AppleHomeAgent:
                     option["area_name"] = area_name
                 if device_name:
                     option["device_name"] = device_name
+                platform = str(reg_entry.get("platform") or "")
+                original_name = str(reg_entry.get("original_name") or "")
+                unique_id = str(reg_entry.get("unique_id") or "")
+                if platform == "linus_dashboard" and (
+                    original_name.startswith("All ") or "_all_" in unique_id
+                ):
+                    # Linus Dashboard 的 All Thermostats / All Lights 等是仪表盘
+                    # 聚合组，不是真实空调/灯。桥到 Apple 家庭会变成 Thermostat
+                    # 恒温器卡（或重复组卡），设温会改一组设备。不应作为桥接产品。
+                    option["aggregate"] = True
+
+    def _prune_aggregate_entity_defaults(
+        self, fields: list[dict[str, Any]]
+    ) -> list[str]:
+        """取消实体选择中的 Linus Dashboard 聚合组，保存后从 HomeKit 移除。"""
+        removed: list[str] = []
+        for field in fields:
+            if field.get("type") != "entity":
+                continue
+            options = field.get("options") or []
+            aggregates = {
+                str(item.get("value")): str(
+                    item.get("friendly_name") or item.get("label") or item.get("value") or ""
+                )
+                for item in options
+                if isinstance(item, dict) and item.get("aggregate")
+            }
+            if not aggregates:
+                continue
+            default = field.get("default")
+            if isinstance(default, list):
+                kept = [item for item in default if str(item) not in aggregates]
+                if len(kept) != len(default):
+                    removed.extend(aggregates[item] for item in default if str(item) in aggregates)
+                field["default"] = kept
+            elif isinstance(default, str) and default in aggregates:
+                removed.append(aggregates[default])
+                field["default"] = ""
+            field["options"] = [
+                item for item in options
+                if not (isinstance(item, dict) and item.get("aggregate"))
+            ]
+        return removed
 
     def _read_area_registry(self) -> list[dict[str, Any]]:
         path = self.config_dir / ".storage" / "core.area_registry"
