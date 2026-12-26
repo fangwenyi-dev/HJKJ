@@ -25,13 +25,13 @@ import json
 import logging
 import os
 import re
-import shutil
 import socket
 import ssl
 import struct
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -49,6 +49,11 @@ DEFAULT_HTTP_PORT = 11001
 DEFAULT_HA_API = "http://supervisor/core/api"
 COVER_FEATURE_SET_POSITION = 4
 MAX_BODY_BYTES = 64 * 1024
+# HA 的 ConfigEntry 由 Store.async_delay_save 延迟 1 秒写盘；REST 摘要又不含
+# data/options。写后读取磁盘时必须给这段窗口留出追赶时间，超时则标记
+# filter_synced=False 安全降级，绝不把旧 filter 当新配置返回。
+STORAGE_SYNC_TIMEOUT = 2.5
+STORAGE_SYNC_POLL = 0.1
 # 加载项是 host_network：Supervisor 的 /core/api 代理会把配对二维码 URL 里的
 # 裸 query key（entry-secret）重编码成 entry-secret=，HA 2026.12.x 的
 # HomeKitPairingQRView 要求原样 query_string，因此先直连 HA Core。
@@ -91,11 +96,19 @@ DOMAIN_LABELS = {
 class AgentError(Exception):
     """可直接回给前端的业务错误。"""
 
-    def __init__(self, message: str, status: int = 400, code: str = "bad_request") -> None:
+    def __init__(
+        self,
+        message: str,
+        status: int = 400,
+        code: str = "bad_request",
+        *,
+        http_status: int | None = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.status = status
         self.code = code
+        self.http_status = http_status
 
 
 # ---------------------------------------------------------------------------
@@ -590,6 +603,7 @@ class HAClient:
                 f"HA API {method} {path} 失败（HTTP {exc.code}）{('：' + detail) if detail else ''}",
                 502,
                 "ha_api_error",
+                http_status=exc.code,
             ) from exc
         except (urlerror.URLError, TimeoutError, OSError) as exc:
             raise AgentError(
@@ -687,48 +701,162 @@ class AppleHomeAgent:
                 version = ""
         return version, available
 
-    def _homekit_entries(self) -> list[dict[str, Any]]:
-        """合并配置条目文件（含 filter/port）与 REST 条目（含 loaded 状态）。"""
-        file_entries: dict[str, dict[str, Any]] = {}
-        for raw in self._read_config_entries():
-            if isinstance(raw, dict) and raw.get("domain") == DOMAIN:
-                file_entries[str(raw.get("entry_id") or "")] = raw
-        runtime_entries: dict[str, dict[str, Any]] = {}
+    @staticmethod
+    def _entry_timestamp(value: Any) -> float | None:
+        """把 REST 的 float 时间戳或 .storage 的 ISO 字符串统一成 epoch 秒。"""
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, str) and value.strip():
+            try:
+                parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            except ValueError:
+                return None
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.timestamp()
+        return None
+
+    @classmethod
+    def _storage_matches_runtime(
+        cls, file_entry: dict[str, Any] | None, runtime_entry: dict[str, Any]
+    ) -> bool:
+        """磁盘条目是否已追上 REST 的运行时快照（存在且 modified_at 不旧）。"""
+        if not isinstance(file_entry, dict) or not file_entry:
+            return False
+        runtime_ts = cls._entry_timestamp(runtime_entry.get("modified_at"))
+        file_ts = cls._entry_timestamp(file_entry.get("modified_at"))
+        # 旧版本存储可能没有 modified_at；此时只能以「文件存在」为准。
+        if runtime_ts is None or file_ts is None:
+            return True
+        return file_ts + 1e-3 >= runtime_ts
+
+    @staticmethod
+    def _entity_included(entity_id: str, filter_data: dict[str, Any]) -> bool:
+        """按 HA EntityFilter 语义判断一个实体是否会被桥接。"""
+        domain = entity_id.split(".", 1)[0] if "." in entity_id else ""
+
+        def _values(key: str) -> set[str]:
+            raw = filter_data.get(key)
+            if not isinstance(raw, list):
+                return set()
+            return {str(item) for item in raw if isinstance(item, str)}
+
+        include_domains = _values("include_domains")
+        include_entities = _values("include_entities")
+        exclude_domains = _values("exclude_domains")
+        exclude_entities = _values("exclude_entities")
+        if domain in exclude_domains or entity_id in exclude_entities:
+            return False
+        if include_domains or include_entities:
+            return domain in include_domains or entity_id in include_entities
+        return True
+
+    def _homekit_entries(
+        self,
+        *,
+        wait_for_storage: bool = False,
+        storage_timeout: float = STORAGE_SYNC_TIMEOUT,
+        runtime_timeout: float = 15.0,
+    ) -> list[dict[str, Any]]:
+        """以 REST 运行时列表为条目集合真源，并等待 .storage 追上 filter 变更。
+
+        HA 的 REST 条目摘要不含 data/options，filter 只能读 .storage；而
+        ConfigEntry 写盘有 1 秒延迟。因此：
+          * REST 可用时，只展示 REST 里仍存在的条目（删除后不再回显幽灵条目）；
+          * 对每个条目要求磁盘存在且 modified_at 不落后于 runtime；短窗口内
+            轮询等待落盘（写后/外部变更后都要等）；
+          * 超时仍不一致时返回 filter_synced=False 且不携带任何旧 filter，
+            前端据此显示“配置同步中”，而不是把旧数据当真。
+        """
+        deadline = time.monotonic() + storage_timeout if wait_for_storage else None
+        while True:
+            file_entries: dict[str, dict[str, Any]] = {}
+            for raw in self._read_config_entries():
+                if isinstance(raw, dict) and raw.get("domain") == DOMAIN:
+                    file_entries[str(raw.get("entry_id") or "")] = raw
+            runtime_entries: dict[str, dict[str, Any]] | None = None
+            try:
+                raw_runtime = self.ha.request(
+                    "GET", "/config/config_entries/entry", timeout=runtime_timeout
+                ) or []
+                if isinstance(raw_runtime, list):
+                    runtime_entries = {}
+                    for raw in raw_runtime:
+                        if isinstance(raw, dict) and raw.get("domain") == DOMAIN:
+                            runtime_entries[str(raw.get("entry_id") or "")] = raw
+            except AgentError:
+                runtime_entries = None
+
+            pending: list[str] = []
+            if runtime_entries is not None:
+                pending = [
+                    entry_id
+                    for entry_id, runtime_entry in runtime_entries.items()
+                    if not self._storage_matches_runtime(
+                        file_entries.get(entry_id), runtime_entry
+                    )
+                ]
+            if pending and deadline is not None and time.monotonic() < deadline:
+                time.sleep(STORAGE_SYNC_POLL)
+                continue
+            break
+
         try:
-            raw_runtime = self.ha.request("GET", "/config/config_entries/entry", timeout=15) or []
-            if isinstance(raw_runtime, list):
-                for raw in raw_runtime:
-                    if isinstance(raw, dict) and raw.get("domain") == DOMAIN:
-                        runtime_entries[str(raw.get("entry_id") or "")] = raw
-        except AgentError:
-            pass
-        order: list[str] = []
-        for entry_id in list(file_entries) + list(runtime_entries):
-            if entry_id and entry_id not in order:
-                order.append(entry_id)
+            registry = self._read_entity_registry()
+        except Exception:  # noqa: BLE001 - 注册表不可用时按域级逻辑降级
+            registry = None
+        registry_covers: set[str] | None = None
+        if registry is not None:
+            registry_covers = {
+                str(item.get("entity_id"))
+                for item in registry
+                if isinstance(item, dict)
+                and not item.get("disabled_by")
+                and str(item.get("entity_id") or "").startswith("cover.")
+            }
+
+        if runtime_entries is not None:
+            order = list(runtime_entries)
+        else:
+            order = list(file_entries)
         result: list[dict[str, Any]] = []
         for entry_id in order:
             file_entry = file_entries.get(entry_id, {})
-            runtime_entry = runtime_entries.get(entry_id, {})
+            runtime_entry = (
+                runtime_entries.get(entry_id, {}) if runtime_entries is not None else {}
+            )
+            if runtime_entries is not None:
+                synced = bool(file_entry) and self._storage_matches_runtime(
+                    file_entry, runtime_entry
+                )
+            else:
+                synced = True
+            # 磁盘未追上时绝不使用旧 data/options（旧 filter 会误报）。
+            stored_entry = file_entry if synced else {}
             title = str(runtime_entry.get("title") or file_entry.get("title") or "HASS Bridge")
             source = str(runtime_entry.get("source") or file_entry.get("source") or "")
-            data = file_entry.get("data") if isinstance(file_entry.get("data"), dict) else {}
-            options = file_entry.get("options") if isinstance(file_entry.get("options"), dict) else {}
-            filter_data = data.get("filter") if isinstance(data.get("filter"), dict) else {}
-            if not filter_data and isinstance(options.get("filter"), dict):
-                filter_data = options["filter"]
-            include_domains = filter_data.get("include_domains") if isinstance(filter_data, dict) else []
-            if not isinstance(include_domains, list):
-                include_domains = []
-            include_domains = [str(item) for item in include_domains if isinstance(item, str)]
-            include_entities = filter_data.get("include_entities") if isinstance(filter_data, dict) else []
-            if not isinstance(include_entities, list):
-                include_entities = []
-            include_entities = [str(item) for item in include_entities if isinstance(item, str)]
-            exclude_entities = filter_data.get("exclude_entities") if isinstance(filter_data, dict) else []
-            if not isinstance(exclude_entities, list):
-                exclude_entities = []
-            exclude_entities = [str(item) for item in exclude_entities if isinstance(item, str)]
+            data = stored_entry.get("data") if isinstance(stored_entry.get("data"), dict) else {}
+            options = (
+                stored_entry.get("options") if isinstance(stored_entry.get("options"), dict) else {}
+            )
+            filter_data: dict[str, Any] = {}
+            if synced:
+                filter_data = data.get("filter") if isinstance(data.get("filter"), dict) else {}
+                if not filter_data and isinstance(options.get("filter"), dict):
+                    filter_data = options["filter"]
+
+            def _filter_list(key: str) -> list[str]:
+                raw = filter_data.get(key) if isinstance(filter_data, dict) else []
+                if not isinstance(raw, list):
+                    return []
+                return [str(item) for item in raw if isinstance(item, str)]
+
+            include_domains = _filter_list("include_domains")
+            include_entities = _filter_list("include_entities")
+            exclude_domains = _filter_list("exclude_domains")
+            exclude_entities = _filter_list("exclude_entities")
             # data.name 是 HomeKit/HAP 侧的桥名；HA 的 Web 改名只更新 title。
             # 展示名必须优先用 title（去掉 :端口 后缀），否则改名后卡片仍显示旧名。
             hap_name = str(data.get("name") or "")
@@ -745,9 +873,28 @@ class AppleHomeAgent:
             if not isinstance(port, int):
                 port = None
             effective_domains = sorted(
-                set(include_domains)
-                | {item.split(".", 1)[0] for item in include_entities if "." in item}
+                (
+                    set(include_domains)
+                    | {item.split(".", 1)[0] for item in include_entities if "." in item}
+                )
+                - set(exclude_domains)
             )
+            if not synced:
+                covers_included: bool | None = None
+            elif registry_covers:
+                # 域名在 include 里不代表仍有可用 cover；逐实体按 HA filter
+                # 语义检查（排除掉最后一个 cover 时不能仍报“已包含 cover”）。
+                candidates = set(registry_covers)
+                candidates.update(
+                    item for item in include_entities if item.startswith("cover.")
+                )
+                covers_included = any(
+                    self._entity_included(item, filter_data) for item in candidates
+                )
+            else:
+                # 注册表不可用/没有任何 cover 条目时退回域级判断（避免在
+                # registry 缺项时误报“未包含”）；exclude_domains 已先减去。
+                covers_included = "cover" in effective_domains
             result.append(
                 {
                     "entry_id": entry_id,
@@ -763,11 +910,13 @@ class AppleHomeAgent:
                     ),
                     "source": source,
                     "yaml_managed": source == "import",
+                    "filter_synced": synced,
                     "include_domains": include_domains,
                     "include_entities": include_entities,
+                    "exclude_domains": exclude_domains,
                     "exclude_entities": exclude_entities,
                     "effective_domains": effective_domains,
-                    "covers_included": "cover" in effective_domains,
+                    "covers_included": covers_included,
                     "homekit_mode": str(
                         options.get("mode")
                         or data.get("mode")
@@ -792,26 +941,37 @@ class AppleHomeAgent:
     def _wait_for_entry_reload(
         self, entry_id: str, before_modified: float | None, timeout: float = 12.0
     ) -> bool:
-        """选项保存后等 HA 完成 config entry reload，避免紧接着读到旧状态。
+        """选项保存后等 HA 完成 reload/落盘；原样保存（无变化）立即返回。
 
         HA 的原生 OptionsFlow 返回 create_entry 时，配置监听器还会异步重载
         HomeKit；若前端立刻拉 /status，可能拿到旧的 filter 和已作废的旧二维码。
         config entry 的 modified_at 在选项落盘时更新，state 最终回到 loaded。
+        若 options 完全没变，HA 的 async_update_entry 根本不会更新 modified_at/
+        调度 reload，此时不能在超时里空等 12 秒。
         """
         if before_modified is None:
             return False
         deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
+        while True:
             entry = next(
                 (item for item in self._homekit_entries() if item["entry_id"] == entry_id),
                 None,
             )
-            if entry and entry.get("state") == "loaded":
-                after = entry.get("modified_at")
-                if isinstance(after, (int, float)) and float(after) > before_modified + 1e-6:
-                    return True
+            if entry:
+                state = entry.get("state")
+                after_raw = entry.get("modified_at")
+                after = float(after_raw) if isinstance(after_raw, (int, float)) else None
+                if after is not None and after <= before_modified + 1e-6:
+                    # options 没变：HA 不会更新 modified_at，也不会调度 reload。
+                    if state == "loaded":
+                        return True
+                elif after is not None:
+                    # 有变化：等到重启完成且磁盘 filter 也追上 runtime。
+                    if state == "loaded" and entry.get("filter_synced", True):
+                        return True
+            if time.monotonic() >= deadline:
+                return False
             time.sleep(0.25)
-        return False
 
     def _read_device_registry(self) -> list[dict[str, Any]]:
         path = self.config_dir / ".storage" / "core.device_registry"
@@ -1037,7 +1197,8 @@ class AppleHomeAgent:
 
     def status(self) -> dict[str, Any]:
         version, available = self._read_ha_info()
-        entries = self._homekit_entries()
+        # 写后/HA 外部修改后 /status 不能返回旧 filter 或已删条目的幽灵。
+        entries = self._homekit_entries(wait_for_storage=True)
         notifications: list[dict[str, Any]] = []
         pairing_error: str | None = None
         if entries:
@@ -1248,11 +1409,18 @@ class AppleHomeAgent:
             raise AgentError(
                 "HomeKit Bridge 已创建，但尚未读到新条目；请刷新本页确认", 502, "entry_not_visible"
             )
-        entries = self._homekit_entries()
+        pairing = self._wait_for_pairing(new_entry_id)
+        # 给 HA 的延迟写盘留出窗口，创建结果必须直接带正确的 filter/covers。
+        entries = self._homekit_entries(wait_for_storage=True)
         created_entry = next((item for item in entries if item["entry_id"] == new_entry_id), None)
         if created_entry is None:
-            created_entry = {"entry_id": new_entry_id, "title": new_title}
-        pairing = self._wait_for_pairing(new_entry_id)
+            # 尚未在 REST/磁盘可见：标记未同步，前端显示“配置同步中”而不是
+            # 以空 filter 误报“未包含 cover”。
+            created_entry = {
+                "entry_id": new_entry_id,
+                "title": new_title,
+                "filter_synced": False,
+            }
         created_entry["pairing"] = pairing
         return {
             "ok": True,
@@ -1513,10 +1681,17 @@ class AppleHomeAgent:
         }
         valid: list[Any] = []
         invalid: list[Any] = []
+        # 每个设备一次独立 WS 连接；给整步探测设上限，避免 50 个设备 × 10s
+        # 把 /options/flow/advance 拖过前端与 nginx 的超时预算。探测不完整
+        # 时返回 [] 保持用户原选择（安全降级）。
+        probe_deadline = time.monotonic() + 12.0
         for device_id in defaults:
             if not isinstance(device_id, str) or not device_id:
                 valid.append(device_id)
                 continue
+            remaining = probe_deadline - time.monotonic()
+            if remaining <= 0:
+                return []
             try:
                 triggers = ws_command(
                     self.ha.base_url,
@@ -1525,7 +1700,7 @@ class AppleHomeAgent:
                         "type": "device_automation/trigger/list",
                         "device_id": device_id,
                     },
-                    timeout=10,
+                    timeout=min(10.0, max(0.5, remaining)),
                 )
             except Exception:  # noqa: BLE001 - 探测失败时不改动用户已有选择
                 return []
@@ -1626,6 +1801,15 @@ class AppleHomeAgent:
                 timeout=30,
             )
         except AgentError as exc:
+            if getattr(exc, "http_status", None) == 404:
+                # HA 对过期/已结束的 options flow 返回 404 “Invalid flow
+                # specified”。用专用 code 让前端清掉死 flowId 并提示重开；
+                # 普通字段校验错误（options_flow_invalid）仍保留原位重试。
+                raise AgentError(
+                    "HomeKit 选项编辑流程已过期或不存在，请关闭弹窗后重新打开「编辑过滤与模式」",
+                    409,
+                    "options_flow_expired",
+                ) from exc
             raise AgentError(
                 f"提交 HomeKit 选项失败：{exc.message}", 502, "options_flow_failed"
             ) from exc
@@ -1711,9 +1895,19 @@ class AppleHomeAgent:
             raise AgentError(
                 f"重命名 HomeKit Bridge 失败：{exc}", 502, "rename_failed"
             ) from exc
-        for _ in range(10):
+        # 只做短确认，且每次 REST 读取受剩余预算约束：避免 10 次 × 15s
+        # 把 /integration/rename 推过前端/nginx 超时。
+        rename_deadline = time.monotonic() + 2.0
+        while time.monotonic() < rename_deadline:
+            remaining = rename_deadline - time.monotonic()
             current = next(
-                (item for item in self._homekit_entries() if item["entry_id"] == entry_id),
+                (
+                    item
+                    for item in self._homekit_entries(
+                        runtime_timeout=max(0.5, min(5.0, remaining))
+                    )
+                    if item["entry_id"] == entry_id
+                ),
                 None,
             )
             if current and current.get("title") == title:

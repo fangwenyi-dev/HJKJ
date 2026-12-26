@@ -38,6 +38,29 @@ class TuyaOpenApiError(Exception):
         self.error_msg = error_msg
 
 
+def _safe_response_summary(body: Any) -> str:
+    """Return a debug log summary without any response values.
+
+    Tuya OpenAPI responses carry the virtual gateway ``deviceSecret`` and the
+    binding ``shortUrl``.  They must never be written to logs even when debug
+    logging is enabled, so only status/error codes and result field *names*
+    are exposed here.
+    """
+    if not isinstance(body, dict):
+        return f"body_type={type(body).__name__}"
+    result = body.get("result")
+    if isinstance(result, dict):
+        result_fields = ",".join(sorted(str(key) for key in result))
+        result_desc = f"fields={result_fields}"
+    else:
+        result_desc = f"type={type(result).__name__}"
+    return (
+        f"success={body.get('success')} "
+        f"errorCode={body.get('errorCode')} "
+        f"result({result_desc})"
+    )
+
+
 async def async_create_ha_gateway(
     hass: HomeAssistant, api_key: str, client_id: str | None = None
 ) -> HaGatewayResult:
@@ -59,7 +82,7 @@ async def async_create_ha_gateway(
     if client_id:
         request_body["clientId"] = client_id
 
-    LOGGER.debug("POST %s body=%s", url, request_body)
+    LOGGER.debug("POST %s body_fields=%s", url, sorted(request_body))
     session = async_get_clientsession(hass)
     resp = await session.post(
         url,
@@ -69,7 +92,7 @@ async def async_create_ha_gateway(
     )
     resp.raise_for_status()
     body: dict[str, Any] = await resp.json()
-    LOGGER.debug("POST %s response: %s", url, body)
+    LOGGER.debug("POST %s response: %s", url, _safe_response_summary(body))
 
     if not body.get("success"):
         error_code = body.get("errorCode", "UNKNOWN")
@@ -112,7 +135,7 @@ async def async_delete_ha_gateway(
     endpoints = get_region_endpoints_for_api_key(api_key)
     url = f"https://{endpoints.api_gateway_host}{TUYA_OPENAPI_GATEWAY_DELETE_PATH}"
 
-    LOGGER.debug("DELETE %s request: deviceId=%s", url, device_id)
+    LOGGER.debug("DELETE %s request_fields=['deviceId']", url)
     session = async_get_clientsession(hass)
     resp = await session.delete(
         url,
@@ -122,7 +145,7 @@ async def async_delete_ha_gateway(
     )
     resp.raise_for_status()
     body: dict[str, Any] = await resp.json()
-    LOGGER.debug("DELETE %s response: %s", url, body)
+    LOGGER.debug("DELETE %s response: %s", url, _safe_response_summary(body))
 
     if not body.get("success"):
         error_code = body.get("errorCode", "UNKNOWN")
@@ -154,7 +177,7 @@ async def async_get_sub_device_limit(
     )
     resp.raise_for_status()
     body: dict[str, Any] = await resp.json()
-    LOGGER.debug("GET %s response: %s", url, body)
+    LOGGER.debug("GET %s response: %s", url, _safe_response_summary(body))
 
     if not body.get("success"):
         error_code = body.get("errorCode", "UNKNOWN")
@@ -172,5 +195,3 @@ async def async_get_sub_device_limit(
         )
 
     return limit_count
-
-

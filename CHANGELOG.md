@@ -3,6 +3,67 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.8.2] - 2026-12-26 · 三平台 Web 对接深度复核修复（状态真源 / 云删除 / 竞态 / 超时）
+
+- **Apple Home：写后状态不再拿旧磁盘配置当真（P1）**
+  - 根因：HA 的 ConfigEntry 内存立即更新，但 `.storage/core.config_entries` 延迟
+    1 秒落盘；REST 摘要又不含 `data/options`。旧实现把磁盘 filter 与 REST 条目
+    直接并集，造桥后短暂误报「未包含 cover」、删桥后显示 `state=unknown` 幽灵桥，
+    保存选项后仍读旧过滤。
+  - 修复：以 REST 条目集合为真源，写后/状态读取短窗口等待磁盘追上 runtime
+    （比对 `modified_at`）；超时返回 `filter_synced=false` 与未知 `covers_included`，
+    前端显示「配置同步中」而不展示旧 filter 或诱导重复建桥。磁盘中已删除条目
+    不再复活。
+- **Apple Home：旧 `/status` 不再关掉新配对弹窗（P2）**
+  - 增加配对弹窗状态代际；写前发出的 `/status` 即使晚回，也不能覆盖/关闭创建、
+    刷新或解除配对刚打开的新 PIN/QR 弹窗。
+  - `pairing_error` 不再被当成「无通知」关弹窗/误报已配对或过期；保留当前 PIN/QR
+    并显示读取失败。桥被外部删除时明确关闭弹窗并提示。
+- **Apple Home：选项保存不再空等 12 秒，过期 flow 不再死重试（P2/P3）**
+  - options 未变化时 HA 不更新 `modified_at` 也不 reload，助手立即完成；
+    只有实际变化才等待 `loaded + filter_synced`。
+  - 选项 flow 404 映射为 `options_flow_expired`，前端清掉死 flowId/旧步骤并提示
+    重开；普通字段校验错误仍保留输入原位重试。
+  - `effective_domains` 减去 `exclude_domains`，`covers_included` 结合 exclude
+    实体/域与实体注册表逐实体判断，不再在全部 cover 被排除时显示「已包含」。
+- **华为 OneConnect：云端删除失败不再伪装成已删除（P1）**
+  - 根因：内置 Bridge 在华为云删除返回非 0 / 异常时只打 warning，`finally`
+    仍删本地 material；助手又以 material 消失判成功，导致 App 残留设备、Web
+    已无重试映射。
+  - 修复：云删成功后才清理 material/identity；失败保留本地可重试状态并向上报错。
+    `prune_removed_children` 逐条尝试并聚合失败，HA 重载按钮返回真实失败；Web
+    明确显示「云端删除未确认，可点重载重试」，SMB 探活异常不再当成功。
+- **华为 OneConnect：孤儿/改名映射、损坏安装、版本与超时（P2/P3）**
+  - 父网关卡每个 child 都提供按 child_key 的删除入口；改 `entity_id` 后按
+    `huijian_opener_<device_sn>[_N]` 识别旧映射并阻止重复生成 `_2`，删旧后可重绑。
+  - 目标目录存在但 manifest 缺失/坏 JSON/缺 domain/version 时：状态报未安装，
+    安装先备份损坏目录再原子重装修复；有效安装仍不覆盖。
+  - `update_available` 按版本方向判断；`sync_bridge` 拒绝降级并返回
+    `installed_newer`。
+  - 前端超时预算集中与后端最坏耗时对齐（含配对重载的 9 次 WS 查询上限），全部
+    低于 nginx 180s；`online` 在 binary sensor 为 unavailable/unknown 时显示未知。
+- **涂鸦 / 智能生活：取消失败可重试、并发 flow 不泄漏、过期二维码清理（P2/P3）**
+  - 取消接口区分「flow 已不存在(404)」与真实失败(502)；前端 `closeModal` 等待
+    后端确认，失败保留 flow_id 与旧状态可重试，成功才关闭。
+  - 绑定确认遇到已有 entry 时先检查本 flow：仍活着则取消并报 `already_configured`，
+    只有 flow 已消失才走上一轮成功后的幂等恢复；防止另一页面的临时 MQTT/云网关
+    孤儿。
+  - confirm-bind 的过期 404 返回 `flow_expired`，前端清旧二维码/流程并提示重开。
+  - manifest 严格校验 domain/version，合法空对象/缺字段按损坏走备份重装；
+    `flow_id` 加白名单防止拼 URL 注入。
+- **涂鸦：DEBUG 日志脱敏 + 交互/超时（P2/P3）**
+  - 内置 Tuya Bridge 的 OpenAPI 请求/响应 DEBUG 不再输出 `deviceSecret`、
+    `shortUrl` 或其他响应值，只保留 success/errorCode/字段名。
+  - 修正刷新中「我已重启 HA」按钮无反馈；涂鸦前端 timeout 覆盖后端最坏串行预算
+    （start 65s / submit 130s / confirm 135s / cancel 20s，均低于 nginx 150s）。
+- **验证**：网关全量 **2641 passed / 17 failed**（17 条为既有 Windows/Git Bash
+  环境基线）；三平台定向 **172 passed**；真实 HA 金标 dry+real
+  **PASS 26 / FAIL 0**（`--no-tts`）；`ruff`（CI 同参数）、`compileall`、
+  `node --check`、`bash -n`、`git diff --check` 通过。新增回归覆盖延迟落盘、
+  写前旧 status/配对弹窗时序、exclude 误报、options no-op/expired flow、云删
+  errcode=500 保留重试、孤儿/改名映射、损坏 manifest 修复、拒绝降级、涂鸦
+  取消/并发/过期 flow、DEBUG 日志脱敏、前后端 timeout 预算。
+
 ## [2.8.1] - 2026-12-26 · 修复 Apple Home 空调温度卡片不对（过滤 Linus Dashboard 聚合组实体）
 
 - **现象**：Apple 家庭里“All Thermostats”空调/温度卡片不对；真实空调设置温度不直观。

@@ -30,6 +30,7 @@ class FakeHA:
         self.calls: list[tuple[str, str, object]] = []
         self.fail_states = False
         self.flow_handlers = ["tuya_cloud_ha_bridge"]
+        self.flows: dict[str, dict] = {}
 
     def request(self, method: str, path: str, payload=None, *, timeout=None):
         self.calls.append((method, path, payload))
@@ -41,6 +42,25 @@ class FakeHA:
             if self.fail_states:
                 raise agent_mod.AgentError("HA 状态接口暂不可用", 502, "ha_api_error")
             return list(self.states.values())
+        if method == "GET" and path.startswith("/config/config_entries/flow/"):
+            flow_id = path.rsplit("/", 1)[-1]
+            flow = self.flows.get(flow_id)
+            if flow is None:
+                raise agent_mod.AgentError(
+                    f"HA API GET {path} 失败（HTTP 404）：Invalid flow specified",
+                    502,
+                    "ha_api_error",
+                )
+            return flow
+        if method == "DELETE" and path.startswith("/config/config_entries/flow/"):
+            flow_id = path.rsplit("/", 1)[-1]
+            if self.flows.pop(flow_id, None) is None:
+                raise agent_mod.AgentError(
+                    f"HA API DELETE {path} 失败（HTTP 404）：Invalid flow specified",
+                    502,
+                    "ha_api_error",
+                )
+            return {"message": "Flow aborted"}
         raise AssertionError(f"unexpected HA request: {method} {path}")
 
 
@@ -460,7 +480,11 @@ def test_tuya_flow_errors_cancel_and_qr_shapes(tmp_path):
         agent.submit_tuya_api_key("flow-2", "sk-AY-bad")
     assert excinfo3.value.code == "integration_flow_invalid"
     assert "区域" in excinfo3.value.message
-    assert agent.cancel_tuya_flow("flow-2") == {"ok": True, "cancelled": True}
+    assert agent.cancel_tuya_flow("flow-2") == {
+        "ok": True,
+        "cancelled": True,
+        "already_gone": False,
+    }
 
     # QR 数据可能的 REST 序列化形状
     assert agent_mod._find_qr_value({"selector": {"qr_code": {"data": "A"}}}) == "A"
@@ -550,19 +574,14 @@ def test_http_health_and_post_requires_ui_header_and_confirm(tmp_path):
         thread.join(timeout=5)
 
 
-def test_confirm_tuya_bind_recovers_existing_entry_after_flow_gone(tmp_path, monkeypatch):
+def test_confirm_tuya_bind_recovers_existing_entry_after_flow_gone(tmp_path):
     agent, ha, _config = build_env(tmp_path)
-    monkeypatch.setattr(agent, "_require_tuya_integration_ready", lambda: None)
-    monkeypatch.setattr(agent, "_bridge_entries", lambda: [
-        {"entry_id": "entry-already", "title": "Gateway"},
-    ])
-    calls: list[tuple[str, str, object]] = []
-    monkeypatch.setattr(ha, "request", lambda *a, **k: calls.append(a))
     result = agent.confirm_tuya_bind("flow-gone")
     assert result["ok"] is True and result["created"] is True
     assert result["resumed"] is True
-    assert result["entry_id"] == "entry-already"
-    assert calls == []
+    assert result["entry_id"] == ENTRY_ID
+    assert ("GET", "/config/config_entries/flow/flow-gone", None) in ha.calls
+    assert not [c for c in ha.calls if c[0] == "DELETE"]
 
 
 def test_confirm_tuya_bind_recovers_after_timeout_entry_written(tmp_path, monkeypatch):
@@ -575,6 +594,12 @@ def test_confirm_tuya_bind_recovers_after_timeout_entry_written(tmp_path, monkey
         if method == "POST" and path == "/config/config_entries/flow/flow-timeout":
             rows.append({"entry_id": "entry-timeout", "title": "Tuya Gateway"})
             raise agent_mod.AgentError("请求超时", 502, "integration_flow_failed")
+        if method == "GET" and path == "/config/config_entries/flow/flow-timeout":
+            raise agent_mod.AgentError(
+                "HA API GET 失败（HTTP 404）：Invalid flow specified",
+                502,
+                "ha_api_error",
+            )
         raise AssertionError(f"unexpected request: {method} {path}")
 
     monkeypatch.setattr(ha, "request", fake_request)

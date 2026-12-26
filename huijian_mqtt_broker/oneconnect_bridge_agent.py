@@ -455,6 +455,24 @@ def managed_child_key(device_sn: str) -> str:
     return f"{MANAGED_KEY_PREFIX}{safe}"
 
 
+def _managed_child_key_matches_device(child_key: str, device_sn: str) -> bool:
+    """Whether a mapping key belongs to this opener's managed key namespace.
+
+    The Web used ``<base>_2`` for the second open window with the same serial,
+    so a duplicate created after an HA entity_id rename must still be recognized
+    as the same physical device.  Only the exact base or a numeric collision
+    suffix counts; arbitrary manual keys are not hijacked.
+    """
+
+    base = managed_child_key(device_sn)
+    if child_key == base:
+        return True
+    if not child_key.startswith(base + "_"):
+        return False
+    suffix = child_key[len(base) + 1:]
+    return bool(suffix) and suffix.isdigit()
+
+
 def _sanitize_object_id(entity_id: str) -> str:
     object_id = entity_id.split(".", 1)[-1]
     safe = re.sub(r"[^a-z0-9_]", "_", object_id.lower()).strip("_")
@@ -790,7 +808,14 @@ class OneConnectAgent:
             value = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return None
-        return value if isinstance(value, dict) else None
+        if not isinstance(value, dict):
+            return None
+        if value.get("domain") != BRIDGE_DOMAIN:
+            return None
+        version = value.get("version")
+        if not isinstance(version, str) or not version.strip():
+            return None
+        return value
 
     def _installed_dir(self) -> Path:
         return self.config_dir / "custom_components" / BRIDGE_DOMAIN
@@ -1188,7 +1213,9 @@ class OneConnectAgent:
             registry, states, BRIDGE_DOMAIN, f"{serial}_online"
         )
         if binary_state is not None:
-            result["online"] = binary_state.get("state") == "on"
+            binary_value = binary_state.get("state")
+            if binary_value in ("on", "off"):
+                result["online"] = binary_value == "on"
 
         count_id, count_state = self._find_state(
             registry, states, BRIDGE_DOMAIN, f"{serial}_child_count"
@@ -1347,6 +1374,31 @@ class OneConnectAgent:
             strength_entity_id = _related("strength")
             battery_entity_id = _related("battery")
             status_entity_id = _related("status")
+            # Existing mapping is normally indexed by the bound entity_id.  That
+            # link breaks when HA renames the entity_id: the managed child key
+            # (derived from device_sn) still identifies the same physical opener.
+            # Surface those children here so the UI disables a duplicate add and
+            # the old mapping can be deleted before re-mapping with the new id.
+            item_mapped = list(mapped.get(entity_id, []))
+            for gateway in gateways:
+                for child in gateway.get("children", []):
+                    child_key = str(child.get("key") or "")
+                    if not _managed_child_key_matches_device(child_key, device_sn):
+                        continue
+                    if any(
+                        existing.get("entry_id") == gateway["entry_id"]
+                        and existing.get("key") == child_key
+                        for existing in item_mapped
+                    ):
+                        continue
+                    item_mapped.append(
+                        {
+                            "entry_id": gateway["entry_id"],
+                            "serial": gateway["serial"],
+                            "key": child_key,
+                            "product_id": child.get("product_id") or "",
+                        }
+                    )
             items.append(
                 {
                     "entity_id": entity_id,
@@ -1363,7 +1415,7 @@ class OneConnectAgent:
                     "strength_entity_id": strength_entity_id,
                     "battery_entity_id": battery_entity_id,
                     "status_entity_id": status_entity_id,
-                    "mapped": mapped.get(entity_id, []),
+                    "mapped": item_mapped,
                 }
             )
         return items
@@ -1378,6 +1430,17 @@ class OneConnectAgent:
             str(installed_manifest.get("version") or "") if installed_manifest else None
         )
         vendor = self._vendor_info()
+        vendor_version = str(vendor.get("version") or "")
+        same_version = bool(
+            installed_version
+            and vendor_version
+            and version_tuple(installed_version) == version_tuple(vendor_version)
+        )
+        vendor_newer = bool(
+            installed_version
+            and vendor_version
+            and version_tuple(vendor_version) > version_tuple(installed_version)
+        )
         installed_digest = self._dir_digest(installed_dir) if installed_manifest else None
         vendor_matches_installed = bool(
             installed_digest and vendor.get("digest") and installed_digest == vendor["digest"]
@@ -1431,11 +1494,11 @@ class OneConnectAgent:
                 "vendor_version": vendor["version"],
                 "vendor_matches_installed": vendor_matches_installed,
                 "update_available": bool(
-                    installed_version
-                    and vendor.get("version")
-                    and (
-                        vendor["version"] != installed_version
-                        or (vendor.get("digest") and not vendor_matches_installed)
+                    vendor_newer
+                    or (
+                        same_version
+                        and vendor.get("digest")
+                        and not vendor_matches_installed
                     )
                 ),
                 "config_flow_ready": config_flow_ready,
@@ -1973,7 +2036,7 @@ class OneConnectAgent:
             if not reload_entity_id:
                 reload_result["error"] = (
                     "未找到「重载子设备配置」按钮实体（父网关可能尚未上线）"
-                    "——映射已删除，可在网关上线后重试重载"
+                    "——映射已删除，可在网关上线后点「重载子设备配置」重试"
                 )
             else:
                 try:
@@ -1982,7 +2045,10 @@ class OneConnectAgent:
                     )
                     reload_result["called"] = True
                 except AgentError as exc:
-                    reload_result["error"] = _reload_error_message(exc.message)
+                    reload_result["error"] = (
+                        _reload_error_message(exc.message)
+                        + "；映射已删除，但云端删除未确认，可点「重载子设备配置」重试"
+                    )
             if reload_result["called"]:
                 store, _ = self._gateway_store(entry)
                 deadline = time.monotonic() + max(0.0, self.registration_wait)
@@ -2003,16 +2069,21 @@ class OneConnectAgent:
                 if removed:
                     reload_result["ok"] = True
                 elif probe_error is not None:
-                    # HA 的 button.press 已成功返回 200（Bridge 重载完成），只是 SMB
-                    # 探活遇到共享盘瞬时错误；不要把已完成的删除误报成失败/500。
-                    reload_result["ok"] = True
-                    reload_result["warning"] = (
+                    # 不能把“按钮返回 200 + 本地探活失败”当成云端已删除。保留
+                    # warning 给前端诊断，同时 ok=False 让结果页保持可重试状态。
+                    warning = (
                         "已触发重载且服务返回成功；SMB 二次探活失败，无法确认子设备资料已删除："
                         f"{probe_error}"
+                    )
+                    reload_result["warning"] = warning
+                    reload_result["error"] = (
+                        "无法确认子设备资料已删除；映射已删除，"
+                        "可点「重载子设备配置」重试"
                     )
                 else:
                     reload_result["error"] = (
                         "已触发重载，但子设备资料仍存在（可能还在处理中，或云端删除失败）"
+                        "；映射已删除，可点「重载子设备配置」重试"
                     )
             notifications: list[dict[str, str]] = []
             try:
@@ -2274,30 +2345,71 @@ class OneConnectAgent:
             raise AgentError(
                 f"当前 HA 版本低于 {MIN_HA_VERSION}，不开放此功能", 409, "ha_version_too_old"
             )
-        vendor_manifest = self._manifest(self.vendor_dir)
-        if not vendor_manifest:
-            raise AgentError(
-                "本次镜像未内置 OneConnect Bridge 快照，请按页面提示用 HACS 安装", 409, "vendor_missing"
-            )
         with self._lock:
             target = self._installed_dir()
-            if target.exists():
+            target_exists = target.exists()
+            installed_manifest = self._manifest(target) if target_exists else None
+            if target_exists and installed_manifest is not None:
                 raise AgentError(
                     "OneConnect Bridge 已存在于 /config/custom_components/oneconnect_bridge，未做覆盖",
                     409,
                     "already_installed",
                 )
+            vendor_manifest = self._manifest(self.vendor_dir)
+            if not vendor_manifest:
+                raise AgentError(
+                    "本次镜像未内置 OneConnect Bridge 快照，请按页面提示用 HACS 安装",
+                    409,
+                    "vendor_missing",
+                )
             target.parent.mkdir(parents=True, exist_ok=True)
             temporary = target.parent / f".{BRIDGE_DOMAIN}.installing-{os.getpid()}"
             if temporary.exists():
                 shutil.rmtree(temporary)
+            ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
+            repair_backup = None
+            if target_exists:
+                # 目录存在但 manifest 缺失/损坏不是可用安装。先备份残留目录再
+                # 重装修复，打破“状态显示未安装→点击安装却 already_installed”
+                # 的页面死路；有效安装仍然绝不覆盖。
+                backup_root = self.data_dir / "oneconnect_bridge_backups"
+                backup_root.mkdir(parents=True, exist_ok=True)
+                stamp = now_stamp()
+                repair_backup = backup_root / f"oneconnect_bridge-invalid-{stamp}"
+                counter = 1
+                while repair_backup.exists():
+                    counter += 1
+                    repair_backup = (
+                        backup_root / f"oneconnect_bridge-invalid-{stamp}-{counter}"
+                    )
+                try:
+                    shutil.copytree(target, repair_backup, ignore=ignore)
+                except OSError as exc:
+                    raise AgentError(
+                        f"备份损坏的 OneConnect Bridge 目录失败：{exc}",
+                        500,
+                        "install_failed",
+                    ) from exc
+            retired = target.parent / f".{BRIDGE_DOMAIN}.installing-old-{os.getpid()}"
+            if retired.exists():
+                shutil.rmtree(retired, ignore_errors=True)
             try:
                 shutil.copytree(
                     self.vendor_dir,
                     temporary,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+                    ignore=ignore,
                 )
-                os.replace(temporary, target)
+                if target_exists:
+                    os.replace(target, retired)
+                    try:
+                        os.replace(temporary, target)
+                    except OSError:
+                        if not target.exists() and retired.exists():
+                            os.replace(retired, target)
+                        raise
+                    shutil.rmtree(retired, ignore_errors=True)
+                else:
+                    os.replace(temporary, target)
             except OSError as exc:
                 shutil.rmtree(temporary, ignore_errors=True)
                 raise AgentError(f"安装 OneConnect Bridge 失败：{exc}", 500, "install_failed") from exc
@@ -2311,6 +2423,8 @@ class OneConnectAgent:
             "ok": True,
             "version": str(vendor_manifest.get("version") or ""),
             "installed_to": str(target),
+            "repaired_invalid": bool(target_exists and installed_manifest is None),
+            "backup": str(repair_backup) if repair_backup else None,
             "restart_required": True,
         }
 
@@ -2344,9 +2458,17 @@ class OneConnectAgent:
                 raise AgentError(
                     "尚未安装 OneConnect Bridge，请先使用「从内置快照安装」", 409, "not_installed"
                 )
+            installed_version = str(installed_manifest.get("version") or "")
+            version = str(vendor_manifest.get("version") or "")
+            if installed_version and version_tuple(installed_version) > version_tuple(version):
+                raise AgentError(
+                    f"已安装的 OneConnect Bridge v{installed_version} 比内置快照 v{version} 更新，"
+                    "拒绝自动降级；如需回退请用 HACS 或手动处理",
+                    409,
+                    "installed_newer",
+                )
             vendor_digest = self._dir_digest(self.vendor_dir)
             installed_digest = self._dir_digest(target)
-            version = str(vendor_manifest.get("version") or "")
             if not vendor_digest or vendor_digest == installed_digest:
                 return {
                     "ok": True,

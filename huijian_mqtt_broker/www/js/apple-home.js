@@ -24,6 +24,7 @@
         selectedDomains: new Set(),
         pairing: null,
         pairingEntry: null,
+        pairingError: null,
         optionEntryId: null,
         optionFlowId: null,
         optionStepId: '',
@@ -39,6 +40,9 @@
         initialized: false,
     };
     var _refreshPromise = null;
+    // 配对弹窗状态代际：写操作（创建/刷新/解除配对/关闭）每改一次 pairing
+    // 弹窗就 +1；写之前启动的 /status 响应不得反向覆盖/关闭新弹窗。
+    var _pairingRevision = 0;
 
     function esc(value) {
         return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
@@ -99,26 +103,41 @@
     async function refreshOnce() {
         S.loading = true;
         S.error = null;
+        var pairingRevisionAtStart = _pairingRevision;
         render();
         try {
-            var status = await request('status', { timeout: 60000 });
+            // 后端: HA 信息(25s)+条目(15s+落盘等待2.5s)+通知(10s)+每个未配对桥二维码(≤8s)。
+            // 150s 覆盖常见多桥场景，仍低于 nginx 的 180s。
+            var status = await request('status', { timeout: 150000 });
             S.status = status;
             // 配对弹窗打开时若 HomeKit 在后台被重载/重创建，旧 PIN/QR 已作废；
-            // 跟随最新 status 同步弹窗内容（没有 pairing 时关闭弹窗并提示）。
-            if (S.modal === 'pairing' && S.pairingEntry && status && Array.isArray(status.entries)) {
+            // 跟随最新 status 同步弹窗内容。但本次 /status 发出后若有写操作
+            // 改了配对弹窗（代际变了），这份旧快照不得覆盖/关闭新弹窗。
+            if (_pairingRevision === pairingRevisionAtStart
+                    && S.modal === 'pairing' && S.pairingEntry
+                    && status && Array.isArray(status.entries)) {
                 var pairingEntryId = S.pairingEntry.entry_id;
                 var freshPairingEntry = status.entries.filter(function (entry) {
                     return entry && entry.entry_id === pairingEntryId;
                 })[0];
                 if (freshPairingEntry && freshPairingEntry.pairing) {
                     S.pairing = freshPairingEntry.pairing;
+                    S.pairingError = null;
+                    if (typeof renderModal === 'function') renderModal();
+                } else if (freshPairingEntry && freshPairingEntry.pairing_error) {
+                    // 通知读取失败 ≠ 桥已配对/通知过期：保留当前 PIN/QR，只显示错误。
+                    S.pairingError = String(freshPairingEntry.pairing_error);
                     if (typeof renderModal === 'function') renderModal();
                 } else if (freshPairingEntry) {
-                    S.pairing = null;
-                    S.pairingEntry = null;
+                    clearPairingState();
                     S.modal = null;
                     if (typeof renderModal === 'function') renderModal();
                     toast('配对状态已更新：当前没有可用的配对通知（可能已配对或通知已过期）', 'warn');
+                } else {
+                    clearPairingState();
+                    S.modal = null;
+                    if (typeof renderModal === 'function') renderModal();
+                    toast('对应的 HomeKit Bridge 已不存在（可能已在 Home Assistant 中删除）', 'warn');
                 }
             }
             if (status.ha_version_ok && status.homekit_available !== false) {
@@ -169,6 +188,20 @@
             + '|' + String(pairing.qr_data_url || '').slice(0, 80);
     }
 
+    function setPairingState(pairing, entry) {
+        _pairingRevision += 1;
+        S.pairing = pairing || null;
+        S.pairingEntry = entry || null;
+        S.pairingError = null;
+    }
+
+    function clearPairingState() {
+        _pairingRevision += 1;
+        S.pairing = null;
+        S.pairingEntry = null;
+        S.pairingError = null;
+    }
+
     async function openAddBridge() {
         if (S.busy || S.modalBusy) return;
         S.lastFocus = document.activeElement;
@@ -182,7 +215,8 @@
         render();
         renderModal();
         try {
-            var result = await request('integration/flow/start', { method: 'POST', body: {}, timeout: 30000 });
+            // 后端: _require_supported(10+15s) + flow start(30s) = 55s 最坏。
+            var result = await request('integration/flow/start', { method: 'POST', body: {}, timeout: 70000 });
             S.flowId = result.flow_id || '';
             S.domainOptions = result.options || [];
             S.selectedDomains = new Set(result.recommended || []);
@@ -211,11 +245,11 @@
             var result = await request('integration/create', {
                 method: 'POST',
                 body: { flow_id: S.flowId, include_domains: domains },
-                timeout: 180000,
+                // 后端最坏: 25+15+30+30+18+17.5 ≈ 136s；低于 nginx 180s。
+                timeout: 160000,
             });
             S.flowId = null;
-            S.pairing = result.pairing || null;
-            S.pairingEntry = result.entry || null;
+            setPairingState(result.pairing, result.entry);
             S.modalBusy = false;
             if (S.pairing) {
                 S.modal = 'pairing';
@@ -249,11 +283,14 @@
             var result = await request('integration/pairing/refresh', {
                 method: 'POST',
                 body: { entry_id: entryId, reload: !!reload },
-                timeout: 120000,
+                // 后端最坏: 25+15+60+18 = 118s；低于 nginx 180s。
+                timeout: 145000,
             });
             if (result.pairing) {
-                S.pairing = result.pairing;
-                S.pairingEntry = entryById(entryId) || { entry_id: entryId, title: entryId };
+                setPairingState(
+                    result.pairing,
+                    entryById(entryId) || { entry_id: entryId, title: entryId }
+                );
                 S.modal = 'pairing';
                 S.modalBusy = false;
                 S.modalError = null;
@@ -467,7 +504,8 @@
         renderModal();
         try {
             var result = await request('options/flow/start', {
-                method: 'POST', body: { entry_id: entryId }, timeout: 30000,
+                // 后端最坏: 25+15+30 = 70s；低于 nginx 180s。
+                method: 'POST', body: { entry_id: entryId }, timeout: 90000,
             });
             S.optionFlowId = result.flow_id || '';
             S.optionStepId = result.step_id || '';
@@ -524,7 +562,8 @@
                     step_id: S.optionStepId,
                     values: values,
                 },
-                timeout: 30000,
+                // 后端最坏: 25+15+30+12(重载等待)+15(标签)+12(触发器探测上限) ≈ 109s。
+                timeout: 140000,
             });
             if (result.done) {
                 S.optionFlowId = null;
@@ -558,7 +597,19 @@
             }
         } catch (e) {
             S.modalBusy = false;
-            S.modalError = e.message || String(e);
+            if (e && (e.code === 'options_flow_expired' || e.code === 'options_flow_aborted')) {
+                // flow 已过期/结束：保留死 flowId 只会反复 404，清掉并引导重开。
+                S.optionFlowId = null;
+                S.optionStepId = '';
+                S.optionFields = [];
+                S.optionValues = {};
+                S.optionRemovedTriggers = [];
+                S.optionRemovedAggregates = [];
+                S.modalError = (e.message || 'HomeKit 选项编辑流程已过期') + '；请关闭后重新打开「编辑过滤与模式」';
+            } else {
+                // 普通字段校验错误：flow 仍有效，原位保留让用户修正后重试。
+                S.modalError = e.message || String(e);
+            }
         } finally {
             S.modalBusy = false;
             renderModal();
@@ -594,7 +645,8 @@
             var result = await request('integration/rename', {
                 method: 'POST',
                 body: { entry_id: S.renameEntryId, name: name },
-                timeout: 30000,
+                // 后端最坏: 25+15+10+2.5 ≈ 53s；低于 nginx 180s。
+                timeout: 75000,
             });
             S.modal = null;
             S.modalBusy = false;
@@ -633,13 +685,16 @@
         try {
             if (action === 'unpair') {
                 var res = await request('integration/unpair', {
-                    method: 'POST', body: { entry_id: entryId }, timeout: 120000,
+                    // 后端最坏: 25+15+60+18 = 118s；低于 nginx 180s。
+                    method: 'POST', body: { entry_id: entryId }, timeout: 145000,
                 });
                 S.modal = null;
                 S.modalBusy = false;
                 if (res.pairing) {
-                    S.pairing = res.pairing;
-                    S.pairingEntry = entryById(entryId) || { entry_id: entryId, title: entryId };
+                    setPairingState(
+                        res.pairing,
+                        entryById(entryId) || { entry_id: entryId, title: entryId }
+                    );
                     S.modal = 'pairing';
                     renderModal();
                     toast('已解除 Apple 家庭配对，并生成新的配对二维码', 'ok');
@@ -649,7 +704,8 @@
                 await refreshAfterWrite();
             } else if (action === 'delete') {
                 await request('integration/delete', {
-                    method: 'POST', body: { entry_id: entryId }, timeout: 60000,
+                    // 后端最坏: 25+15+30 = 70s；低于 nginx 180s。
+                    method: 'POST', body: { entry_id: entryId }, timeout: 90000,
                 });
                 S.modal = null;
                 S.modalBusy = false;
@@ -800,25 +856,35 @@
 
     function bridgesCardHtml() {
         var entries = (S.status && S.status.entries) || [];
-        var anyCover = entries.some(function (entry) { return entry.covers_included; });
+        var anyCover = entries.some(function (entry) { return entry.covers_included === true; });
+        var anyFilterUnknown = entries.some(function (entry) { return entry.filter_synced === false; });
         var blocks = entries.map(function (entry) {
             var title = entry.name || entry.title || 'HomeKit Bridge';
             var yamlManaged = !!entry.yaml_managed || entry.source === 'import';
+            var filterSynced = entry.filter_synced !== false;
             var domains = Array.isArray(entry.effective_domains)
                 ? entry.effective_domains
                 : (entry.include_domains || []);
-            var domainText = domains.length ? domains.join(', ') : '未读取到（旧配置或默认筛选）';
-            var modeText = entry.homekit_mode === 'accessory'
-                ? '单配件（accessory）'
-                : (entry.homekit_mode === 'bridge' ? '桥（bridge）' : '未读取（旧配置）');
-            var filterText = (entry.include_entities && entry.include_entities.length)
-                ? '包含 ' + entry.include_entities.length + ' 个实体'
-                : ((entry.exclude_entities && entry.exclude_entities.length)
-                    ? '排除 ' + entry.exclude_entities.length + ' 个实体'
-                    : '按域全部');
-            var coverBadge = entry.covers_included
-                ? '<span class="oc-tag">已包含 cover</span>'
-                : '<span class="oc-warn-inline">未包含 cover</span>';
+            var domainText = !filterSynced
+                ? 'Home Assistant 正在写入配置…'
+                : (domains.length ? domains.join(', ') : '未读取到（旧配置或默认筛选）');
+            var modeText = !filterSynced
+                ? '同步中…'
+                : (entry.homekit_mode === 'accessory'
+                    ? '单配件（accessory）'
+                    : (entry.homekit_mode === 'bridge' ? '桥（bridge）' : '未读取（旧配置）'));
+            var filterText = !filterSynced
+                ? '同步中…'
+                : ((entry.include_entities && entry.include_entities.length)
+                    ? '包含 ' + entry.include_entities.length + ' 个实体'
+                    : ((entry.exclude_entities && entry.exclude_entities.length)
+                        ? '排除 ' + entry.exclude_entities.length + ' 个实体'
+                        : '按域全部'));
+            var coverBadge = !filterSynced
+                ? '<span class="oc-muted">配置同步中…</span>'
+                : (entry.covers_included === true
+                    ? '<span class="oc-tag">已包含 cover</span>'
+                    : '<span class="oc-warn-inline">未包含 cover</span>');
             var sourceBadge = yamlManaged ? '<span class="oc-tag">YAML 管理</span>' : '';
             var html = '' +
                 '<div class="apple-bridge-block">' +
@@ -862,7 +928,7 @@
             return html;
         }).join('');
         var extra = '';
-        if (!anyCover) {
+        if (!anyCover && !anyFilterUnknown) {
             extra = '' +
                 '<div class="oc-warn">当前 HomeKit Bridge 的同步域（<code>include_domains</code> / <code>include_entities</code>）里没有看到 <b>cover</b>；慧尖开窗器不会出现在 Apple 家庭。' +
                     '点该桥的「编辑过滤与模式」把 cover 加进去，或者新建一个只包含 cover 的专用桥。</div>' +
@@ -1211,7 +1277,11 @@
             }
         } else if (S.modal === 'pairing') {
             title = 'Apple 家庭 · 扫码配对';
+            var pairingErrorHtml = S.pairingError
+                ? '<div class="oc-warn">读取配对通知失败：' + esc(S.pairingError) + '</div>'
+                : '';
             body = pairingBlockHtml(S.pairing, S.pairingEntry) +
+                pairingErrorHtml + errorHtml +
                 '<p class="oc-hint">若二维码过期或提示未找到，回到主页面点该桥的「刷新配对通知」/「重发配对通知（仅未配对桥）」。配对成功后通知会自动消失。</p>';
             footer = '<button class="btn btn-primary btn-sm" data-apple-action="close-modal">完成</button>' +
                 '';
@@ -1339,19 +1409,19 @@
             var flowId = S.flowId;
             S.flowId = null;
             request('integration/flow/cancel', {
-                method: 'POST', body: { flow_id: flowId }, timeout: 10000,
+                // 后端取消 flow 的 HA 请求本身 timeout=10s。
+                method: 'POST', body: { flow_id: flowId }, timeout: 15000,
             }).catch(function () {});
         }
         if (S.modal === 'options' && S.optionFlowId) {
             var optionFlowId = S.optionFlowId;
             S.optionFlowId = null;
             request('options/flow/cancel', {
-                method: 'POST', body: { flow_id: optionFlowId }, timeout: 10000,
+                method: 'POST', body: { flow_id: optionFlowId }, timeout: 15000,
             }).catch(function () {});
         }
         if (S.modal === 'pairing') {
-            S.pairing = null;
-            S.pairingEntry = null;
+            clearPairingState();
         }
         S.optionEntryId = null;
         S.optionStepId = '';

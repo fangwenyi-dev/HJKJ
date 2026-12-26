@@ -269,6 +269,7 @@ body.tab-huawei #roomBar { display: none !important; }
 }
 .oc-chip small { font-size: 9.5px; opacity: .7; font-family: "SF Mono", Consolas, monospace; }
 .oc-chip.is-managed { border-color: rgba(56, 189, 248, .26); color: var(--primary-light); background: rgba(56, 189, 248, .08); }
+.oc-chip .oc-link-btn { padding: 1px 6px; min-height: 20px; font-size: 9.5px; }
 .oc-meta { font-size: 11px; line-height: 1.7; color: var(--text-secondary); word-break: break-word; }
 .oc-select-row { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; color: var(--text-secondary); }
 .oc-select {

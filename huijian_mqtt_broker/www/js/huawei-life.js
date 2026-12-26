@@ -45,6 +45,26 @@
         initialized: false,
     };
     var _refreshPromise = null;
+    // 每个预算都高于后端该请求串行上游调用的合法最坏耗时，且严格低于
+    // nginx /api/oneconnect/ 的 180 秒读取超时。改后端超时或 nginx 时要同步。
+    var TIMEOUTS = {
+        status: 60000,         // 15(/states)+10(/config)+15(handlers) 或 8(WS) ≤ 40s
+        openers: 40000,        // 15(/states)+10(/config) = 25s
+        haDevices: 70000,      // 25s + 25s(ha_overview) = 50s
+        enabled: 25000,        // 10s(/config)
+        reload: 150000,        // 10+25(_snapshot)+90(button) = 125s
+        mapping: 175000,       // 10+25+90(button)+25(wait)+15(notifications) = 165s
+        removeMapping: 175000, // 同上
+        restartAck: 10000,
+        install: 60000,
+        sync: 60000,
+        flowStart: 70000,      // 10+15(handlers)+30(POST) = 55s
+        flowComplete: 60000,   // 10+30(POST)+2(persist wait) = 42s
+        optionsStart: 60000,   // 10+30 = 40s
+        optionsSave: 60000,    // 10+30 = 40s
+        pairing: 170000,       // 10 + 60(reload) + 1.2 + 9×8(WS 初查+8次重试) + 4 = 147.2s
+        cancel: 15000,
+    };
 
     // 待重启标记由助手持久化在 data_dir（status.bridge.restart_pending），
     // 任何浏览器/页签刷新后都能看到，不依赖 localStorage。
@@ -53,6 +73,27 @@
         var version = pending.version ? (' v' + pending.version) : '';
         var action = pending.action === 'install' ? '已安装 OneConnect Bridge' : '已同步内置 OneConnect Bridge 补丁';
         return action + version + '，需要完整重启 Home Assistant 才能加载新代码。';
+    }
+
+    function reloadWarningHtml(result) {
+        var warning = result && result.reload && result.reload.warning;
+        return warning ? '<div class="oc-warn">' + esc(warning) + '</div>' : '';
+    }
+
+    function deleteOutcome(result, target) {
+        var warning = result && result.reload && result.reload.warning;
+        if (result && result.ok === true) {
+            // 兼容旧后端/未来仍以 ok+warning 表示“不确认”的响应；有警告就
+            // 不能显示绿色成功。
+            if (warning) return { message: warning, type: 'warn' };
+            return { message: '已删除映射：' + (target.name || target.key), type: 'ok' };
+        }
+        return {
+            // warning 包含“无法确认删除”的诊断细节；没有 warning 时用后端
+            // 明确的可重试 error。两者都没有才落到通用待确认文案。
+            message: warning || (result && result.error) || '映射已删除，重载待确认',
+            type: 'warn'
+        };
     }
 
     function esc(value) {
@@ -221,7 +262,7 @@
         S.error = null;
         render();
         try {
-            var status = await request('status', { timeout: 25000 });
+            var status = await request('status', { timeout: TIMEOUTS.status });
             S.status = status;
             // handler 已加载说明 HA 的重启已完成；清掉安装时的瞬时标记，
             // 否则页内"刷新"仍会把"需要重启"钉在文案里直到 F5。
@@ -234,7 +275,7 @@
             if (!modelStillThere) S.model = (models[0] && models[0].id) || '9MY5';
             if (status.enabled && status.ha_version_ok) {
                 try {
-                    var openers = await request('openers', { timeout: 25000 });
+                    var openers = await request('openers', { timeout: TIMEOUTS.openers });
                     S.openers = openers;
                     S.openersError = null;
                     var selectable = new Set();
@@ -249,7 +290,7 @@
                     S.openersError = e.message || String(e);
                 }
                 try {
-                    var haDevices = await request('ha_devices', { timeout: 25000 });
+                    var haDevices = await request('ha_devices', { timeout: TIMEOUTS.haDevices });
                     S.haDevices = haDevices;
                     S.haError = null;
                     var haSelectable = new Set();
@@ -306,7 +347,7 @@
         S.busy = true;
         render();
         try {
-            await request('enabled', { method: 'POST', body: { enabled: !!want }, timeout: 25000 });
+            await request('enabled', { method: 'POST', body: { enabled: !!want }, timeout: TIMEOUTS.enabled });
             toast(want ? '已开启「华为智慧生活」' : '已关闭「华为智慧生活」', 'ok');
         } catch (e) {
             toast(e.message || String(e), 'err');
@@ -326,7 +367,7 @@
         S.busy = true;
         render();
         try {
-            await request('reload', { method: 'POST', body: { entry_id: gateway.entry_id }, timeout: 130000 });
+            await request('reload', { method: 'POST', body: { entry_id: gateway.entry_id }, timeout: TIMEOUTS.reload });
             // 重载成功后旧的"注册待确认/再试一次"结果卡已经过期；
             // 继续挂着会把上一次失败长期摆在当前网关上方。
             if (S.lastResult && (!S.lastResult.entry_id || S.lastResult.entry_id === gateway.entry_id)) {
@@ -346,7 +387,7 @@
         S.busy = true;
         render();
         try {
-            await request('bridge/restart-ack', { method: 'POST', body: {}, timeout: 10000 });
+            await request('bridge/restart-ack', { method: 'POST', body: {}, timeout: TIMEOUTS.restartAck });
             await refreshAfterWrite();
             toast('已清除重启提示；请确认 HA 已完整重启并加载新版本', 'ok');
         } catch (e) {
@@ -367,7 +408,7 @@
                 method: 'POST',
                 body: { entry_id: gateway.entry_id, entity_ids: ids, model: S.model,
                         travel_length: S.travelLength },
-                timeout: 200000,
+                timeout: TIMEOUTS.mapping,
             });
             S.lastResult = result;
             S.selected.clear();
@@ -400,7 +441,7 @@
             var result = await request('ha_mapping', {
                 method: 'POST',
                 body: { entry_id: gateway.entry_id, entity_ids: ids },
-                timeout: 200000,
+                timeout: TIMEOUTS.mapping,
             });
             S.lastResult = result;
             S.haSelected.clear();
@@ -432,7 +473,7 @@
             var result = await request('remove_mapping', {
                 method: 'POST',
                 body: { entry_id: target.entry_id, child_key: target.key },
-                timeout: 200000,
+                timeout: TIMEOUTS.removeMapping,
             });
             // 删除结果也要保留：reload.error / comments_preserved / notifications
             // 是用户在页面刷新后唯一能看到的持久诊断，不能只闪 3 秒 toast。
@@ -441,7 +482,8 @@
             S.deleteTarget = null;
             S.modalBusy = false;
             S.modalError = null;
-            toast(result.ok ? ('已删除映射：' + (target.name || target.key)) : (result.error || '映射已删除，重载待确认'), result.ok ? 'ok' : 'warn');
+            var outcome = deleteOutcome(result, target);
+            toast(outcome.message, outcome.type);
             await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
@@ -460,7 +502,7 @@
         S.modalError = null;
         renderModal();
         try {
-            var result = await request('bridge/install', { method: 'POST', body: { confirm: true }, timeout: 60000 });
+            var result = await request('bridge/install', { method: 'POST', body: { confirm: true }, timeout: TIMEOUTS.install });
             S.installConfirm = false;
             S.justInstalled = true;
             S.modal = null;
@@ -483,7 +525,7 @@
         S.modalError = null;
         renderModal();
         try {
-            var result = await request('bridge/sync', { method: 'POST', body: { confirm: true }, timeout: 60000 });
+            var result = await request('bridge/sync', { method: 'POST', body: { confirm: true }, timeout: TIMEOUTS.sync });
             S.syncConfirm = false;
             S.modal = null;
             S.modalBusy = false;
@@ -517,7 +559,7 @@
         render();
         renderModal();
         try {
-            var result = await request('integration/flow/start', { method: 'POST', body: {}, timeout: 30000 });
+            var result = await request('integration/flow/start', { method: 'POST', body: {}, timeout: TIMEOUTS.flowStart });
             S.integrationFlow = result.flow_id || '';
             S.integrationOptions = result.options || [];
             S.integrationIface = result.recommended ||
@@ -541,7 +583,7 @@
             var result = await request('integration/flow/complete', {
                 method: 'POST',
                 body: { flow_id: S.integrationFlow, interface_ip: S.integrationIface },
-                timeout: 45000,
+                timeout: TIMEOUTS.flowComplete,
             });
             S.integrationFlow = null;
             S.integrationOptions = [];
@@ -751,7 +793,13 @@
         var chips = children.map(function (child) {
             var label = child.friendly_name || child.key;
             return '<span class="oc-chip' + (child.managed ? ' is-managed' : '') + '" title="' + esc(child.key) + '">' +
-                esc(label) + ' <small>' + esc(child.product_id || '') + '</small></span>';
+                esc(label) + ' <small>' + esc(child.product_id || '') + '</small>' +
+                // 按 child_key 删除，不依赖当前实体是否仍可枚举：禁用/删除/
+                // 改 entity_id 的孤儿映射也必须能从父网关卡清理。
+                mappingDeleteButtonsHtml(
+                    [{ key: child.key, entry_id: gateway.entry_id }], label
+                ) +
+                '</span>';
         }).join('');
         var selector = '';
         if (entries.length > 1) {
@@ -804,7 +852,7 @@
         if (!result) return '';
         var currentGateway = selectedGateway();
         if (result.entry_id && currentGateway && result.entry_id !== currentGateway.entry_id) return '';
-        var ok = result.ok === true;
+        var ok = result.ok === true && !(result.reload && result.reload.warning);
         var isDelete = !!result.removed;
         var added = result.added || [];
         var notes = result.notifications || [];
@@ -830,6 +878,7 @@
                 '<div class="oc-meta">写入前已备份：<code>' + esc(result.backup || '') + '</code>' +
                     (result.comments_preserved === false ? '（原注释未能保留）' : '') + '</div>' +
                 (!ok && result.error ? '<div class="oc-warn">' + esc(result.error) + '</div>' : '') +
+                reloadWarningHtml(result) +
                 (result.reload && result.reload.pending && result.reload.pending.length
                     ? '<div class="oc-meta">待云端确认的子设备键：<code>' + esc(result.reload.pending.join(', ')) + '</code></div>'
                     : '') +
@@ -1230,7 +1279,7 @@
                     '复制到 <code>/config/custom_components/oneconnect_bridge/</code>。</p>' +
                 '<ul class="oc-bullets">' +
                     '<li>这是第三方非官方集成，使用华为私有协议，风险自担。</li>' +
-                    '<li>若目标目录已存在，<b>不会覆盖</b>，请改用 HACS 管理版本。</li>' +
+                    '<li>若目标目录已是完整安装，<b>不会覆盖</b>（请用同步或 HACS 管理版本）；若目录损坏（manifest 缺失/无效），会先备份再重装修复。</li>' +
                     '<li>复制完成后必须<b>重启 Home Assistant</b> 才会加载。</li>' +
                 '</ul>' +
                 '<label class="oc-check-row"><input type="checkbox" data-oc-change="install-confirm"' + (S.installConfirm ? ' checked' : '') + '>' +
@@ -1371,7 +1420,7 @@
             var result = await request('options/start', {
                 method: 'POST',
                 body: { entry_id: gateway.entry_id },
-                timeout: 30000,
+                timeout: TIMEOUTS.optionsStart,
             });
             S.interfaceFlowId = result.flow_id || '';
             S.interfaceEntryId = result.entry_id || gateway.entry_id;
@@ -1397,7 +1446,7 @@
             await request('options/save', {
                 method: 'POST',
                 body: { flow_id: S.interfaceFlowId, interface_ip: S.interfaceValue },
-                timeout: 30000,
+                timeout: TIMEOUTS.optionsSave,
             });
             S.interfaceFlowId = null;
             S.modal = null;
@@ -1428,7 +1477,7 @@
             var result = await request('pairing/refresh', {
                 method: 'POST',
                 body: { entry_id: gateway.entry_id, reload: !!reload },
-                timeout: 120000,
+                timeout: TIMEOUTS.pairing,
             });
             gateway.pairing = result.pairing || null;
             if (result.pairing) {
@@ -1490,12 +1539,12 @@
         if (S.modal === 'add-integration' && S.integrationFlow) {
             var flowId = S.integrationFlow;
             S.integrationFlow = null;
-            request('integration/flow/cancel', { method: 'POST', body: { flow_id: flowId }, timeout: 10000 }).catch(function () {});
+            request('integration/flow/cancel', { method: 'POST', body: { flow_id: flowId }, timeout: TIMEOUTS.cancel }).catch(function () {});
         }
         if (S.modal === 'interface' && S.interfaceFlowId) {
             var interfaceFlowId = S.interfaceFlowId;
             S.interfaceFlowId = null;
-            request('options/cancel', { method: 'POST', body: { flow_id: interfaceFlowId }, timeout: 10000 }).catch(function () {});
+            request('options/cancel', { method: 'POST', body: { flow_id: interfaceFlowId }, timeout: TIMEOUTS.cancel }).catch(function () {});
         }
         S.integrationOptions = [];
         S.integrationIface = '';

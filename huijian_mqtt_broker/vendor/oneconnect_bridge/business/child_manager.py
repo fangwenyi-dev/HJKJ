@@ -94,7 +94,15 @@ class ChildManager:
                     client.serial_number,
                     error,
                 )
-        self.prune_removed_children(client, access_token, self.plan)
+        try:
+            self.prune_removed_children(client, access_token, self.plan)
+        except Exception as error:  # noqa: BLE001 - startup stays online for the others
+            success = False
+            _LOGGER.error(
+                "Gateway %s deferred child removal after cloud failure: %s",
+                client.serial_number,
+                error,
+            )
         return success
 
     def _register_one(
@@ -168,11 +176,17 @@ class ChildManager:
                 integration_version=integration_version,
                 hardware_version=hardware_version,
             )
-        except Exception:
+        except Exception as error:
             if material is not None:
-                self._delete_cloud_child(
-                    client, access_token, material, "child_batch_delete_failed_registration"
-                )
+                try:
+                    self._delete_cloud_child(
+                        client, access_token, material, "child_batch_delete_failed_registration"
+                    )
+                except Exception as cleanup_error:  # noqa: BLE001 - keep the original failure visible
+                    raise CloudRuntimeError(
+                        f"child registration failed ({error}); cloud cleanup also failed: "
+                        f"{cleanup_error}"
+                    ) from error
             raise
 
         self.store.write_json(
@@ -325,7 +339,13 @@ class ChildManager:
         access_token: str,
         desired_plan: GatewayPlan | None,
     ) -> None:
-        """Delete old child entries absent from the newly loaded YAML plan."""
+        """Delete old child entries absent from the newly loaded YAML plan.
+
+        A cloud deletion failure must not look like a successful reload: keep the
+        local material/identity for the failed child and report every failure only
+        after the remaining removals have been attempted.  Home Assistant's button
+        handler then fails the service call, so the Web UI can offer a retry.
+        """
 
         desired_keys = (
             {child.key for child in desired_plan.children}
@@ -335,11 +355,26 @@ class ChildManager:
         known_keys = {
             child.key for child in self.plan.children
         } | set(self.store.read_child_materials())
+        failures: list[str] = []
         for child_key in sorted(known_keys - desired_keys):
-            self._remove_stored_child(
-                client, access_token, child_key, "child_batch_delete_removed"
-            )
+            try:
+                self._remove_stored_child(
+                    client, access_token, child_key, "child_batch_delete_removed"
+                )
+            except Exception as error:  # noqa: BLE001 - try the other children, report all
+                _LOGGER.error(
+                    "Unable to remove child %s from cloud; local identity kept: %s",
+                    child_key,
+                    error,
+                )
+                failures.append(f"{child_key}: {error}")
+                continue
             _LOGGER.info("Removed child %s from gateway storage", child_key)
+        if failures:
+            raise CloudRuntimeError(
+                "cloud child removal failed; local identity kept for retry: "
+                + "; ".join(failures)
+            )
 
     def handle_cloud_command(
         self, client: CloudM2MClient, message
@@ -487,27 +522,41 @@ class ChildManager:
         child_key: str,
         request_name: str = "child_batch_delete_replaced",
     ) -> None:
+        """Delete one child from the cloud, then discard its local state.
+
+        The local material/identity is the only way to retry or reconcile a cloud
+        deletion.  Keep it until the cloud accepted the delete; previously this
+        method swallowed every error in ``finally`` and removed the local state,
+        which made the Web UI report a deleted device that was still in the App.
+        """
+
         try:
             stored_material = self.store.read_json(
                 f"children/{child_key}/material.json"
             )
-            if stored_material is not None:
-                self._delete_cloud_child(
-                    client,
-                    access_token,
-                    material_from_storage(stored_material),
-                    request_name,
-                )
-        except Exception as error:  # noqa: BLE001 - local cleanup must continue
-            _LOGGER.warning("Unable to delete old child %s from cloud: %s", child_key, error)
-        finally:
-            self.store.remove_child(child_key)
-            with self._lock:
-                for dev_id, record in tuple(self._materials.items()):
-                    if record[0].key == child_key:
-                        del self._materials[dev_id]
-                self._pending_state.pop(child_key, None)
-            _LOGGER.info("Discarded previous product state for child %s", child_key)
+        except Exception as error:  # noqa: BLE001
+            raise CloudRuntimeError(
+                f"cannot read stored material for child {child_key}; keeping local state: {error}"
+            ) from error
+
+        if stored_material is not None:
+            try:
+                material = material_from_storage(stored_material)
+            except Exception as error:  # noqa: BLE001
+                raise CloudRuntimeError(
+                    f"stored material for child {child_key} is invalid; keeping local state: {error}"
+                ) from error
+            self._delete_cloud_child(client, access_token, material, request_name)
+
+        # Cloud deletion succeeded (or there is no cloud material to delete).
+        # Only now is it safe to discard the retry/reconciliation state.
+        self.store.remove_child(child_key)
+        with self._lock:
+            for dev_id, record in tuple(self._materials.items()):
+                if record[0].key == child_key:
+                    del self._materials[dev_id]
+            self._pending_state.pop(child_key, None)
+        _LOGGER.info("Discarded previous product state for child %s", child_key)
 
     @staticmethod
     def _delete_cloud_child(
@@ -525,11 +574,16 @@ class ChildManager:
                     material=material,
                 ),
             )
-            if response.get("errcode") != 0:
-                _LOGGER.warning(
-                    "Cloud child delete devId=%s returned %s",
-                    material.dev_id,
-                    response.get("errcode"),
-                )
-        except Exception as error:  # noqa: BLE001 - caller owns local cleanup
-            _LOGGER.warning("Cloud child delete devId=%s failed: %s", material.dev_id, error)
+        except Exception as error:  # noqa: BLE001 - report the delete failure to the caller
+            raise CloudRuntimeError(
+                f"cloud child delete devId={material.dev_id} failed: {error}"
+            ) from error
+        if not isinstance(response, dict):
+            raise CloudRuntimeError(
+                f"cloud child delete devId={material.dev_id} returned an invalid response"
+            )
+        if response.get("errcode") != 0:
+            raise CloudRuntimeError(
+                f"cloud child delete devId={material.dev_id} returned errcode "
+                f"{response.get('errcode')!r}"
+            )

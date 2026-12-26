@@ -44,6 +44,7 @@ VENDOR_DIR_DEFAULT = "/usr/share/tuya_cloud_ha_bridge"
 BRIDGE_DIGEST_SUFFIXES = (".py", ".json", ".yaml", ".yml")
 COVER_FEATURE_SET_POSITION = 4
 MAX_BODY_BYTES = 64 * 1024
+_FLOW_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 class AgentError(Exception):
@@ -343,7 +344,17 @@ class TuyaCloudAgent:
             value = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return None
-        return value if isinstance(value, dict) else None
+        if not isinstance(value, dict):
+            return None
+        # 只有 manifest.json 存在且字段有效才算“已安装”。空对象/缺 version/
+        # domain 不符都按损坏处理，让安装入口走“备份损坏目录再重装”的修复路径，
+        # 避免 status 说已安装、页面却没有可用入口的永久死路。
+        if value.get("domain") != BRIDGE_DOMAIN:
+            return None
+        version = value.get("version")
+        if not isinstance(version, str) or not version.strip():
+            return None
+        return value
 
     def _installed_dir(self) -> Path:
         return self.config_dir / "custom_components" / BRIDGE_DOMAIN
@@ -436,16 +447,68 @@ class TuyaCloudAgent:
                 "bridge_missing",
             )
 
-    def _abort_tuya_flow(self, flow_id: Any) -> bool:
+    @staticmethod
+    def _require_flow_id(flow_id: Any) -> str:
+        """校验 flow_id 后返回原字符串；同时挡住拼进 HA API URL 的路径注入。"""
         if not isinstance(flow_id, str) or not flow_id:
-            return False
+            raise AgentError("缺少配置流程 ID，请重新发起添加", 400, "flow_id_required")
+        if not _FLOW_ID_RE.fullmatch(flow_id):
+            raise AgentError(
+                "配置流程 ID 无效，请重新发起添加", 400, "flow_id_invalid"
+            )
+        return flow_id
+
+    @staticmethod
+    def _flow_not_found_message(message: Any) -> bool:
+        text = str(message or "")
+        return (
+            "HTTP 404" in text
+            or "Unknown flow" in text
+            or "Invalid flow specified" in text
+        )
+
+    def _delete_tuya_flow(self, flow_id: str) -> str:
+        """DELETE 一个 flow；返回 'deleted' / 'gone'，真实失败抛 AgentError。"""
         try:
             self.ha.request(
                 "DELETE", f"/config/config_entries/flow/{flow_id}", timeout=10
             )
-            return True
+        except AgentError as exc:
+            if self._flow_not_found_message(exc.message):
+                return "gone"
+            raise
+        return "deleted"
+
+    def _abort_tuya_flow(self, flow_id: Any) -> bool:
+        """内部尽力取消（不向用户报错）；404 也视为已清理。"""
+        if not isinstance(flow_id, str) or not _FLOW_ID_RE.fullmatch(flow_id):
+            return False
+        try:
+            return self._delete_tuya_flow(flow_id) == "deleted"
         except AgentError:
             return False
+
+    def _tuya_flow_exists(self, flow_id: str) -> bool:
+        """查询本 flow 是否仍在 HA 内存中；404 返回 False，真实查询失败抛 502。"""
+        try:
+            current = self.ha.request(
+                "GET", f"/config/config_entries/flow/{flow_id}", timeout=10
+            )
+        except AgentError as exc:
+            if self._flow_not_found_message(exc.message):
+                return False
+            raise AgentError(
+                f"读取涂鸦配置流程状态失败：{exc.message}",
+                502,
+                "integration_flow_failed",
+            ) from exc
+        if not isinstance(current, dict):
+            raise AgentError(
+                f"涂鸦配置流程状态异常：{current!r}",
+                502,
+                "integration_flow_failed",
+            )
+        return True
 
     def start_tuya_integration(self) -> dict[str, Any]:
         """启动 Tuya Cloud HA Bridge 配置流程，返回 API Key 步骤。"""
@@ -521,9 +584,8 @@ class TuyaCloudAgent:
 
     def submit_tuya_api_key(self, flow_id: Any, api_key: Any) -> dict[str, Any]:
         """提交 API Key；成功后应返回 bind_gateway 步骤与二维码数据。"""
+        flow_id = self._require_flow_id(flow_id)
         self._require_tuya_integration_ready()
-        if not isinstance(flow_id, str) or not flow_id:
-            raise AgentError("缺少配置流程 ID，请重新发起添加", 400, "flow_id_required")
         if not isinstance(api_key, str) or not api_key.strip():
             raise AgentError("请输入 tuya.ai 的 API Key", 400, "api_key_required")
         api_key = api_key.strip()
@@ -545,9 +607,9 @@ class TuyaCloudAgent:
                 "GET", f"/config/config_entries/flow/{flow_id}", timeout=15
             )
         except AgentError as exc:
-            if "HTTP 404" in exc.message or "Unknown flow" in exc.message:
+            if self._flow_not_found_message(exc.message):
                 raise AgentError(
-                    "涂鸦配置流程已失效，请取消后重新打开「一键添加」",
+                    "涂鸦配置流程已失效，请重新打开「一键添加」",
                     409,
                     "flow_expired",
                 ) from exc
@@ -640,9 +702,9 @@ class TuyaCloudAgent:
 
     def confirm_tuya_bind(self, flow_id: Any) -> dict[str, Any]:
         """用户扫码后提交空的 bind_gateway 步骤，等待 HA 添加 Tuya 配置条目。"""
+        flow_id = self._require_flow_id(flow_id)
         self._require_tuya_integration_ready()
-        if not isinstance(flow_id, str) or not flow_id:
-            raise AgentError("缺少配置流程 ID，请重新发起添加", 400, "flow_id_required")
+
         def existing_result(rows: list[dict[str, Any]]) -> dict[str, Any]:
             created = rows[-1]
             return {
@@ -653,9 +715,30 @@ class TuyaCloudAgent:
                 "title": str(created.get("title") or ""),
                 "entries": rows,
             }
+
+        def resolve_existing(rows: list[dict[str, Any]]) -> dict[str, Any]:
+            """存在既有条目时：本 flow 还活着就先取消并报错；已不存在才幂等恢复。"""
+            if self._tuya_flow_exists(flow_id):
+                try:
+                    self._delete_tuya_flow(flow_id)
+                except AgentError as exc:
+                    raise AgentError(
+                        "Tuya Cloud HA Bridge 集成已存在，但本次配置流程取消失败，"
+                        f"请稍后重试：{exc.message}",
+                        502,
+                        "flow_cancel_failed",
+                    ) from exc
+                raise AgentError(
+                    "Tuya Cloud HA Bridge 集成已存在（可能由另一个页面创建），"
+                    "本次配置流程已取消，无需重复添加",
+                    409,
+                    "already_configured",
+                )
+            return existing_result(rows)
+
         entries = self._bridge_entries()
         if entries:
-            return existing_result(entries)
+            return resolve_existing(entries)
         try:
             result = self.ha.request(
                 "POST", f"/config/config_entries/flow/{flow_id}", {}, timeout=90
@@ -665,7 +748,13 @@ class TuyaCloudAgent:
             # 删除；重试不能盲目把 404 当成失败——先复查真实条目。
             entries = self._bridge_entries()
             if entries:
-                return existing_result(entries)
+                return resolve_existing(entries)
+            if self._flow_not_found_message(exc.message):
+                raise AgentError(
+                    "涂鸦配置流程已失效，请重新打开「一键添加」",
+                    409,
+                    "flow_expired",
+                ) from exc
             raise AgentError(
                 f"提交涂鸦绑定确认失败：{exc.message}",
                 502,
@@ -674,7 +763,7 @@ class TuyaCloudAgent:
         if isinstance(result, dict) and result.get("errors"):
             entries = self._bridge_entries()
             if entries:
-                return existing_result(entries)
+                return resolve_existing(entries)
             raise AgentError(
                 _tuya_error_text(result.get("errors")),
                 400,
@@ -713,8 +802,20 @@ class TuyaCloudAgent:
         )
 
     def cancel_tuya_flow(self, flow_id: Any) -> dict[str, Any]:
-        cancelled = self._abort_tuya_flow(flow_id)
-        return {"ok": True, "cancelled": cancelled}
+        flow_id = self._require_flow_id(flow_id)
+        try:
+            outcome = self._delete_tuya_flow(flow_id)
+        except AgentError as exc:
+            raise AgentError(
+                f"取消涂鸦配置流程失败，请重试：{exc.message}",
+                502,
+                "flow_cancel_failed",
+            ) from exc
+        return {
+            "ok": True,
+            "cancelled": True,
+            "already_gone": outcome == "gone",
+        }
 
     # ---- 只读 API ---------------------------------------------------------
 

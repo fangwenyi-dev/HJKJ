@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import threading
 import urllib.error
 import urllib.request
@@ -16,6 +15,10 @@ import pytest
 import yaml
 
 import oneconnect_bridge_agent as agent_mod
+from oneconnect_bridge_test_support import (
+    prune_removed_children_via_real_bridge,
+    write_valid_child_material,
+)
 
 
 SERIAL = "A5D81406995F4C5F"
@@ -310,8 +313,7 @@ def test_ha_devices_and_save_ha_mapping(tmp_path):
     assert {item["template"] for item in listing["items"]} == {"9MU7", "9MXO"}
 
     key = "huijian_ha_light_test_lamp"
-    (gateway_dir / "children" / key).mkdir(parents=True)
-    (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
+    write_valid_child_material(gateway_dir, key, product_id="9MU7")
     result = agent.save_ha_mapping(ENTRY_ID, ["light.test_lamp"])
     assert result["ok"] is True
     assert result["kind"] == "ha"
@@ -329,12 +331,11 @@ def test_remove_mapping_deletes_managed_child_keeps_manual_and_reloads(tmp_path)
     agent, ha, _config, gateway_dir = build_env(tmp_path)
     enable(agent)
     key = agent_mod.managed_child_key("5007343c0003")
-    (gateway_dir / "children" / key).mkdir(parents=True)
-    (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
+    write_valid_child_material(gateway_dir, key)
     assert agent.save_mapping(ENTRY_ID, [COVER_ID])["ok"] is True
 
-    # The Bridge's reload handler removes the child directory after cloud deletion.
-    ha.on_press = lambda _payload: shutil.rmtree(gateway_dir / "children" / key, ignore_errors=True)
+    # 真实 ChildManager 在假云端返回 errcode=0 后才会清理本地。
+    ha.on_press = lambda _payload: prune_removed_children_via_real_bridge(gateway_dir)
     result = agent.remove_mapping(ENTRY_ID, key)
     assert result["ok"] is True
     assert result["removed"] == key
@@ -354,9 +355,8 @@ def test_remove_mapping_supports_manual_child_and_rejects_unknown(tmp_path):
     agent, ha, _config, gateway_dir = build_env(tmp_path)
     enable(agent)
     key = "color_bulb_9mu7"
-    (gateway_dir / "children" / key).mkdir(parents=True)
-    (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
-    ha.on_press = lambda _payload: shutil.rmtree(gateway_dir / "children" / key, ignore_errors=True)
+    write_valid_child_material(gateway_dir, key, product_id="9MU7")
+    ha.on_press = lambda _payload: prune_removed_children_via_real_bridge(gateway_dir)
     result = agent.remove_mapping(ENTRY_ID, key)
     assert result["ok"] is True
     assert result["removed"] == key
@@ -376,14 +376,13 @@ def test_child_material_exists_treats_oserror_as_missing(tmp_path, monkeypatch):
     assert agent_mod._child_material_exists(tmp_path, "huijian_opener_x") is False
 
 
-def test_remove_mapping_smb_probe_error_after_successful_reload_does_not_false_fail(
+def test_remove_mapping_smb_probe_error_after_button_success_does_not_claim_deleted(
     tmp_path, monkeypatch
 ):
     agent, ha, _config, gateway_dir = build_env(tmp_path)
     enable(agent)
     key = agent_mod.managed_child_key("5007343c0003")
-    (gateway_dir / "children" / key).mkdir(parents=True)
-    (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
+    write_valid_child_material(gateway_dir, key)
     assert agent.save_mapping(ENTRY_ID, [COVER_ID])["ok"] is True
 
     original_is_file = Path.is_file
@@ -393,12 +392,14 @@ def test_remove_mapping_smb_probe_error_after_successful_reload_does_not_false_f
             raise OSError(59, "unexpected network error")
         return original_is_file(self)
 
-    ha.on_press = lambda _payload: shutil.rmtree(gateway_dir / "children" / key, ignore_errors=True)
     monkeypatch.setattr(Path, "is_file", flaky)
     result = agent.remove_mapping(ENTRY_ID, key)
-    assert result["ok"] is True
+    assert result["ok"] is False
     assert "warning" in result["reload"]
     assert "SMB" in result["reload"]["warning"]
+    assert "重载子设备配置" in result["error"]
+    # 当前 Path.is_file 仍被本用例故意注入 OSError，用原始实现核实文件没被删。
+    assert original_is_file(gateway_dir / "children" / key / "material.json")
     mapping = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))
     assert key not in mapping["children"]
 
@@ -416,10 +417,9 @@ def test_remove_ha_mapping_after_save(tmp_path):
         ]
     }
     key = "huijian_ha_light_test_lamp"
-    (gateway_dir / "children" / key).mkdir(parents=True)
-    (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
+    write_valid_child_material(gateway_dir, key, product_id="9MU7")
     assert agent.save_ha_mapping(ENTRY_ID, ["light.test_lamp"])["ok"] is True
-    ha.on_press = lambda _payload: shutil.rmtree(gateway_dir / "children" / key, ignore_errors=True)
+    ha.on_press = lambda _payload: prune_removed_children_via_real_bridge(gateway_dir)
     result = agent.remove_mapping(ENTRY_ID, key)
     assert result["ok"] is True
     mapping = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))
@@ -474,8 +474,7 @@ def test_2oy9_duya_mapping_adds_virtual_gate_services(tmp_path):
     enable(agent)
     add_related_entities(tmp_path, ha)
     key = agent_mod.managed_child_key("5007343c0003")
-    (gateway_dir / "children" / key).mkdir(parents=True)
-    (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
+    write_valid_child_material(gateway_dir, key, product_id="2OY9", sub_product_id="00")
 
     result = agent.save_mapping(ENTRY_ID, [COVER_ID], "2OY9")
     assert result["ok"] is True
@@ -556,8 +555,7 @@ def test_default_model_mapping_has_only_action_and_opener(tmp_path):
     enable(agent)
     add_related_entities(tmp_path, ha)
     key = agent_mod.managed_child_key("5007343c0003")
-    (gateway_dir / "children" / key).mkdir(parents=True)
-    (gateway_dir / "children" / key / "material.json").write_text("{}", encoding="utf-8")
+    write_valid_child_material(gateway_dir, key)
 
     result = agent.save_mapping(ENTRY_ID, [COVER_ID])
     assert result["ok"] is True
@@ -598,9 +596,7 @@ def test_save_appends_9my5_child_keeps_comments_and_reloads(tmp_path):
     agent, ha, _config, gateway_dir = build_env(tmp_path)
     enable(agent)
     key = agent_mod.managed_child_key("5007343c0003")
-    child_dir = gateway_dir / "children" / key
-    child_dir.mkdir(parents=True)
-    (child_dir / "material.json").write_text("{}", encoding="utf-8")
+    write_valid_child_material(gateway_dir, key)
 
     result = agent.save_mapping(ENTRY_ID, [COVER_ID])
     assert result["ok"] is True
@@ -1061,3 +1057,236 @@ def test_status_surfaces_pairing_notification_read_error(tmp_path, monkeypatch):
     status = agent.status()
     assert "读取 HA 配对通知失败" in status["pairing_error"]
     assert all(entry.get("pairing") is None for entry in status["bridge"]["entries"])
+
+
+def test_remove_mapping_cloud_delete_failure_keeps_state_and_reload_retry_finishes(
+    tmp_path,
+):
+    """A2：云删 500 时不能 ok；保留 material/identity，重载按钮重试后才清理。"""
+
+    agent, ha, _config, gateway_dir = build_env(tmp_path)
+    enable(agent)
+    key = agent_mod.managed_child_key("5007343c0003")
+    write_valid_child_material(gateway_dir, key)
+    assert agent.save_mapping(ENTRY_ID, [COVER_ID])["ok"] is True
+
+    def press_cloud_failure(_payload):
+        try:
+            prune_removed_children_via_real_bridge(gateway_dir, errcodes=(500,))
+        except Exception as exc:  # 真实 HA button 把 Bridge 失败包成 HTTP 500
+            raise agent_mod.AgentError(
+                "HA API POST /services/button/press 失败（HTTP 500）："
+                '{"code":"mapping_reload_failed","message":"cloud child delete failed"}',
+                502,
+                "ha_api_error",
+            ) from exc
+
+    ha.on_press = press_cloud_failure
+    result = agent.remove_mapping(ENTRY_ID, key)
+    assert result["ok"] is False
+    assert "重载子设备配置" in result["error"]
+    assert (gateway_dir / "children" / key / "material.json").is_file()
+    assert (gateway_dir / "children" / key / "identity.json").is_file()
+    mapping = yaml.safe_load((gateway_dir / "mapping.yaml").read_text(encoding="utf-8"))
+    assert key not in mapping["children"]
+
+    # 用户在结果卡点「再试一次重载」：云端这次成功，真实 ChildManager 才清本地。
+    ha.on_press = lambda _payload: prune_removed_children_via_real_bridge(gateway_dir)
+    assert agent.reload_gateway(ENTRY_ID)["ok"] is True
+    assert not (gateway_dir / "children" / key).exists()
+
+
+def test_entity_id_rename_is_recognized_as_mapped_and_allows_remap_after_delete(
+    tmp_path,
+):
+    """A4：改 entity_id 后仍按 managed key 识别旧映射；阻止 _2；删旧后可重映射。"""
+
+    agent, ha, config, gateway_dir = build_env(tmp_path)
+    enable(agent)
+    old_key = agent_mod.managed_child_key("5007343c0003")
+    write_valid_child_material(gateway_dir, old_key)
+    assert agent.save_mapping(ENTRY_ID, [COVER_ID])["ok"] is True
+
+    new_cover = "cover.renamed_window"
+    registry_path = config / ".storage" / "core.entity_registry"
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    for entity in registry["data"]["entities"]:
+        if entity.get("entity_id") == COVER_ID:
+            entity["entity_id"] = new_cover
+    registry_path.write_text(json.dumps(registry), encoding="utf-8")
+    state = ha.states.pop(COVER_ID, None)
+    if state is not None:
+        state["entity_id"] = new_cover
+        ha.states[new_cover] = state
+
+    item = next(
+        item for item in agent.openers()["items"] if item["entity_id"] == new_cover
+    )
+    assert [entry["key"] for entry in item["mapped"]] == [old_key]
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.save_mapping(ENTRY_ID, [new_cover])
+    assert excinfo.value.code == "already_mapped"
+    children = yaml.safe_load(
+        (gateway_dir / "mapping.yaml").read_text(encoding="utf-8")
+    )["children"]
+    assert old_key in children
+    assert f"{old_key}_2" not in children
+
+    ha.on_press = lambda _payload: prune_removed_children_via_real_bridge(gateway_dir)
+    assert agent.remove_mapping(ENTRY_ID, old_key)["ok"] is True
+    assert not (gateway_dir / "children" / old_key).exists()
+
+    # 旧 key 删除后即可用新 entity_id 重新映射，key 不再带 _2 后缀。
+    ha.on_press = None
+    write_valid_child_material(gateway_dir, old_key)
+    result = agent.save_mapping(ENTRY_ID, [new_cover])
+    assert result["ok"] is True
+    children = yaml.safe_load(
+        (gateway_dir / "mapping.yaml").read_text(encoding="utf-8")
+    )["children"]
+    assert old_key in children
+    assert f"{old_key}_2" not in children
+
+
+@pytest.mark.parametrize(
+    "manifest_text",
+    [
+        None,
+        "{broken json",
+        "{}",
+        json.dumps({"domain": "other_integration", "version": "2026.11.27"}),
+        json.dumps({"domain": "oneconnect_bridge"}),
+        json.dumps({"domain": "oneconnect_bridge", "version": ""}),
+    ],
+)
+def test_invalid_installed_manifest_is_repaired_with_backup(tmp_path, manifest_text):
+    """A5：目录存在但 manifest 缺失/损坏/无效 → status 未安装，install 备份后修复。"""
+
+    agent, _ha, config, _gateway_dir = build_env(tmp_path)
+    enable(agent)
+    target = config / "custom_components" / "oneconnect_bridge"
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "stale_marker.txt").write_text("keep-in-backup", encoding="utf-8")
+    manifest = target / "manifest.json"
+    if manifest_text is None:
+        if manifest.exists():
+            manifest.unlink()
+    else:
+        manifest.write_text(manifest_text, encoding="utf-8")
+    assert agent.status()["bridge"]["installed"] is False
+
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "manifest.json").write_text(
+        json.dumps({"domain": "oneconnect_bridge", "version": "2026.11.27"}),
+        encoding="utf-8",
+    )
+    (vendor / "hello.py").write_text("# repaired\n", encoding="utf-8")
+    agent.vendor_dir = vendor
+
+    result = agent.install_bridge(True)
+    assert result["ok"] is True
+    assert result["repaired_invalid"] is True
+    assert result["backup"] and Path(result["backup"]).is_dir()
+    assert (Path(result["backup"]) / "stale_marker.txt").read_text(
+        encoding="utf-8"
+    ) == "keep-in-backup"
+    assert (target / "hello.py").read_text(encoding="utf-8") == "# repaired\n"
+    manifest_data = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest_data["domain"] == "oneconnect_bridge"
+    assert manifest_data["version"] == "2026.11.27"
+    assert agent.status()["bridge"]["installed"] is True
+    # 修复后的有效安装仍不允许 install 再覆盖。
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.install_bridge(True)
+    assert excinfo.value.code == "already_installed"
+
+
+def test_installed_newer_bridge_is_not_prompted_or_downgraded(tmp_path):
+    """A6：已安装版本更高时 update_available=false，sync 409 installed_newer。"""
+
+    agent, _ha, config, _gateway_dir = build_env(tmp_path)
+    enable(agent)
+    target = config / "custom_components" / "oneconnect_bridge"
+    (target / "manifest.json").write_text(
+        json.dumps({"domain": "oneconnect_bridge", "version": "2027.1.1"}),
+        encoding="utf-8",
+    )
+    (target / "installed_only.py").write_text("# keep me\n", encoding="utf-8")
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "manifest.json").write_text(
+        json.dumps({"domain": "oneconnect_bridge", "version": "2026.11.27"}),
+        encoding="utf-8",
+    )
+    (vendor / "hello.py").write_text("# vendor\n", encoding="utf-8")
+    agent.vendor_dir = vendor
+
+    bridge = agent.status()["bridge"]
+    assert bridge["installed"] is True
+    assert bridge["update_available"] is False
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.sync_bridge(True)
+    assert excinfo.value.code == "installed_newer"
+    assert json.loads((target / "manifest.json").read_text(encoding="utf-8"))[
+        "version"
+    ] == "2027.1.1"
+    assert (target / "installed_only.py").is_file()
+    assert not (target / "hello.py").exists()
+
+
+def test_installed_older_bridge_still_updates(tmp_path):
+    agent, _ha, config, _gateway_dir = build_env(tmp_path)
+    enable(agent)
+    target = config / "custom_components" / "oneconnect_bridge"
+    (target / "manifest.json").write_text(
+        json.dumps({"domain": "oneconnect_bridge", "version": "2026.10.0"}),
+        encoding="utf-8",
+    )
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "manifest.json").write_text(
+        json.dumps({"domain": "oneconnect_bridge", "version": "2026.11.27"}),
+        encoding="utf-8",
+    )
+    (vendor / "hello.py").write_text("# upgraded\n", encoding="utf-8")
+    agent.vendor_dir = vendor
+
+    assert agent.status()["bridge"]["update_available"] is True
+    result = agent.sync_bridge(True)
+    assert result["ok"] is True
+    assert result["changed"] is True
+    assert (target / "hello.py").read_text(encoding="utf-8") == "# upgraded\n"
+    assert agent.status()["bridge"]["update_available"] is False
+
+
+def test_disabled_mapped_opener_disappears_from_cards_but_remains_in_gateway_children(
+    tmp_path,
+):
+    """A4：禁用/删除实体后开窗器卡消失，旧 child 仍在网关 children（可删除）。"""
+
+    agent, _ha, config, gateway_dir = build_env(tmp_path)
+    enable(agent)
+    key = agent_mod.managed_child_key("5007343c0003")
+    write_valid_child_material(gateway_dir, key)
+    assert agent.save_mapping(ENTRY_ID, [COVER_ID])["ok"] is True
+
+    registry_path = config / ".storage" / "core.entity_registry"
+    registry = json.loads(registry_path.read_text(encoding="utf-8"))
+    for entity in registry["data"]["entities"]:
+        if entity.get("entity_id") == COVER_ID:
+            entity["disabled_by"] = "user"
+    registry_path.write_text(json.dumps(registry), encoding="utf-8")
+
+    assert all(item["entity_id"] != COVER_ID for item in agent.openers()["items"])
+    children = agent.status()["bridge"]["entries"][0]["children"]
+    assert key in [child["key"] for child in children]
+
+
+def test_gateway_online_is_unknown_when_binary_sensor_is_unavailable(tmp_path):
+    agent, ha, _config, _gateway_dir = build_env(tmp_path)
+    sensor = "binary_sensor.zhi_kong_wang_guan_connectivity"
+    ha.states[sensor] = _state(sensor, "unavailable")
+    assert agent.status()["bridge"]["entries"][0]["online"] is None
+    ha.states[sensor] = _state(sensor, "off")
+    assert agent.status()["bridge"]["entries"][0]["online"] is False

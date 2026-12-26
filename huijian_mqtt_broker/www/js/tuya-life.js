@@ -24,6 +24,7 @@
         busy: false,
         modal: null,          // null | 'install' | 'setup' | 'add-integration' | 'sync'
         modalBusy: false,
+        cancelling: false,
         modalError: null,
         installConfirm: false,
         syncConfirm: false,
@@ -202,14 +203,34 @@
        }
 
        async function ackRestartNotice() {
-           if (S.loading) return;
+           if (S.busy) return;
+           S.busy = true;
+           render();
            try {
                await request('bridge/restart-ack', { method: 'POST', body: {}, timeout: 10000 });
                await refreshAfterWrite();
                toast('已清除重启提示；请确认 HA 已完整重启并加载新版本', 'ok');
            } catch (e) {
                toast(e.message || String(e), 'err');
+           } finally {
+               S.busy = false;
+               render();
            }
+       }
+
+       function clearIntegrationState() {
+           S.integrationFlow = '';
+           S.integrationStep = '';
+           S.integrationApiKey = '';
+           S.integrationQr = '';
+           S.integrationQrAvailable = false;
+           S.integrationPlaceholders = null;
+       }
+
+       function handleFlowExpired(e) {
+           clearIntegrationState();
+           S.modalError = (e && e.message ? e.message : '涂鸦配置流程已失效') +
+               '（旧二维码与流程 ID 已清除，请点「重试」重新开始）';
        }
 
        async function openAddIntegration() {
@@ -226,17 +247,15 @@
         S.busy = true;
         S.modal = 'add-integration';
         S.modalBusy = true;
+        S.cancelling = false;
         S.modalError = null;
-        S.integrationFlow = null;
-        S.integrationStep = '';
-        S.integrationApiKey = '';
-        S.integrationQr = '';
-        S.integrationQrAvailable = false;
-        S.integrationPlaceholders = null;
+        clearIntegrationState();
         render();
         renderModal();
         try {
-            var result = await request('integration/flow/start', { method: 'POST', body: {}, timeout: 30000 });
+            // 后端 start 最坏 ~55s（版本 10s + handlers 15s + POST 30s），
+            // 这里留 10s 余量；仍小于 nginx proxy_read_timeout 150s。
+            var result = await request('integration/flow/start', { method: 'POST', body: {}, timeout: 65000 });
             S.integrationFlow = result.flow_id || '';
             S.integrationStep = result.step === 'bind_gateway' ? 'bind_gateway' : 'api_key';
             S.integrationPlaceholders = result.placeholders || null;
@@ -265,7 +284,7 @@
             var result = await request('integration/flow/submit-api-key', {
                 method: 'POST',
                 body: { flow_id: S.integrationFlow, api_key: apiKey },
-                timeout: 120000,
+                timeout: 130000,
             });
             S.integrationApiKey = '';  // 不在页面状态里保留密钥
             S.integrationStep = result.step === 'bind_gateway' ? 'bind_gateway' : (result.step || 'bind_gateway');
@@ -273,7 +292,11 @@
             S.integrationQrAvailable = !!result.qr_available;
             S.integrationPlaceholders = result.placeholders || S.integrationPlaceholders;
         } catch (e) {
-            S.modalError = e.message || String(e);
+            if (e && e.code === 'flow_expired') {
+                handleFlowExpired(e);
+            } else {
+                S.modalError = e.message || String(e);
+            }
         } finally {
             S.modalBusy = false;
             renderModal();
@@ -289,21 +312,20 @@
             var result = await request('integration/flow/confirm-bind', {
                 method: 'POST',
                 body: { flow_id: S.integrationFlow },
-                timeout: 120000,
+                timeout: 135000,
             });
-            S.integrationFlow = null;
-            S.integrationStep = '';
-            S.integrationApiKey = '';
-            S.integrationQr = '';
-            S.integrationQrAvailable = false;
-            S.integrationPlaceholders = null;
+            clearIntegrationState();
             S.modal = null;
             S.modalBusy = false;
             toast('Tuya Cloud HA Bridge 已创建（' + (result.title || '') + '），正在刷新…', 'ok');
             await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
-            S.modalError = e.message || String(e);
+            if (e && e.code === 'flow_expired') {
+                handleFlowExpired(e);
+            } else {
+                S.modalError = e.message || String(e);
+            }
         } finally {
             S.modalBusy = false;
             renderModal();
@@ -396,7 +418,7 @@
                     : '') +
                 (S.restartNotice
                     ? '<div class="oc-warn"><b>等待重启 Home Assistant</b>：' + esc(S.restartNotice) +
-                        '<div class="oc-btnrow"><button class="btn btn-ghost btn-sm" data-ty-action="clear-restart">我已重启 HA，清除提示</button></div></div>'
+                        '<div class="oc-btnrow"><button class="btn btn-ghost btn-sm" data-ty-action="clear-restart"' + (S.busy ? ' disabled' : '') + '>我已重启 HA，清除提示</button></div></div>'
                     : '') +
                 '</div>';
     }
@@ -616,9 +638,11 @@
             title = S.integrationStep === 'bind_gateway' ? '涂鸦虚拟网关 · 扫码绑定' : '一键添加 Tuya Cloud HA Bridge 集成';
             if (S.modalBusy) {
                 body = '<p class="oc-p">' +
-                    (S.integrationStep === 'bind_gateway'
-                        ? '正在提交绑定并等待 HA 创建 Tuya Cloud HA Bridge 条目…'
-                        : '正在与 HA 和涂鸦云端通信，请稍候…') +
+                    (S.cancelling
+                        ? '正在取消配置流程并等待 HA 释放临时连接，请稍候…'
+                        : (S.integrationStep === 'bind_gateway'
+                            ? '正在提交绑定并等待 HA 创建 Tuya Cloud HA Bridge 条目…'
+                            : '正在与 HA 和涂鸦云端通信，请稍候…')) +
                     '</p><div class="oc-loading"><span class="oc-spinner"></span>请稍候…</div>' + errorHtml;
                 footer = '<button class="btn btn-ghost btn-sm" data-ty-action="close-modal" disabled>取消</button>';
             } else if (!S.integrationFlow) {
@@ -739,26 +763,40 @@
         S.lastFocus = document.activeElement;
         S.modal = type;
         S.modalBusy = false;
+        S.cancelling = false;
         S.modalError = null;
         S.installConfirm = false;
         S.syncConfirm = false;
         renderModal();
     }
 
-    function closeModal() {
+    // 取消 config flow 是写操作，必须等后端确认（404 也视为已清理）才关闭弹窗。
+    // 失败时保留 flow_id / 旧状态并显示可重试错误，避免把临时 MQTT 客户端和
+    // Tuya 云网关留在 HA 内存里直到重启。
+    async function closeModal() {
         if (S.modalBusy) return;
         if (S.modal === 'add-integration' && S.integrationFlow) {
             var flowId = S.integrationFlow;
-            request('integration/flow/cancel', {
-                method: 'POST', body: { flow_id: flowId }, timeout: 10000,
-            }).catch(function () {});
+            S.cancelling = true;
+            S.modalBusy = true;
+            S.modalError = null;
+            renderModal();
+            try {
+                await request('integration/flow/cancel', {
+                    method: 'POST', body: { flow_id: flowId }, timeout: 20000,
+                });
+            } catch (e) {
+                S.modalBusy = false;
+                S.cancelling = false;
+                S.modalError = '取消失败：' + (e.message || String(e)) +
+                    '。配置流程仍保留，请再次点击「取消」或关闭按钮重试。';
+                renderModal();
+                return;
+            }
+            S.modalBusy = false;
+            S.cancelling = false;
         }
-        S.integrationFlow = null;
-        S.integrationStep = '';
-        S.integrationApiKey = '';
-        S.integrationQr = '';
-        S.integrationQrAvailable = false;
-        S.integrationPlaceholders = null;
+        clearIntegrationState();
         S.modal = null;
         S.modalError = null;
         S.installConfirm = false;
