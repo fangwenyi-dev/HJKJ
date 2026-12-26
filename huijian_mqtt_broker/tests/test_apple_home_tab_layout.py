@@ -25,8 +25,8 @@ def test_apple_home_tab_and_panel_are_in_index():
     # 旧四张主平台页签都还在
     for tab in ("tabHome", "tabHuawei", "tabTuya", "tabWeapp"):
         assert f'id="{tab}"' in INDEX
-    assert 'css/apple-home.css?v=2.9.0"' in INDEX
-    assert 'js/apple-home.js?v=2.9.0"' in INDEX
+    assert 'css/apple-home.css?v=2.9.1"' in INDEX
+    assert 'js/apple-home.js?v=2.9.1"' in INDEX
 
 
 def test_apple_home_tab_is_wired_into_shared_switch_tab():

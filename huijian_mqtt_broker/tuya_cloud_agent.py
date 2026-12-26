@@ -1111,7 +1111,13 @@ class TuyaCloudAgent:
                     409,
                     "installed_newer",
                 )
-            if not vendor_digest or vendor_digest == installed_digest:
+            if not vendor_digest:
+                raise AgentError(
+                    "内置 Tuya Cloud HA Bridge 快照不完整，无法计算内容指纹，未执行同步",
+                    409,
+                    "vendor_missing",
+                )
+            if vendor_digest == installed_digest:
                 return {
                     "ok": True,
                     "changed": False,
@@ -1160,6 +1166,26 @@ class TuyaCloudAgent:
                     # 新目录换不进去就把旧目录放回原位，避免 Bridge 代码目录丢失
                     os.replace(retired, target)
                     raise
+                # 写后自验：返回成功前确认新目录的代码指纹真的等于内置快照。
+                # 若替换过程中被外部程序改写/漏拷，先回滚旧目录，不能只凭
+                # “os.replace 没抛异常”就报成功，否则页面会再次显示不一致。
+                if self._dir_digest(target) != vendor_digest:
+                    failed = target.parent / f".{BRIDGE_DOMAIN}.verify-failed-{os.getpid()}"
+                    if failed.exists():
+                        shutil.rmtree(failed, ignore_errors=True)
+                    os.replace(target, failed)
+                    try:
+                        os.replace(retired, target)
+                    except OSError:
+                        os.replace(failed, target)
+                        raise
+                    shutil.rmtree(failed, ignore_errors=True)
+                    raise AgentError(
+                        "同步后的 Tuya Bridge 内容指纹与内置快照不一致，已回滚到原版本；"
+                        "请检查 HA 配置目录权限后重试",
+                        500,
+                        "sync_verify_failed",
+                    )
                 shutil.rmtree(retired, ignore_errors=True)
             except OSError as exc:
                 shutil.rmtree(temporary, ignore_errors=True)
@@ -1182,6 +1208,7 @@ class TuyaCloudAgent:
         return {
             "ok": True,
             "changed": True,
+            "verified": True,
             "version": version,
             "installed_to": str(target),
             "backup": str(backup),

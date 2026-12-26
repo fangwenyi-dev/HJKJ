@@ -274,6 +274,7 @@ def test_sync_bridge_updates_patch_and_preserves_tuya_storage(tmp_path):
     target = config / "custom_components" / "tuya_cloud_ha_bridge"
     assert result["ok"] is True
     assert result["changed"] is True
+    assert result["verified"] is True
     assert result["restart_required"] is True
     assert (target / "hello.py").read_text(encoding="utf-8") == "# patched\n"
     assert Path(result["backup"]).is_dir()
@@ -665,3 +666,60 @@ def test_install_tuya_bridge_repairs_invalid_directory(tmp_path):
     assert result["backup"]
     assert (target / "manifest.json").is_file()
     assert (target / "hello.py").read_text(encoding="utf-8") == "fresh code\n"
+
+
+def test_sync_refuses_unreadable_vendor_digest_instead_of_claiming_no_change(
+    tmp_path, monkeypatch
+):
+    agent, _ha, config = build_env(tmp_path)
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "manifest.json").write_text(
+        json.dumps({"domain": "tuya_cloud_ha_bridge", "version": "1.1.2"}),
+        encoding="utf-8",
+    )
+    (vendor / "hello.py").write_text("# patched\n", encoding="utf-8")
+    agent.vendor_dir = vendor
+    target = config / "custom_components" / "tuya_cloud_ha_bridge"
+    real_digest = agent._dir_digest
+
+    def fake_digest(directory):
+        if Path(directory) == vendor:
+            return None
+        return real_digest(directory)
+
+    monkeypatch.setattr(agent, "_dir_digest", fake_digest)
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.sync_bridge(True)
+    assert excinfo.value.code == "vendor_missing"
+    # 不能假报“已是内置版本”，也不能拿空指纹覆盖现有安装。
+    assert not (target / "hello.py").exists()
+    assert (target / "manifest.json").is_file()
+
+
+def test_sync_verifies_written_tree_and_rolls_back_on_mismatch(tmp_path, monkeypatch):
+    agent, _ha, config = build_env(tmp_path)
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    (vendor / "manifest.json").write_text(
+        json.dumps({"domain": "tuya_cloud_ha_bridge", "version": "1.1.2"}),
+        encoding="utf-8",
+    )
+    (vendor / "hello.py").write_text("# patched\n", encoding="utf-8")
+    agent.vendor_dir = vendor
+    target = config / "custom_components" / "tuya_cloud_ha_bridge"
+    real_digest = agent._dir_digest
+
+    def fake_digest(directory):
+        if Path(directory) == target and (target / "hello.py").exists():
+            return "0" * 64
+        return real_digest(directory)
+
+    monkeypatch.setattr(agent, "_dir_digest", fake_digest)
+    with pytest.raises(agent_mod.AgentError) as excinfo:
+        agent.sync_bridge(True)
+    assert excinfo.value.code == "sync_verify_failed"
+    assert excinfo.value.status == 500
+    # 替换完但写后自验不通过时必须恢复旧目录，而不是留下半截/错误版本。
+    assert not (target / "hello.py").exists()
+    assert (target / "manifest.json").is_file()

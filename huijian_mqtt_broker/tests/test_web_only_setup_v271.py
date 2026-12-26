@@ -39,6 +39,18 @@ def test_tuya_sync_patch_in_web_and_hide_first_use_guide_after_configured():
     assert "打开 HA 集成页面（备用）" in TUYA
 
 
+def test_tuya_sync_warning_explains_final_confirmation_and_prechecks_it():
+    # 现场事故：用户点了「同步内置补丁…」但服务端从未收到 POST，因为该按钮
+    # 只打开确认弹窗；页面必须说清楚还需要点「确认同步」，并在打开时预勾选，
+    # 把之前隐藏的第二个门槛显性化。最终确认按钮仍然是唯一写入口。
+    assert "只会打开确认框" in TUYA
+    assert "还需在弹窗里点「确认同步」才会真正写入" in TUYA
+    assert "S.syncConfirm = type === 'sync';" in TUYA
+    assert 'data-ty-action="confirm-sync"' in TUYA
+    assert "confirmSyncTuya()" in TUYA
+    assert "request('bridge/sync'" in TUYA
+
+
 def test_apple_options_flow_exposes_all_steps_and_demotes_ha_links():
     for step in ("cameras", "climate", "bridged_device_triggers"):
         assert step in APPLE

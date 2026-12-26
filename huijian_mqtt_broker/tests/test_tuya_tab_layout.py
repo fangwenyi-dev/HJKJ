@@ -26,8 +26,8 @@ def test_tuya_tab_and_panel_are_in_index():
     for tab in ("tabHome", "tabHuawei", "tabWeapp"):
         assert f'id="{tab}"' in INDEX
     # 新静态资源挂版本 query（cache-bust 门禁）
-    assert 'css/tuya-life.css?v=2.9.0"' in INDEX
-    assert 'js/tuya-life.js?v=2.9.0"' in INDEX
+    assert 'css/tuya-life.css?v=2.9.1"' in INDEX
+    assert 'js/tuya-life.js?v=2.9.1"' in INDEX
 
 
 def test_tuya_tab_is_wired_into_shared_switch_tab():

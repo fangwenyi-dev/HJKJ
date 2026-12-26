@@ -3,6 +3,15 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.9.1] - 2026-12-26 · 修复涂鸦补丁同步“点过按钮仍未生效”（确认门槛/写后自验）
+
+- **现场根因**：v2.8.2 给内置 Tuya 快照加入 `tuya_openapi.py` 的 OpenAPI 响应日志脱敏后，同版本内容指纹（SHA-256）真实发生变化；页面准确提示“内置 v1.1.2 与已安装 v1.1.2 不同”。但该页面的「同步内置补丁…」入口只打开确认弹窗，**未在弹窗里点「确认同步」不会发 `POST /api/tuya/bridge/sync`**。线上 add-on 日志核对显示：12 月 26 日没有该 POST，最后一次是 12 月 25 日 09:26（早于补丁加入），已安装的 `tuya_openapi.py` 也仍是旧内容。所以不是同步后指纹漂移，而是同步请求根本没有提交。
+- **页内修复**：同步警告条明确写出“点按钮只打开确认框，还需点「确认同步」才会执行”；打开同步弹窗时预勾选确认项，主按钮保持最终确认，避免“看似点了同步、其实停在弹窗”的空操作。
+- **后端加固**：`sync_bridge` 写后重新计算新目录内容指纹，必须等于内置快照才回成功；不一致就回滚旧目录并报 `sync_verify_failed`，不再只凭 `os.replace` 没抛异常报成功。`vendor_digest` 读不到时明确报 `vendor_missing`，不再当作“无需同步”。
+- **线上处理**：已将内置快照带日志脱敏的 `tuya_openapi.py` 落到实例已安装目录并备份旧文件；逐文件内容比对与整体指纹一致。刷新 Tuya 页即可消除黄条；重启 HA 后脱敏日志代码生效。未改涂鸦绑定、`.storage` 凭据或开窗器控制。
+- **开窗器控制复核**：`v2.8.2 → v2.9.1` 期间 `cover.py` / `gateway.py` / `device_manager.py` / `ws_gateway.py` 等 16 个控制核心文件零改动；控制/Gateway/MQTT/WS/服务专项 **694 passed**；线上只读核对 12/12 个 `window_controller_gateway` cover 有真实状态、2 个网关条目 `loaded`、控制服务目录完整，未发送开关窗命令。
+- **验证**：Tuya 专项 **53 passed**（含 vendor 指纹缺失拒绝同步、写后校验失败回滚）；完整网关 **2705 passed / 17 failed**（17 条仍是既有 Windows/Git Bash 环境基线，无新增）；真实 HA 金标 `--no-tts` **PASS 26 / FAIL 0**；`ruff`、`compileall`、`node --check`、`git diff --check` 通过。版本统一为 **2.9.1**，静态资源 query 同步更新。
+
 ## [2.9.0] - 2026-12-26 · vivo智慧生活 Web 页签（vivohomebridge 单一代理入口）
 
 - **新增「vivo智慧生活」页签**（Apple Home 后、微信小程序前）。沿用华为/涂鸦/Apple 的

@@ -64,11 +64,11 @@ def test_vivo_tab_is_between_apple_and_weapp_and_resources_are_loaded():
     assert 'id="vivoRoot"' in INDEX
     assert "正在加载「vivo智慧生活」" in INDEX
     # 新静态资源带版本 query；vivo-life.js 必须排在 huawei-life.js/huijian.js 之后
-    assert 'css/vivo-life.css?v=2.9.0"' in INDEX
-    assert 'js/vivo-life.js?v=2.9.0"' in INDEX
-    assert INDEX.index('js/huijian.js?v=2.9.0"') < INDEX.index('js/vivo-life.js?v=2.9.0"')
-    assert INDEX.index('js/huawei-life.js?v=2.9.0"') < INDEX.index('js/vivo-life.js?v=2.9.0"')
-    assert INDEX.index('css/huawei-life.css?v=2.9.0"') < INDEX.index('css/vivo-life.css?v=2.9.0"')
+    assert 'css/vivo-life.css?v=2.9.1"' in INDEX
+    assert 'js/vivo-life.js?v=2.9.1"' in INDEX
+    assert INDEX.index('js/huijian.js?v=2.9.1"') < INDEX.index('js/vivo-life.js?v=2.9.1"')
+    assert INDEX.index('js/huawei-life.js?v=2.9.1"') < INDEX.index('js/vivo-life.js?v=2.9.1"')
+    assert INDEX.index('css/huawei-life.css?v=2.9.1"') < INDEX.index('css/vivo-life.css?v=2.9.1"')
 
 
 def test_vivo_tab_is_wired_into_shared_switch_tab_and_refresh_hooks():

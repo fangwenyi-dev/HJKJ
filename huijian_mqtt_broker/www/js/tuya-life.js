@@ -414,7 +414,8 @@
                     ? '<div class="oc-warn">本页内置快照 <b>v' + esc(b.vendor_version) + '</b> 与已安装 <b>v' + esc(b.version) +
                         '</b> 不同（同版本也可能是补丁差异）。可点「同步内置补丁…」在 Web 内更新，保留涂鸦凭据/网关绑定；同步后需重启 HA。' +
                         '<div class="oc-btnrow"><button class="btn btn-primary btn-sm" data-ty-action="open-sync"' + ((S.busy || S.loading) ? ' disabled' : '') +
-                        '>同步内置补丁…</button></div></div>'
+                        '>同步内置补丁…</button></div>' +
+                        '<p class="oc-hint">注意：点这个按钮只会打开确认框；还需在弹窗里点「确认同步」才会真正写入并备份。成功后必须完整重启 Home Assistant。</p></div>'
                     : '') +
                 (S.restartNotice
                     ? '<div class="oc-warn"><b>等待重启 Home Assistant</b>：' + esc(S.restartNotice) +
@@ -766,7 +767,10 @@
         S.cancelling = false;
         S.modalError = null;
         S.installConfirm = false;
-        S.syncConfirm = false;
+        // 同步入口本身已经是一次显式点击；打开确认框时直接预勾选，
+        // 避免第二次“看似点了同步、其实只是打开弹窗”的空操作。
+        // 仍需用户再点「确认同步」才会发写请求，不绕过最终确认。
+        S.syncConfirm = type === 'sync';
         renderModal();
     }
 
