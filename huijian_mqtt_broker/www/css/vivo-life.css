@@ -1,0 +1,127 @@
+/*
+ * vivo智慧生活页签 —— 星辰大海深蓝夜空（沿用 huijian.css 令牌）。
+ * 页面结构复用 huawei-life.css 里的 oc-* 通用组件样式（hero/card/device/modal），
+ * 本文件只做页签显示/隐藏与 vivo 页自己的少量增量，避免复制一整套卡片样式。
+ */
+
+/* 顶部主页签切换：只隐藏旧工作区，不打断 huijian.js 的后台刷新 */
+body.tab-vivo .layout,
+body.tab-vivo #statusCard,
+body.tab-vivo #roomBar { display: none !important; }
+
+.vivo-wrap[hidden] { display: none !important; }
+.vivo-wrap { display: block; }
+.vivo-root { display: flex; flex-direction: column; gap: 14px; }
+.vivo-root .card { margin-bottom: 0; }
+
+/* 绑定二维码：白底 + 足够大的静区，便于手机扫码 */
+.vivo-qr-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    margin: 12px 0;
+}
+.vivo-qr-box {
+    width: 260px;
+    height: 260px;
+    max-width: 100%;
+    box-sizing: border-box;
+    padding: 10px;
+    border-radius: 14px;
+    background: #fff;
+    line-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .25);
+}
+.vivo-qr-img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    image-rendering: pixelated;
+}
+.vivo-qr-wrap .oc-hint { margin-top: 0; text-align: center; }
+
+/* 已同步设备标签（部分展示） */
+.vivo-chips {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 10px;
+}
+
+/* 设备多选：搜索 + 工具栏 + 限高滚动列表 */
+.vivo-search-row { display: flex; margin: 10px 0 8px; }
+.vivo-search-input {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    min-height: 38px;
+    box-sizing: border-box;
+}
+.vivo-select-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 4px 0 2px;
+    font-size: 12px;
+}
+.vivo-select-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.vivo-device-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+    max-height: 44vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 1px 4px 1px 1px;
+    -webkit-overflow-scrolling: touch;
+}
+.vivo-device-row {
+    align-items: flex-start;
+    padding: 9px 10px;
+    cursor: pointer;
+}
+/* .oc-device 的 display:flex 会盖过浏览器默认的 [hidden] 规则，必须显式压掉 */
+.vivo-device-row[hidden] { display: none !important; }
+.vivo-device-row .oc-check { margin-top: 1px; }
+.vivo-device-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+}
+.vivo-device-name {
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.45;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+}
+.vivo-device-meta {
+    font-family: "SF Mono", Consolas, Menlo, monospace;
+    font-size: 10px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+    .vivo-root .oc-hero { padding: 16px 15px; }
+    .vivo-root .oc-card { padding: 14px; }
+    .vivo-qr-box { width: 230px; height: 230px; }
+    .vivo-device-list {
+        grid-template-columns: 1fr;
+        max-height: 40vh;
+    }
+    .vivo-select-meta { align-items: flex-start; }
+    .vivo-select-actions { width: 100%; }
+    .vivo-select-actions .btn { flex: 1 1 auto; justify-content: center; }
+}

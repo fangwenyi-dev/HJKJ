@@ -3,6 +3,47 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.9.0] - 2026-12-26 · vivo智慧生活 Web 页签（vivohomebridge 单一代理入口）
+
+- **新增「vivo智慧生活」页签**（Apple Home 后、微信小程序前）。沿用华为/涂鸦/Apple 的
+  风险开关与星辰大海样式：默认关闭；未启用只做只读检测；所有安装、添加集成、扫码、
+  写配置前都要页面显式确认。Web 经新助手 `vivo_home_agent.py`（127.0.0.1:11002，
+  nginx `/api/vivo/`，150s 读超时）代理 HA 配置流，不直接碰 vivo 云。
+- **内置 vivo 上游快照**：`vendor/vivohomebridge/` 为 vivo 官方仓库
+  `vivo/ha_vivohomebridge` 提交 `0cec2e3887d692db212da13f6677e0561d0f0d94`
+  （manifest `2026.09.22.1790076481`，Apache-2.0）。安装/同步前校验 manifest，
+  损坏目录先备份再修；有效安装不覆盖；已安装版本更高拒绝降级；同版本内容不同
+  （日志补丁/内置快照差异）仍可同步；备份旧目录、原子替换、写后标记需重启 HA。
+- **绑定与同步全在 Web 完成**：一键经 HA config flow 添加 `vivohomebridge` 条目
+  （等 Store 落盘后再展示，避免读旧盘）；`options/start` 取得 HA options flow 的
+  绑定二维码（只认 PNG base64，重新编码成 data URL；绑定码/user_code/QR 不落盘、
+  不回显、不记录）；每 2s 轮询，手机确认后自动切到设备选择；逐项校验实体都在
+  flow schema 的 `deviceList` 内，保存后等 `config_devices` 真正落盘（最长 25s）
+  才成功，并刷新状态。搜索/全选当前筛选/清空在本地只改 DOM 与计数，不重绘丢滚动。
+- **避开此前对接问题**：单 entry options flow 串行复用并跨助手重启持久化；遇到
+  已终止或错误表单的旧 flow，重新发起前自动清理（不再永远复用必败 flow）；
+  短暂 HA 读失败保留轮询，`flow_expired`/错误表单明确要求重新发起；关闭/遮罩/Esc
+  必须等待 `options/cancel`，取消失败保留弹窗并恢复轮询；前端轮询代际防旧响应
+  覆盖；写后共享刷新 `refreshAfterWrite` 防旧的延迟状态回滚；各请求超时预算高于
+  后端串行最坏耗时、低于 nginx 150s；服务端仅白名单字段，不回传凭据/内部字段。
+- **上游日志泄密根因修复**：审计发现上游把绑定码、`user_code`、二维码 base64、
+  MAC/host_list 与含 `user_code` 的 `VBridgeDevice`/entry_data 直接写进日志。
+  快照新增 `v_utils/redact.py`，调用点改安全摘要，`VLog` 与 py_vhome logger 加
+  中央脱敏兜底；不改业务逻辑与 `.so`。详见 `vendor/vivohomebridge/HUIJIAN_PATCHES.md`。
+  第三方许可/来源补入 `THIRD-PARTY-NOTICES.md`、`README.md`、`huijian_mqtt_broker/README.md`。
+- **验证**：真实 HA 2026.12.3 已绑定条目实测 `options/start → poll → cancel`
+  返回 **114 个可选实体 / 14 个已选项**、取消后 HA 侧流程已清理且未改动绑定；
+  状态返回 version=2026.12.3、config_flow_ready=true、entry state=loaded，模拟
+  `user_code`/mac 不出现在响应。完整网关回归 **2702 passed / 17 failed**（17 条
+  均为此前 Windows/Git Bash 基线：bash 路径/`/proc` 探针/兄弟仓不可见，无新增）；
+  vivo 定向 **51 passed**（后端流/磁盘竞态/降级修复、vendor 日志守卫、页签契约、
+  Node VM 状态机）；真实 HA 金标 `--no-tts` **PASS 26 / FAIL 0**；`ruff`、
+  `compileall`（含 vendor）、`node --check`、`bash -n run.sh`、`git diff --check` 全通过。
+- 版本：`config.yaml` / `manifest.json` / `www/version.json` / `www/index.html`
+  / README 徽章统一为 **2.9.0**；新页签资源携带 `?v=2.9.0`。
+- 端口/接线：`WS_RESERVED_PORTS` 增加 11002；`run.sh` 动态 ingress 与 `ingress.conf`、
+  Dockerfile copy、run.sh 看门狗（5s→…→600s）同步；四个语言文件的保留端口文案更新。
+
 ## [2.8.3] - 2026-12-26 · 小米 Home 空调面板误判修复 + Web 设置房间
 
 - **小米 Home（xiaomi_home）空调在设备总览变成 1–6 键面板（P1）**

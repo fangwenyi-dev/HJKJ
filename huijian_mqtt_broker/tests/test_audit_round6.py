@@ -611,7 +611,9 @@ class TestNoSnInstall:
 class TestReservedPortsAndStrings:
 
     def test_const_set(self):
-        assert {2022, 10998, 10999, 11000, 11001, 8123, 1883} == set(c.WS_RESERVED_PORTS)
+        assert {2022, 10998, 10999, 11000, 11001, 11002, 8123, 1883} == set(
+            c.WS_RESERVED_PORTS
+        )
 
     @pytest.mark.asyncio
     async def test_options_rejects_reserved_port(self):

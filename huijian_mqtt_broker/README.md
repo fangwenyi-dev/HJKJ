@@ -1,8 +1,8 @@
 # 慧尖 LoRa 网关一体化插件
 
-[![version](https://img.shields.io/badge/version-v2.8.3-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.8.3)
+[![version](https://img.shields.io/badge/version-v2.9.0-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v2.9.0)
 
-慧尖开窗器 LoRa 网关的 Home Assistant 一体化插件：**内置 Mosquitto Broker（端口 2022）+ mDNS 广播 + 网关集成 + 管理 Web UI + 小程序局域网直连 + 华为智慧生活（OneConnect Bridge）**，装一个插件即可获得全部能力，无需再装官方 MQTT 加载项。
+慧尖开窗器 LoRa 网关的 Home Assistant 一体化插件：**内置 Mosquitto Broker（端口 2022）+ mDNS 广播 + 网关集成 + 管理 Web UI + 小程序局域网直连 + 华为智慧生活（OneConnect Bridge）+ vivo智慧生活（vivohomebridge）**，装一个插件即可获得全部能力，无需再装官方 MQTT 加载项。
 
 ## 前置要求（先看这一条）
 
@@ -85,6 +85,18 @@ Web「**涂鸦 / 智能生活**」页签可安装/同步涂鸦官方集成并一
 ## Apple Home（HomeKit Bridge）
 
 Web 第 5 个页签「**Apple Home**」通过 HA 内置 HomeKit Bridge 把慧尖开窗器接入 Apple 家庭 App：无 Bridge 时可一键创建（默认只同步 `cover` 开窗器），页内直接展示配对二维码与 PIN；已有 Bridge 时展示桥名/端口/同步域，不重复创建。已有 Bridge 还支持页内「编辑过滤 / 模式…」（bridge/accessory、include/exclude、域与实体级过滤，以及摄像头/音频、空调配件类型、桥接设备触发器）、刷新/重发配对通知、改名、解除配对、删除桥；端口由 HA 自动分配，Web 只读展示。二维码/PIN 由助手经 HA WebSocket 读取 HomeKit Pairing 通知后回传，仅内存中转、不落盘不写日志。完整说明见根仓 [README.md](../README.md#apple-homehomekit-bridge)。
+
+## vivo智慧生活（vivohomebridge）
+
+Web「**vivo智慧生活**」页签把接入 HA 的设备（空调、风扇、灯、插座/开关、窗帘、传感器、电视遥控器、热水器等上游支持品类）同步到 vivo 智慧生活生态。加载项内置 vivo 官方发布的上游集成 **vivohomebridge** 源码快照（Apache-2.0，`2026.09.22.1790076481`），仅对上游日志做脱敏补丁；业务逻辑不改。
+
+1. 进入「vivo智慧生活」，阅读风险说明并启用功能（默认关闭）。
+2. 未安装时点「**从内置快照安装…**」→ 完整重启 Home Assistant；如需同步补丁，点「**同步内置快照…**」→ 重启 HA。
+3. 刷新页面，点「**添加 vivohomebridge 集成…**」并确认（经 HA config flow 创建条目）。
+4. 已创建条目但未绑定时，点「**扫码绑定 vivo 智慧生活…**」，页面展示由 HA options flow 生成的二维码；用 **vivo 智慧生活 App ≥ 6.0** 扫码并在手机上确认。绑定成功后页面自动进入设备选择。
+5. 勾选要同步的 HA 实体（可搜索、全选/清空）→「保存并同步」；之后可随时点「管理同步设备…」调整列表。
+
+> 二维码由 HA 配置流程经本页助手代理，仅在本页与 HA 之间内存中转；绑定码、`user_code`、二维码 base64 不写入加载项文件或日志。未绑定时也可在 vivo 手机与 HA 同局域网的情况下按 vivo 智慧生活 App 的原生局域网发现流程完成绑定。已安装版本高于内置快照时拒绝降级；覆盖前备份旧代码，`custom_components` 改动必须完整重启 HA 才生效。上游绑定/云端通信依赖 vivo 生态，非官方 Web 页不保证 vivo 云端或 App 长期兼容；本页不保存 vivo 账号或密码。完整许可与补齐说明见 `THIRD-PARTY-NOTICES.md` 和 `vendor/vivohomebridge/UPSTREAM.md`。
 
 ## 与其他 MQTT 加载项共存（zigbee2mqtt / ESPHome / Tasmota…）
 

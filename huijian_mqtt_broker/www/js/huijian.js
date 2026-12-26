@@ -177,6 +177,11 @@
                     window.AppleHome.refresh();
                     return;
                 }
+                if (classes && classes.contains('tab-vivo')
+                        && window.VivoLife && typeof window.VivoLife.refresh === 'function') {
+                    window.VivoLife.refresh();
+                    return;
+                }
             } catch (e) { /* 助手不可用时退回首页刷新，不阻断按钮 */ }
             // 首页与小程序页的数据源都在 refreshAll（其中已含 loadRemoteControl）。
             refreshAll(true);
@@ -325,14 +330,15 @@
                 }
             }
             silentRefresh();
-            // 平台页签（华为/涂鸦/Apple）各自持有 status/pairing 等状态；从 HA 原生页
+            // 平台页签（华为/涂鸦/Apple/vivo）各自持有 status/pairing 等状态；从 HA 原生页
             // 或别的后台标签切回来时，不能只刷首页数据。否则 Apple 页仍显示旧的
             // PIN/二维码（HomeKit reload 后旧码已经失效），用户扫旧码必然失败。
             try {
                 var classes = document.body && document.body.classList;
                 if (classes && (classes.contains('tab-huawei')
                         || classes.contains('tab-tuya')
-                        || classes.contains('tab-apple'))
+                        || classes.contains('tab-apple')
+                        || classes.contains('tab-vivo'))
                         && typeof refreshActiveTab === 'function') {
                     refreshActiveTab();
                 }

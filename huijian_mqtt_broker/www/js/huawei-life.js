@@ -1676,10 +1676,12 @@
         var isWeapp = tab === 'weapp';
         var isTuya = tab === 'tuya';
         var isApple = tab === 'apple';
+        var isVivo = tab === 'vivo';
         document.body.classList.toggle('tab-huawei', isHuawei);
         document.body.classList.toggle('tab-weapp', isWeapp);
         document.body.classList.toggle('tab-tuya', isTuya);
         document.body.classList.toggle('tab-apple', isApple);
+        document.body.classList.toggle('tab-vivo', isVivo);
         var panel = document.getElementById('huaweiPanel');
         if (panel) panel.hidden = !isHuawei;
         var weappPanel = document.getElementById('weappPanel');
@@ -1688,11 +1690,14 @@
         if (tuyaPanel) tuyaPanel.hidden = !isTuya;
         var applePanel = document.getElementById('applePanel');
         if (applePanel) applePanel.hidden = !isApple;
+        var vivoPanel = document.getElementById('vivoPanel');
+        if (vivoPanel) vivoPanel.hidden = !isVivo;
         [
             ['tabHome', 'home'],
             ['tabHuawei', 'huawei'],
             ['tabTuya', 'tuya'],
             ['tabApple', 'apple'],
+            ['tabVivo', 'vivo'],
             ['tabWeapp', 'weapp'],
         ].forEach(function (pair) {
             var el = document.getElementById(pair[0]);
@@ -1719,6 +1724,9 @@
         }
         if (isApple && window.AppleHome && typeof window.AppleHome.refresh === 'function') {
             try { window.AppleHome.refresh(); } catch (e) { /* Apple Home 助手不可用时保留页内错误提示 */ }
+        }
+        if (isVivo && window.VivoLife && typeof window.VivoLife.refresh === 'function') {
+            try { window.VivoLife.refresh(); } catch (e) { /* vivo 助手不可用时保留页内错误提示 */ }
         }
         if (isWeapp && typeof window.loadRemoteControl === 'function') {
             try {
@@ -1747,11 +1755,13 @@
         var huaweiTab = document.getElementById('tabHuawei');
         var tuyaTab = document.getElementById('tabTuya');
         var appleTab = document.getElementById('tabApple');
+        var vivoTab = document.getElementById('tabVivo');
         var weappTab = document.getElementById('tabWeapp');
         if (homeTab) homeTab.addEventListener('click', function () { switchTab('home'); });
         if (huaweiTab) huaweiTab.addEventListener('click', function () { switchTab('huawei'); });
         if (tuyaTab) tuyaTab.addEventListener('click', function () { switchTab('tuya'); });
         if (appleTab) appleTab.addEventListener('click', function () { switchTab('apple'); });
+        if (vivoTab) vivoTab.addEventListener('click', function () { switchTab('vivo'); });
         if (weappTab) weappTab.addEventListener('click', function () { switchTab('weapp'); });
         document.addEventListener('keydown', function (event) {
             if (event.key === 'Escape' && S.modal && !S.modalBusy) closeModal();

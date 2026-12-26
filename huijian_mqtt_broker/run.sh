@@ -509,6 +509,19 @@ server {
         add_header Cache-Control "no-store" always;
     }
 
+    # vivo 智慧生活助手 — 容器内 127.0.0.1:11002（run.sh 看门狗拉起）。
+    # 代理 vivohomebridge 的 config flow / options flow（扫码、设备多选）；
+    # POST 需带 X-Huijian-UI: 1。options/save 后端最长等 25s 落盘、add 等 8s，
+    # proxy 超时放宽到 150s，避免前端 504 而 HA 侧已写入。
+    location /api/vivo/ {
+        proxy_pass http://127.0.0.1:11002/;
+        proxy_set_header Host 127.0.0.1;
+        proxy_set_header Accept "application/json";
+        proxy_read_timeout 150s;
+        proxy_connect_timeout 5s;
+        add_header Cache-Control "no-store" always;
+    }
+
     # v1.6.3：删除 /api/supervisor/ 死代理。Supervisor 安全设计禁止插件经 API
     # 自我更新（/addons/self/update 恒 403，2026-08-27 实测定案），Web UI
     # 自 v1.5.3 起零调用；留着只是把一个带完整 Supervisor token 的通道
@@ -1525,6 +1538,40 @@ if [ -f /usr/bin/apple_home_agent.py ] && command -v python3 >/dev/null 2>&1; th
     echo "[Apple Home] 助手已启动 (PID: $!)——监听 127.0.0.1:11001"
 else
     echo "[Apple Home] 助手脚本或 python3 不可用，跳过（页签会提示助手不可用）"
+fi
+
+# =============================================================================
+# vivo 智慧生活助手（HA config flow / options flow 代理 + 内置 vivo 快照）
+# =============================================================================
+# 只监听 127.0.0.1:11002，由 nginx /api/vivo/ 反代；不碰 LoRa/MQTT。
+# 二维码/绑定码/user_code 只在内存与 HA API 响应里流转，不写日志、不落盘。
+# 异常退出按 5s→10s→…→600s 退避重启；正常退出（RC=0）不再拉起。
+if [ -f /usr/bin/vivo_home_agent.py ] && command -v python3 >/dev/null 2>&1; then
+    (
+        VIVO_RETRY=0
+        while true; do
+            VIVO_RC=0
+            python3 /usr/bin/vivo_home_agent.py || VIVO_RC=$?
+            if [ "${VIVO_RC}" -eq 0 ]; then
+                echo "[vivo智慧生活] 助手正常退出，不再重启"
+                break
+            fi
+            VIVO_RETRY=$((VIVO_RETRY + 1))
+            if [ "${VIVO_RETRY}" -le 1 ]; then
+                VIVO_BACKOFF=5
+            elif [ "${VIVO_RETRY}" -ge 8 ]; then
+                VIVO_BACKOFF=600
+            else
+                VIVO_BACKOFF=$((5 * (1 << (VIVO_RETRY - 1))))
+                if [ "${VIVO_BACKOFF}" -gt 600 ]; then VIVO_BACKOFF=600; fi
+            fi
+            echo "[vivo智慧生活] 助手异常退出 (code ${VIVO_RC})，${VIVO_BACKOFF} 秒后重启（第 ${VIVO_RETRY} 次）..."
+            sleep "${VIVO_BACKOFF}"
+        done
+    ) &
+    echo "[vivo智慧生活] 助手已启动 (PID: $!)——监听 127.0.0.1:11002"
+else
+    echo "[vivo智慧生活] 助手脚本或 python3 不可用，跳过（页签会提示助手不可用）"
 fi
 
 # 等待 Mosquitto 退出并自愈：

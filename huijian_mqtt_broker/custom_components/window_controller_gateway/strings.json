@@ -24,7 +24,7 @@
       "broker_not_ready": "MQTT Broker 未就绪：已有 MQTT 配置条目，但客户端尚未连上。使用慧尖一体化加载项时请确认其处于运行状态（内置 Broker 端口 2022）；自行搭建 Broker 请检查其可达性与凭据。系统会自动重试连接，请稍等约一分钟后重试。",
       "cannot_connect": "连接网关失败",
       "invalid_ws_token": "The token must be 8-62 chars of [A-Za-z0-9_-] (spaces/commas break the WebSocket subprotocol handshake and lock you out)",
-      "ws_port_reserved": "This port is used by the add-on itself (2022=MQTT broker / 10998=Web UI / 10999=OneConnect helper / 11000=Tuya helper / 11001=Apple Home helper / 8123=Home Assistant / 1883=common external broker); pick another",
+      "ws_port_reserved": "This port is used by the add-on itself (2022=MQTT broker / 10998=Web UI / 10999=OneConnect helper / 11000=Tuya helper / 11001=Apple Home helper / 11002=vivo Smart Life helper / 8123=Home Assistant / 1883=common external broker); pick another",
       "required": "This field is required",
       "already_configured": "This gateway is already configured"
     },
@@ -107,7 +107,7 @@
       "invalid_sn_format": "序列号格式无效，必须至少10位字母数字",
       "already_configured": "该网关已被其他配置条目使用",
       "invalid_ws_token": "令牌无效：需 8-62 位字母/数字/下划线/连字符（留空表示不认证）",
-      "ws_port_reserved": "This port is used by the add-on itself (2022=MQTT broker / 10998=Web UI / 10999=OneConnect helper / 11000=Tuya helper / 11001=Apple Home helper / 8123=Home Assistant / 1883=common external broker); pick another"
+      "ws_port_reserved": "This port is used by the add-on itself (2022=MQTT broker / 10998=Web UI / 10999=OneConnect helper / 11000=Tuya helper / 11001=Apple Home helper / 11002=vivo Smart Life helper / 8123=Home Assistant / 1883=common external broker); pick another"
     }
   },
   "services": {

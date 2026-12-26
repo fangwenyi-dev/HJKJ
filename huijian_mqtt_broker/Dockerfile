@@ -73,6 +73,18 @@ COPY vendor/tuya_cloud_ha_bridge /usr/share/tuya_cloud_ha_bridge
 COPY apple_home_agent.py /usr/bin/apple_home_agent.py
 RUN chmod +x /usr/bin/apple_home_agent.py
 
+# vivo 智慧生活助手（run.sh 看门狗拉起，监听 127.0.0.1:11002）
+#   * 只读 HA 版本/条目/安装状态；经页面显式确认后安装/同步内置 vivo 快照；
+#   * 代理 vivo 集成 config flow / options flow；二维码只回传校验过的 PNG
+#     data URL（绝不写日志），绑定码/user_code/token 不落盘。
+COPY vivo_home_agent.py /usr/bin/vivo_home_agent.py
+RUN chmod +x /usr/bin/vivo_home_agent.py
+
+# vivo ha_vivohomebridge 2026.09.22.1790076481 源码快照（Apache-2.0，见
+# vendor/vivohomebridge/LICENSE、UPSTREAM.md 与 HUIJIAN_PATCHES.md）。
+# 含 py_vhome 原生 .so；仅作为「检测到未安装」时的可选内置安装来源，不自动安装。
+COPY vendor/vivohomebridge /usr/share/vivohomebridge
+
 # 复制配置文件
 COPY mosquitto.conf /etc/mosquitto/mosquitto.conf
 COPY run.sh /run.sh

@@ -223,9 +223,11 @@ INGRESS_PORT: Final = 10998        # Web UI nginx ingress（Supervisor 注册口
 # v1.6.19（第六轮审计 B-LOW10）：本栈保留端口——WS 网关端口选项若撞上这些
 # 口，bind 失败只进 HA 日志、小程序恒 Connection refused 静默失联，
 # config_flow 在源头拒绝。2022=内置 Mosquitto，10998=Web UI nginx ingress，
-# 10999/11000/11001=OneConnect/Tuya/Apple Home 三个助手（host_network），
+# 10999/11000/11001/11002=OneConnect/Tuya/Apple Home/vivo 智慧生活四个助手（host_network），
 # 8123=HA core，1883=外部 broker 惯用口。
-WS_RESERVED_PORTS: Final = frozenset({MQTT_PORT, INGRESS_PORT, 10999, 11000, 11001, 8123, 1883})
+WS_RESERVED_PORTS: Final = frozenset(
+    {MQTT_PORT, INGRESS_PORT, 10999, 11000, 11001, 11002, 8123, 1883}
+)
 DEFAULT_WS_GATEWAY_TOKEN: Final = "hIZ56jhQ-wzA3ENiP2xGzo55PXsewUWM"
 
 # 交叉引用锚（v1.6.21）：run.sh 的 mqtt_password_is_default 判定与

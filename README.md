@@ -14,7 +14,7 @@
 
 | 插件 | 版本 | 说明 |
 |------|------|------|
-| [慧尖 LoRa 网关](./huijian_mqtt_broker/) | 以 [CHANGELOG](CHANGELOG.md)/config.yaml 为准 | 内置 Mosquitto Broker + mDNS 广播 + 网关集成 + 小程序 WS 直连 + 华为智慧生活，安装即用 |
+| [慧尖 LoRa 网关](./huijian_mqtt_broker/) | 以 [CHANGELOG](CHANGELOG.md)/config.yaml 为准 | 内置 Mosquitto Broker + mDNS 广播 + 网关集成 + 小程序 WS 直连 + 华为智慧生活 + vivo智慧生活，安装即用 |
 | [慧尖HA语音插件](./huijian_voice/) | 以 [CHANGELOG](CHANGELOG.md)/config.yaml 为准 | 局域网语音服务器，本地 STT/TTS/NLU，执行走 HA 意图 REST |
 
 ## 安装方法
@@ -142,6 +142,17 @@ Web 第 5 个页签「**Apple Home**」通过 Home Assistant 内置 **HomeKit Br
 边界：本地走 HAP/mDNS（HA 主机放行 **UDP 5353** 与桥端口，默认从 TCP 21064 起）；远程/自动化需要 Apple 家庭中枢（HomePod / Apple TV）；Apple 家庭只同步开/关/停/位置（按机型），**内倒、速度、力度、电量不同步**；每桥约 150 个 accessory；HA 开窗器 `device_class=curtain` 在 Apple 家庭显示为窗帘形态。
 
 已有 Bridge 的进阶管理也可在页内完成：**编辑过滤 / 模式…**（bridge/accessory 模式、include/exclude 方式、同步域、实体级 include/exclude 多选）、**刷新/重发配对通知**、**改名…**、**解除配对…**、**删除桥…**。端口由 HA 自动分配，官方接口没有修改入口，因此 Web 只读展示端口；需要自定义端口/实体级高级配置以外的 YAML 选项时应回 HA HomeKit 集成页处理。已配对桥的 Apple 家庭显示名以家庭 App 为准。
+
+## vivo智慧生活（vivohomebridge）
+
+加载项 Web 的「**vivo智慧生活**」页签把 HA 设备接入 vivo 智慧生活。加载项内置 vivo 发布的 `ha_vivohomebridge` 快照（`2026.09.22.1790076481`，Apache-2.0，仅日志脱敏补丁），由 HA config flow 创建集成、由 options flow 完成绑定与设备选择；Web 只做代理，不保存 vivo 账号、绑定码或二维码。
+
+1. 打开 Web「vivo智慧生活」，确认风险说明并启用功能。
+2. 未安装 vivohomebridge 时点「从内置快照安装…」并重启 HA（升级补丁用「同步内置快照…」，同样需重启）。
+3. 点「添加 vivohomebridge 集成…」→ 完成确认；随后点「扫码绑定 vivo 智慧生活…」。
+4. 用 vivo 智慧生活 App（≥ 6.0）扫描页内二维码并确认绑定。绑定完成后页面自动列出 HA 中上游支持的实体，多选并保存即可同步；之后可随时「管理同步设备…」。
+
+支持品类由 vivohomebridge 决定（空调、风扇、灯、插座/开关、窗帘、多种传感器、电视遥控器、热水器等）。绑定/同步走 vivo 云与上游集成，非本加载项保证的官方接口；上游许可证、来源与补丁见 `huijian_mqtt_broker/vendor/vivohomebridge/` 及 `THIRD-PARTY-NOTICES.md`。
 
 ## 小程序局域网直连
 

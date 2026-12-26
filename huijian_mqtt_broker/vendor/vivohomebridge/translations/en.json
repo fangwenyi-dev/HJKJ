@@ -1,0 +1,62 @@
+{
+  "options": {
+    "step": {
+      "init": {
+        "title": "Select Device",
+        "description": "Please select the device. After submission, you can use it in the 'vivo JoviInLife' app.",
+        "data": {
+          "deviceList": "Click here to select the device to be bridged"
+        }
+      },
+      "qrcode_show": {
+        "title": "QR Code Configuration",
+        "description": "### Please scan the QR code below\n![QR Code](data:image/png;base64,{img_base64})\n **(only valid for {time_out}{time_unit})**",
+        "data": {
+          "proceed": "Done scanning"
+        }
+      },
+      "finish": {
+        "title": "Configuring",
+        "description": "Wait for the configuration to complete or exit the mobile configuration to start scan setup."
+      }
+    },
+    "error": {
+      "important_notes_not_agree": "Please confirm the risk notice.",
+      "network_error": "Network error, please try again later.[{code}]"
+    },
+    "progress": {
+      "wait_for_scanned": "### Please use **vivo JoviInLife App** (above V6.0.0.0)to scan the QR code below \n![QR Code](data:image/png;base64,{img_base64}) \n(only valid for {time_out}{time_unit})"
+    },
+    "abort": {
+      "bridge_device_disable": "## the bridge device is disable\n\n\rYou need to make it enable firstly",
+      "integration_not_init": "## Tip \n\n\rthe integration has not init yet,wait for a while please.",
+      "already_configured": "[%key:common::config_flow::abort::already_configured_device%]",
+      "timeout_abort": "QR code timed out, please start the integration again",
+      "network_abort": "Network error, please try again later",
+      "wait_config": "In vivo Smart Life configuration\r\nWait for phone configuration to complete or exit phone configuration to start QR code scanning configuration"
+    }
+  },
+  "config": {
+    "step": {
+      "user": {
+        "title": "Integration Notice",
+        "description": "Connecting everything, just for you. Welcome to use \"vivohomebridge\".\n\n**Read the related integration risk notice**: {note_url}",
+        "data": {
+          "important_notes": "I have known the above risks and voluntarily bear the relevant risks brought by using the integration."
+        }
+      }
+    },
+    "progress": {
+      "wait_for_scanned": "### Please use **vivo JoviInLife App** (above V6.0.0.0)to scan the QR code below \n![QR Code](data:image/png;base64,{img_base64}) \n(only valid for {time_out}{time_unit})"
+    },
+    "error": {
+      "important_notes_not_agree": "Please confirm the risk notice.",
+      "network_error": "Network error, please try again later.[{code}]"
+    },
+    "abort": {
+      "already_configured": "[%key:common::config_flow::abort::already_configured_device%]",
+      "timeout_abort": "QR code timed out, please start the integration again",
+      "network_abort": "Network error, please try again later"
+    }
+  }
+}
