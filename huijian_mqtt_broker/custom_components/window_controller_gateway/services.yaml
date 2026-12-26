@@ -95,6 +95,25 @@ rename_device:
       selector:
         text:
 
+set_device_area:
+  name: 设置设备房间
+  description: 将设备分配到 Home Assistant 区域（房间）；area_id 传 null 或空表示移出房间
+  fields:
+    device_id:
+      name: 设备ID
+      description: HA 设备的唯一标识符
+      required: true
+      example: "8f4f7f7f8f4f7f7f8f4f7f7f8f4f7f7f"
+      selector:
+        text:
+    area_id:
+      name: 房间（区域）ID
+      description: Home Assistant 区域 ID（传 null 或空表示移出房间）
+      required: true
+      example: "living_room"
+      selector:
+        text:
+
 transfer_device:
   name: 转移设备
   description: 将单个设备从一个网关转移到另一个网关

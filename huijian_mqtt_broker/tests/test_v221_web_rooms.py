@@ -69,7 +69,9 @@ async def test_devices_view_exposes_room_from_ha_area(monkeypatch):
 
     by_id = {d["id"]: d for d in result}
     assert by_id["dev-1"]["room"] == "客厅"
+    assert by_id["dev-1"]["area_id"] == "area_living"
     assert by_id["gw-1"]["room"] == ""
+    assert by_id["gw-1"]["area_id"] == ""
 
 
 def test_missing_area_registry_degrades_to_empty_room():

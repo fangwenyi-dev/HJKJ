@@ -999,6 +999,7 @@ body.sheet-locked { overflow: hidden; }
     margin-right: 6px; vertical-align: -1px;
 }
 .sheet-tip { font-size: 11px; color: var(--text-secondary); opacity: .8; margin-top: 7px; line-height: 1.5; }
+.room-picker-select { width: 100%; min-height: 42px; margin: 8px 0 5px; box-sizing: border-box; }
 /* v2.4.3：详情页分组小标题 + 分段按钮行（摆风拆"上下/左右"两组后需要） */
 .sheet-row-label { font-size: 11px; color: var(--text-secondary); margin: 2px 0 6px; }
 .sheet-row-label + .sheet-chip-row { margin-bottom: 10px; }
@@ -1450,7 +1451,7 @@ body.sheet-locked { overflow: hidden; }
     display: inline-flex; align-items: center; margin-left: 6px; padding: 2px 7px;
     border-radius: 999px; color: var(--primary-light); background: rgba(56, 189, 248, .10);
     border: 1px solid rgba(56, 189, 248, .16); font-size: 10px; font-weight: 650;
-    line-height: 1.5; white-space: nowrap;
+    line-height: 1.5; white-space: nowrap; font-family: inherit; cursor: pointer;
 }
 .room-chip.unassigned { color: rgba(203, 213, 225, .72); background: rgba(148, 163, 184, .10); border-color: rgba(148, 163, 184, .16); }
 .room-grid[data-room-mode="off"] .room-chip { display: none !important; }

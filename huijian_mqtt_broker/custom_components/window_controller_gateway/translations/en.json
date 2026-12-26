@@ -131,6 +131,10 @@
       "name": "Rename device",
       "description": "Rename a sub-device, including custom room/area names"
     },
+    "set_device_area": {
+      "name": "Set device room",
+      "description": "Assign a device to a Home Assistant area (room); pass area_id null or empty to unassign"
+    },
     "transfer_device": {
       "name": "Transfer device",
       "description": "Move a single device from one gateway to another"

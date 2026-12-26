@@ -21,6 +21,7 @@ DEFAULT_DEBUG_LOGGING: Final = False
 SERVICE_START_PAIRING: Final = "start_pairing"
 SERVICE_REFRESH_DEVICES: Final = "refresh_devices"
 SERVICE_RENAME_DEVICE: Final = "rename_device"
+SERVICE_SET_DEVICE_AREA: Final = "set_device_area"
 SERVICE_TRANSFER_DEVICE: Final = "transfer_device"
 
 # ==================== 属性相关 ====================

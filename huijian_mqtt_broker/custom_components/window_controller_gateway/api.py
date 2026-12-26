@@ -20,7 +20,7 @@ from .const import DOMAIN, HUB_DATA_KEY
 # `api._build_ha_overview` / `api._ha_*` 旧调用面（测试与历史消费方）可用。
 from .ha_overview import *  # noqa: F401,F403
 from .ha_overview import (  # noqa: F401 - 显式导入供本文件视图使用，消除 F405
-    _build_ha_overview, _room_name_from_registry, _room_registry)
+    _build_ha_overview, _ha_area_options, _room_name_from_registry, _room_registry)
 from .utils import get_device_config_entry_ids, iter_devices
 
 _LOGGER = logging.getLogger(__name__)
@@ -31,6 +31,7 @@ def async_setup_api(hass: HomeAssistant) -> None:
     """Register the device-list REST view."""
     hass.http.register_view(WindowGatewayDevicesView())
     hass.http.register_view(WindowGatewayHaOverviewView())
+    hass.http.register_view(WindowGatewayAreasView())
     hass.http.register_view(WindowGatewaySecurityView())
     hass.http.register_view(WindowGatewayHubView())
     hass.http.register_view(WindowGatewayHubBindCodeView())
@@ -182,6 +183,7 @@ class WindowGatewayDevicesView(http.HomeAssistantView):
                 # v2.2.1：Web 房间栏。空串＝未分房；老集成/取不到区域不拖垮视图。
                 "room": _room_name_from_registry(
                     area_registry, getattr(device, "area_id", None)),
+                "area_id": str(getattr(device, "area_id", None) or ""),
             })
 
         # v2.0.10（审计 Q-21）：先收窄目标设备，再只为它们构造实体视图。
@@ -425,3 +427,14 @@ class WindowGatewayHaOverviewView(http.HomeAssistantView):
                 {"devices": [], "scenes": [], "areas": [], "error": "unavailable"},
                 status_code=503,
             )
+
+
+class WindowGatewayAreasView(http.HomeAssistantView):
+    """Web「设置房间」用：HA 区域 ID+名称列表（不依赖全屋设备目录）。"""
+
+    url = "/api/window_controller_gateway/areas"
+    name = "api:window_controller_gateway:areas"
+
+    async def get(self, request):
+        hass = request.app["hass"]
+        return self.json({"areas": _ha_area_options(_room_registry(hass))})

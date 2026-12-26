@@ -130,6 +130,12 @@ def _fixture():
                 "xiaomi_miot"),
         _entity("climate.xiaomi_mc9_aeaf_air_conditioner", "d-office-ac",
                 "xiaomi_miot"),
+        # xiaomi_home 会在同一台空调设备下暴露维护/机内按键 event；它们不能
+        # 把主控面 climate 抢成 keypad（现场截图：会议室/办公室空调变成 1-6 键）。
+        *[_entity(
+            f"event.xiaomi_cn_592929514_mc9_maint_{n}", "d-meeting-ac",
+            "xiaomi_home")
+          for n in range(1, 7)],
         # 灯：办公室主灯 + 客厅不可用灯
         _entity("light.ban_gong_shi_she_deng", "d-office-light", "zha"),
         _entity("light.she_deng", "d-living", "mqtt"),
@@ -168,6 +174,9 @@ def _fixture():
             "fan_modes": ["auto"] + [f"level{i}" for i in range(1, 8)],
             "hvac_modes": ["auto", "heat", "fan_only", "off", "dry", "cool"],
             "min_temp": 16, "max_temp": 31}),
+        *[_State(f"event.xiaomi_cn_592929514_mc9_maint_{n}", "unavailable", {
+            "friendly_name": f"会议室空调 维护事件 {n}"})
+          for n in range(1, 7)],
         _State("climate.xiaomi_mc9_aeaf_air_conditioner", "off", {
             "friendly_name": "办公室空调", "temperature": 26.5,
             "current_temperature": 9.1, "fan_mode": "level2",
@@ -253,6 +262,7 @@ def test_ha_overview_device_details_and_room_order(monkeypatch):
     assert living_light["online"] is False
     assert by_name["办公室空调"]["domain"] == "climate"
     assert by_name["办公室空调"]["target"] == 26.5
+    assert by_name["办公室空调"]["area_id"] == "area_office"
     assert by_name["会议室空调"]["fan"] == "level5"
     sensor = by_name["温湿度传感器"]
     assert sensor["value"] == "11.5"
@@ -276,6 +286,20 @@ def test_ha_overview_scenes_and_shortcuts(monkeypatch):
     }
     assert scenes[1]["kind"] == "button"
     assert scenes[1]["room"] == ""
+
+
+def test_xiaomi_home_climate_with_event_entities_stays_climate(monkeypatch):
+    """空调设备上附加的维护 event 不得把它改画成 1-6 键的 keypad 卡。"""
+    devices = _build(monkeypatch)["devices"]
+    by_name = {d["name"]: d for d in devices}
+    ac = by_name["会议室空调"]
+    assert ac["domain"] == "climate"
+    assert ac["entity_id"] == "climate.xiaomi_mc9_0be5_air_conditioner"
+    assert "buttons" not in ac
+    # 真正的四键面板仍保持 keypad，不受本次优先级修正影响。
+    keypad = by_name["4键"]
+    assert keypad["domain"] == "keypad"
+    assert keypad["buttons"] == ["1", "2", "3", "4"]
 
 
 def test_media_merge_keeps_same_name_in_different_rooms():

@@ -24,6 +24,7 @@ from .const import (
     SERVICE_START_PAIRING,
     SERVICE_REFRESH_DEVICES,
     SERVICE_RENAME_DEVICE,
+    SERVICE_SET_DEVICE_AREA,
     SERVICE_TRANSFER_DEVICE,
     ATTR_NEW_NAME,
     DEVICE_TO_GATEWAY_MAPPING,
@@ -36,7 +37,12 @@ from .const import (
 )
 
 # 导入辅助函数
-from .utils import find_gateway_by_device_id, find_device_by_device_id
+from .utils import (
+    call_registry_method,
+    find_gateway_by_device_id,
+    find_device_by_device_id,
+    iter_devices,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -180,6 +186,79 @@ async def handle_refresh_devices(hass: HomeAssistant, call: ServiceCall) -> None
         "请等待网关下一次自动上报，或重启网关触发上报。",
         gateway_sn
     )
+
+async def handle_set_device_area(hass: HomeAssistant, call: ServiceCall) -> None:
+    """把任意 HA 设备分配到区域（房间），或清空分配。
+
+    Web 面板已经有「改名」，这里补同级的「设置房间」。区域是 HA 设备注册表
+    的 area_id，区域名只是展示派生值；因此写入必须走 device registry，不能改
+    浏览器缓存或某个展示字段。area_id=None/空串=移出房间。
+    """
+    data = getattr(call, "data", None) or {}
+    device_id = data.get("device_id")
+    if not isinstance(device_id, str) or not device_id.strip():
+        raise ServiceValidationError("设置房间：device_id 不能为空")
+    device_id = device_id.strip()
+    if "area_id" not in data:
+        raise ServiceValidationError("设置房间：缺少 area_id（传 null 表示移出房间）")
+    raw_area = data.get("area_id")
+    if raw_area is not None and not isinstance(raw_area, str):
+        raise ServiceValidationError("设置房间：area_id 必须是字符串或 null")
+    area_id = raw_area.strip() if isinstance(raw_area, str) else None
+    if not area_id:
+        area_id = None
+
+    try:
+        from homeassistant.helpers.device_registry import async_get as _get_devices
+        device_registry = _get_devices(hass)
+    except Exception as exc:  # noqa: BLE001
+        raise ServiceValidationError("设置房间：读取设备注册表失败") from exc
+    if device_registry is None:
+        raise ServiceValidationError("设置房间：读取设备注册表失败")
+    getter = getattr(device_registry, "async_get", None)
+    device = getter(device_id) if callable(getter) else None
+    if device is None:
+        # 只有 async_get 缺失的旧替身才走全表；不直接使用已被 HA 弃用的
+        # device_registry.devices 映射查找法（2027.9 停摆，v1.7.28 守卫）。
+        try:
+            for candidate in iter_devices(device_registry):
+                if getattr(candidate, "id", None) == device_id:
+                    device = candidate
+                    break
+        except Exception:  # noqa: BLE001
+            device = None
+    if device is None:
+        raise ServiceValidationError(f"设置房间：未找到设备 {device_id}")
+
+    area_name = "未分配"
+    if area_id is not None:
+        try:
+            from homeassistant.helpers.area_registry import async_get as _get_areas
+            area_registry = _get_areas(hass)
+        except Exception as exc:  # noqa: BLE001
+            raise ServiceValidationError("设置房间：读取房间注册表失败") from exc
+        area = None
+        if area_registry is not None:
+            area_getter = getattr(area_registry, "async_get_area", None)
+            if callable(area_getter):
+                area = area_getter(area_id)
+            if area is None and isinstance(getattr(area_registry, "areas", None), dict):
+                area = area_registry.areas.get(area_id)
+        if area is None:
+            raise ServiceValidationError(f"设置房间：房间不存在（{area_id}）")
+        name = getattr(area, "name", None)
+        if isinstance(name, str) and name.strip():
+            area_name = name.strip()
+
+    try:
+        await call_registry_method(
+            device_registry.async_update_device, device_id, area_id=area_id
+        )
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.error("设置设备 %s 房间失败: %s", device_id, exc)
+        raise ServiceValidationError(f"设置房间失败: {exc}") from exc
+    _LOGGER.info("设备 %s 的房间已设置为 %s", device_id, area_name)
+
 
 async def handle_set_position(hass: HomeAssistant, call: ServiceCall) -> None:
     """处理设置位置服务调用 - 优化版，减少阻塞"""
@@ -438,6 +517,9 @@ def register_services(hass: HomeAssistant) -> bool:
     async def _rename_device(call: ServiceCall) -> None:
         await handle_rename_device(hass, call)
 
+    async def _set_device_area(call: ServiceCall) -> None:
+        await handle_set_device_area(hass, call)
+
     async def _transfer_device(call: ServiceCall) -> None:
         await handle_transfer_device(hass, call)
 
@@ -508,6 +590,16 @@ def register_services(hass: HomeAssistant) -> bool:
 
         hass.services.async_register(
             DOMAIN,
+            SERVICE_SET_DEVICE_AREA,
+            _set_device_area,
+            schema=vol.Schema({
+                vol.Required("device_id"): cv.string,
+                vol.Required("area_id"): vol.Any(None, cv.string),
+            })
+        )
+
+        hass.services.async_register(
+            DOMAIN,
             SERVICE_TRANSFER_DEVICE,
             _transfer_device,
             schema=vol.Schema({
@@ -532,8 +624,8 @@ def register_services(hass: HomeAssistant) -> bool:
         # 可读的 ServiceValidationError），也顺带把重复 setup 的覆盖显性化。
         hass.data.setdefault(DOMAIN, {})["_registered_services"] = [
             SERVICE_START_PAIRING, SERVICE_REFRESH_DEVICES, "set_position",
-            "check_gateway_status", SERVICE_RENAME_DEVICE, SERVICE_TRANSFER_DEVICE,
-            "unignore_gateway",
+            "check_gateway_status", SERVICE_RENAME_DEVICE, SERVICE_SET_DEVICE_AREA,
+            SERVICE_TRANSFER_DEVICE, "unignore_gateway",
         ]
         _LOGGER.info("开窗器网关服务注册成功")
     except vol.Invalid as e:

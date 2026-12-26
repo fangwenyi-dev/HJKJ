@@ -33,6 +33,7 @@ __all__ = [
     "_room_name_from_registry",
     "_ha_all_states",
     "_ha_area_names",
+    "_ha_area_options",
     "_ha_state_of",
     "_ha_attrs",
     "_ha_online",
@@ -291,6 +292,41 @@ def _ha_area_names(area_registry) -> list:
     return names
 
 
+def _ha_area_options(area_registry) -> list:
+    """HA 区域的可选列表 `[{area_id, name}]`（保持注册表顺序、按 id 去重）。
+
+    Web 的「设置房间」需要 area_id 才能把设备写回 HA device registry；只下发
+    区域名不够（同名/重命名后无法稳定定位）。兼容 HA 2026.12 的
+    ``AreaRegistryItems``（Mapping/UserDict）与旧版 list/tuple。
+    """
+    if area_registry is None:
+        return []
+    areas = getattr(area_registry, "areas", None)
+    entries = []
+    items = getattr(areas, "items", None)
+    if callable(items):
+        try:
+            entries = list(items())
+        except Exception:  # noqa: BLE001 - 房间是可选展示字段
+            entries = []
+    elif isinstance(areas, (list, tuple)):
+        entries = [(getattr(area, "id", None), area) for area in areas]
+    result = []
+    seen = set()
+    for key, area in entries:
+        area_id = getattr(area, "id", None) or key
+        name = getattr(area, "name", None)
+        if not isinstance(area_id, str) or not area_id:
+            continue
+        if isinstance(name, str):
+            name = name.strip()
+        if not name or area_id in seen:
+            continue
+        seen.add(area_id)
+        result.append({"area_id": area_id, "name": name})
+    return result
+
+
 def _ha_state_of(hass, entity_id):
     states = getattr(hass, "states", None)
     if states is None:
@@ -347,8 +383,11 @@ def _ha_entity_platforms(entities) -> set:
 def _ha_primary_type(hass, entities):
     """把一台 HA 设备归一成设计里的一种卡片类型。
 
-    优先级：语音终端 > 四键事件 > 空调 > 灯 > 媒体 > 环境传感器。
-    同一台空调常带 Indicator Light；先认 climate 才不会把指示灯拆成另一张灯卡。
+    优先级：语音终端 > 空调 > 灯 > 遮阳/锁/安防/媒体/风扇/开关 > 四键事件 >
+    环境传感器。同一台空调常带 Indicator Light；先认 climate 才不会把指示灯拆成
+    另一张灯卡。event 也可能是真实设备的附属事件（例如 xiaomi_home 空调同一设备
+    下挂了 6 个维护/机内按键 event），不能压过 climate/light 等主控面；只有设备
+    没有这些主控域时才归 keypad。
     """
     usable = [entity for entity in entities if _ha_entity_usable(entity)]
     if not usable:
@@ -359,8 +398,6 @@ def _ha_primary_type(hass, entities):
     domains = {_ha_entity_domain(entity) for entity in usable}
     if "assist_satellite" in domains:
         return "voice"
-    if "event" in domains:
-        return "keypad"
     if "climate" in domains:
         return "climate"
     if "light" in domains:
@@ -388,6 +425,8 @@ def _ha_primary_type(hass, entities):
         return "input_boolean"
     if "button" in domains:
         return "button"
+    if "event" in domains:
+        return "keypad"
     if "binary_sensor" in domains:
         return "binary_sensor"
     for entity in usable:
@@ -562,6 +601,7 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
         "device_id": getattr(device, "id", ""),
         "name": name,
         "room": room,
+        "area_id": str(getattr(device, "area_id", None) or ""),
         "domain": kind,
         "type_label": _HA_TYPE_LABELS.get(kind, "设备"),
         "model": model if isinstance(model, str) else "",

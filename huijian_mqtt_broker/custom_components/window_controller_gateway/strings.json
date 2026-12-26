@@ -131,6 +131,10 @@
       "name": "重命名设备",
       "description": "重命名子设备名称，支持自定义房间/位置名称"
     },
+    "set_device_area": {
+      "name": "设置设备房间",
+      "description": "将设备分配到 Home Assistant 区域（房间）；area_id 传 null 或空表示移出房间"
+    },
     "transfer_device": {
       "name": "转移设备",
       "description": "将单个设备从一个网关转移到另一个网关"

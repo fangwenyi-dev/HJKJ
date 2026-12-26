@@ -3,6 +3,33 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.8.3] - 2026-12-26 · 小米 Home 空调面板误判修复 + Web 设置房间
+
+- **小米 Home（xiaomi_home）空调在设备总览变成 1–6 键面板（P1）**
+  - 根因：xiaomi_home 在同一台空调设备下同时暴露 `climate` 和 6 个维护/机内按键
+    `event` 实体；`_ha_primary_type` 旧顺序把 `event` 排在 `climate` 前，整台设备被
+    归成 `keypad`（现场 `/ha_overview` 实测 `domain=keypad, buttons=1..6`）。
+  - 修复：把 `keypad` 判定降到 `climate`、灯、窗帘、锁、安防、媒体、风扇、开关、
+    输入布尔、按钮等主控域之后；只有没有主控域的 `event` 设备才按四键面板展示。
+    `会议室空调` / `办公室空调` 恢复 `climate` 面板，真实四键场景面板保持 `keypad`。
+  - 现场扫描：HA 当前 120 台设备 / 883 个实体中，带 `event` 的只有 4 台；除外被
+    排除的 Backup、本就应显示为四键的 `4键`，仅上述 2 台空调受影响，已一并修复。
+- **Web 新增「设置房间」：沿用 HA 区域（area）真源**
+  - 开窗器卡片上的房间标签、设置抽屉的「设备管理」、其它 HA 设备详情页的「信息」
+    区域均新增设置入口；弹窗选择 HA 现有区域，选择「未分配」可清空。
+  - 后端新增 `GET /api/window_controller_gateway/areas` 返回 `{area_id,name}`；
+    `/devices` 与 `/ha_overview` 设备载荷补 `area_id`，供界面回显当前房间。
+  - 新增 `window_controller_gateway.set_device_area` 服务：校验设备/区域后经 device
+    registry 写入 `area_id`（或清空），并补齐 services.yaml、strings、zh/en 翻译和
+    卸载服务名登记；设备注册表监听会同步刷新开窗器房间，HA 全屋卡片写后强制重载。
+  - 房间列表来自 HA「区域」，新建/重命名房间仍在 HA 中完成；避免把房间名当字符串
+    写入展示缓存而漂移。
+- **验证**：网关全量 **2651 passed / 17 failed**（17 条为既有 Windows/Git Bash
+  环境基线）；新增设置房间/HA overview 回归通过；真实 HA 金标 dry+real
+  **PASS 26 / FAIL 0**（`--no-tts`）；`ruff`、`compileall`、`node --check`、
+  `git diff --check` 通过。新增小米 Home 空调附属 event 与四键面板并存回归、区域
+  ID/名称接口、设备房间服务写/清空/拒绝非法目标、房间选择器 Node 行为等测试。
+
 ## [2.8.2] - 2026-12-26 · 三平台 Web 对接深度复核修复（状态真源 / 云删除 / 竞态 / 超时）
 
 - **Apple Home：写后状态不再拿旧磁盘配置当真（P1）**

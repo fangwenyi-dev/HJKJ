@@ -82,6 +82,10 @@
         let _haRefreshInFlight = null;
         let _haForceNextRefresh = false;
         let _haForceTarget = null;
+        // Web「设置房间」弹层：单例上下文/焦点来源/请求互斥。
+        let _roomPickerCtx = null;
+        let _roomPickerOpener = null;
+        let _roomPickerBusy = false;
         // 面板房间栏的常用顺序；不在表里的房间沿用 HA 区域注册表顺序。
         // 设计稿 v3 的 客厅→展厅→会议室→办公室→厕所→测试区 由此稳定下来，
         // 不依赖 HA 区域对象在 JSON 里的插入顺序。
@@ -1625,8 +1629,20 @@
             // v2.2.1：房间名来自 /devices 的 room（HA 设备注册表 area_id 派生）。
             // 空串＝未分房；房间栏没有打开（所有设备都未分房）时由 CSS 隐藏。
             const roomLabel = typeof dev.room === 'string' ? dev.room.trim() : '';
-            const roomChip = '<span class="room-chip' + (roomLabel ? '' : ' unassigned') + '">' +
-                escapeHtml(roomLabel || '未分配') + '</span>';
+            const roomAreaId = typeof dev.area_id === 'string' ? dev.area_id : '';
+            // 房间标签同时也是「设置房间」入口：不新增卡片按钮占位，避免手机双列
+            // 卡片被三颗图标挤掉设备名；设置抽屉里另有显式「设置房间」按钮。
+            const roomChip = '<button type="button" class="room-chip' + (roomLabel ? '' : ' unassigned') + '"' +
+                ' data-room-picker="1" data-room-kind="gateway"' +
+                ' data-room-device-id="' + escapeHtml(String(devId)) +
+                '" data-room-entry-id="' + escapeHtml(String(entryId)) +
+                '" data-room-area-id="' + escapeHtml(roomAreaId) +
+                '" data-room-current-name="' + escapeHtml(roomLabel) +
+                '" data-room-device-name="' + escapeHtml(devName) +
+                '" title="设置房间" aria-label="设置房间"' +
+                ' onclick="if(event.detail>1){event.preventDefault();return;}openRoomPickerFromButton(this)"' +
+                ' ondblclick="event.stopPropagation()">' +
+                escapeHtml(roomLabel || '未分配') + '</button>';
             const supportsWindLock = sn.startsWith('5005');
             const coverEntity = findEntityState(dev, 'cover', 'cover', states);
             // v1.7.33：移除 online 实体判据——子设备永无 binary_sensor online
@@ -3397,6 +3413,16 @@
                 '</span><span class="ha-info-value">' + escapeHtml(value) + '</span></div>';
         }
 
+        function _haRoomPickerButton(d) {
+            if (!d || !d.device_id) return '';
+            return '<button class="btn btn-slate btn-sm" type="button" data-room-picker="1" data-room-kind="ha"' +
+                ' data-room-device-id="' + escapeHtml(String(d.device_id)) +
+                '" data-room-area-id="' + escapeHtml(String(d.area_id || '')) +
+                '" data-room-current-name="' + escapeHtml(String(d.room || '')) +
+                '" data-room-device-name="' + escapeHtml(String(d.name || '')) +
+                '" onclick="openRoomPickerFromButton(this)">设置房间</button>';
+        }
+
         /** 灯/空调详情共用的标题与电源行。 */
         function _haDetailHead(d, stateText) {
             // v2.3.6：媒体实体的主按钮是**播放/暂停**，不是电源——媒体没有统一的
@@ -3846,9 +3872,11 @@
                 html = _haDetailHead(d, d.online ? '在线' : '不可用');
             }
 
+            var roomButton = _haRoomPickerButton(d);
             html += '<div class="sheet-sec">' +
                 '<div class="sheet-sec-title">信息</div>' +
                 _haInfoRow('房间', d.room || '未分配') +
+                (roomButton ? '<div class="sheet-actions" style="margin-top:8px;">' + roomButton + '</div>' : '') +
                 _haInfoRow('类型', d.type_label || domain) +
                 _haInfoRow('型号', d.model || '') +
                 _haInfoRow('厂商', d.manufacturer || '') +
@@ -4655,6 +4683,156 @@
             }
         }
 
+        // ========== Web「设置房间」（HA 区域 / area_id） ==========
+        function _roomPickerHasOtherSheet() {
+            return !!document.querySelector('.sheet-root.is-open');
+        }
+
+        function closeRoomPicker(force) {
+            if (_roomPickerBusy && force !== true) return;
+            const root = document.getElementById('roomPickerRoot');
+            if (root && root.parentNode) root.parentNode.removeChild(root);
+            _roomPickerCtx = null;
+            _roomPickerBusy = false;
+            if (!_roomPickerHasOtherSheet()) {
+                document.body.classList.remove('sheet-locked');
+            }
+            const opener = _roomPickerOpener;
+            _roomPickerOpener = null;
+            if (opener && opener.isConnected && opener.focus) {
+                try { opener.focus({ preventScroll: true }); } catch (e) {
+                    try { opener.focus(); } catch (e2) { /* 已不可聚焦 */ }
+                }
+            }
+        }
+
+        async function openRoomPickerFromButton(button) {
+            if (!button || !button.getAttribute) return;
+            const deviceId = button.getAttribute('data-room-device-id') || '';
+            if (!deviceId) {
+                showToast('设备尚未同步，请刷新后再试', 'warn');
+                return;
+            }
+            let payload;
+            try {
+                const resp = await haApi('/window_controller_gateway/areas');
+                if (!resp.ok) throw new Error(await haErrDetail(resp));
+                payload = await resp.json();
+            } catch (e) {
+                const msg = (e && e.message) || String(e);
+                if (/HTTP\s*404|not found|unknown endpoint/i.test(msg)) {
+                    showToast('当前集成尚未加载「设置房间」接口，请重启 Home Assistant 后再试', 'warn');
+                } else {
+                    showToast('读取房间列表失败: ' + msg, 'err');
+                }
+                return;
+            }
+            const areas = Array.isArray(payload && payload.areas)
+                ? payload.areas.filter(function (item) {
+                    return item && typeof item.area_id === 'string' && item.area_id
+                        && typeof item.name === 'string' && item.name;
+                })
+                : [];
+            const currentArea = button.getAttribute('data-room-area-id') || '';
+            const currentName = button.getAttribute('data-room-current-name') || '';
+            const kind = button.getAttribute('data-room-kind') || 'ha';
+            const deviceName = button.getAttribute('data-room-device-name') || currentName || deviceId;
+            const entryId = button.getAttribute('data-room-entry-id') || '';
+            let selected = currentArea;
+            if (!selected && currentName) {
+                const matched = areas.filter(function (item) { return item.name === currentName; })[0];
+                if (matched) selected = matched.area_id;
+            }
+            const optionsHtml = areas.map(function (item) {
+                return '<option value="' + escapeHtml(item.area_id) + '">' + escapeHtml(item.name) + '</option>';
+            }).join('');
+            _roomPickerCtx = {
+                deviceId: deviceId,
+                entryId: entryId,
+                kind: kind,
+                name: deviceName,
+            };
+            _roomPickerOpener = button;
+            _roomPickerBusy = false;
+            const old = document.getElementById('roomPickerRoot');
+            if (old && old.parentNode) old.parentNode.removeChild(old);
+            const root = document.createElement('div');
+            root.id = 'roomPickerRoot';
+            root.className = 'sheet-root is-open';
+            root.innerHTML = '<div class="sheet-mask" onclick="closeRoomPicker()"></div>' +
+                '<div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="roomPickerTitle">' +
+                    '<div class="sheet-head"><div class="sheet-head-main">' +
+                        '<div class="sheet-title" id="roomPickerTitle">设置房间</div>' +
+                        '<div class="sheet-sub">' + escapeHtml(deviceName) + ' · 选择在 Home Assistant 中的房间</div>' +
+                    '</div><button class="sheet-close" type="button" onclick="closeRoomPicker()" aria-label="关闭">✕</button></div>' +
+                    '<div class="sheet-sec">' +
+                        '<div class="sheet-sec-title">房间位置</div>' +
+                        '<select id="roomPickerSelect" class="oc-select room-picker-select" aria-label="房间位置">' +
+                            '<option value="">未分配（不设房间）</option>' + optionsHtml +
+                        '</select>' +
+                        '<p class="sheet-tip">房间来自 Home Assistant 的「区域」。如需新建或重命名房间，请到 HA 设置 → 区域。</p>' +
+                        '<div id="roomPickerError" class="oc-warn" hidden></div>' +
+                    '</div>' +
+                    '<div class="sheet-actions">' +
+                        '<button class="btn btn-slate btn-sm" type="button" onclick="closeRoomPicker()">取消</button>' +
+                        '<button class="btn btn-primary btn-sm" type="button" id="roomPickerSave" onclick="confirmRoomPicker()">保存房间</button>' +
+                    '</div>' +
+                '</div>';
+            document.body.appendChild(root);
+            document.body.classList.add('sheet-locked');
+            const select = document.getElementById('roomPickerSelect');
+            if (select) {
+                select.value = selected || '';
+                try { select.focus(); } catch (e) { /* 老浏览器忽略 */ }
+            }
+        }
+
+        async function confirmRoomPicker() {
+            if (_roomPickerBusy || !_roomPickerCtx) return;
+            const select = document.getElementById('roomPickerSelect');
+            if (!select) return;
+            const save = document.getElementById('roomPickerSave');
+            const error = document.getElementById('roomPickerError');
+            const ctx = _roomPickerCtx;
+            const chosen = String(select.value || '');
+            const areaName = chosen
+                ? String((select.options[select.selectedIndex] || {}).textContent || chosen)
+                : '';
+            _roomPickerBusy = true;
+            if (save) save.disabled = true;
+            select.disabled = true;
+            if (error) error.hidden = true;
+            try {
+                await haCallService('window_controller_gateway', 'set_device_area', {
+                    device_id: ctx.deviceId,
+                    area_id: chosen || null,
+                });
+            } catch (e) {
+                _roomPickerBusy = false;
+                if (save) save.disabled = false;
+                select.disabled = false;
+                const msg = (e && e.message) || String(e);
+                if (error) {
+                    error.hidden = false;
+                    error.textContent = '设置房间失败：' + msg;
+                }
+                showToast('设置房间失败: ' + msg, 'err');
+                return;
+            }
+            _roomPickerBusy = false;
+            closeRoomPicker(true);
+            showToast(chosen ? ('已设置房间：' + areaName) : '已取消房间分配', 'ok');
+            if (ctx.kind === 'gateway') {
+                if (_drawerDevId === ctx.deviceId) closeDeviceSettings();
+                if (ctx.entryId) {
+                    await loadGatewayDevices(
+                        ctx.entryId, GATEWAY_SN_BY_ENTRY[ctx.entryId] || '');
+                }
+            } else {
+                await loadHaDevices();
+            }
+        }
+
         // v1.6.3：删除 transferDevice/refreshDevices 死代码——
         // 二者无任何调用点（页面无按钮），且字段有误：transfer_device 服务
         // 参数为 new_gateway_sn（services.yaml），旧代码发 target_gateway_sn；
@@ -4930,6 +5108,11 @@
          *  优先级与"同一时刻只会开一个 sheet"的现状一致：详情 → 网关 → 设置抽屉。 */
         function _haEscCloseSheets(event) {
             if (!event || event.key !== 'Escape') return;
+            const roomRoot = document.getElementById('roomPickerRoot');
+            if (roomRoot && roomRoot.classList.contains('is-open')) {
+                closeRoomPicker();
+                return;
+            }
             const detailRoot = document.getElementById('haDetailRoot');
             if (detailRoot && detailRoot.classList.contains('is-open')) {
                 closeHaDetail();
@@ -5054,6 +5237,8 @@
             const states = ctx.states || [];
             const devName = ctx.name;
             const sn = deviceSnOf(dev) || '未知';
+            const roomLabel = typeof dev.room === 'string' ? dev.room.trim() : '';
+            const roomAreaId = typeof dev.area_id === 'string' ? dev.area_id : '';
             // 与 renderDevice 同一判据：只有 5005 机型才有内倒/平开模式按键。
             const supportsWindLock = sn.startsWith('5005');
             const speedEntity = findEntityState(dev, 'number', 'speed', states);
@@ -5150,6 +5335,11 @@
             html += '<div class="sheet-sec">' +
                 '<div class="sheet-sec-title">设备管理</div>' +
                 '<div class="sheet-actions">' +
+                '<button class="btn btn-slate btn-sm" type="button" data-room-picker="1" data-room-kind="gateway"' +
+                    ' data-room-device-id="' + escapeHtml(String(devId)) + '" data-room-entry-id="' + escapeHtml(String(entryId)) +
+                    '" data-room-area-id="' + escapeHtml(roomAreaId) + '" data-room-current-name="' + escapeHtml(roomLabel) +
+                    '" data-room-device-name="' + escapeHtml(String(devName)) + '"' +
+                    ' onclick="openRoomPickerFromButton(this)">设置房间</button>' +
                 '<button class="btn btn-slate btn-sm" onclick="renameDeviceFromSheet(\'' + jsAttr(devId) + '\',\'' + jsAttr(entryId) + '\',\'' + jsAttr(devName) + '\')">改名</button>' +
                 '<button class="btn btn-danger btn-sm" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'remove\',\'' + jsAttr(entryId) + '\')">移除设备</button>' +
                 '</div></div>';
