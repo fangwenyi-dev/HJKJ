@@ -58,6 +58,7 @@ __all__ = [
     "_ha_merge_media",
     "_iter_child_devices",
     "_ChildDeviceView",
+    "_ha_effective_area_id",
     "_build_ha_overview",
 ]
 
@@ -615,8 +616,8 @@ def _ha_kelvin_range(attrs):
 
 def _ha_device_payload(hass, device, entities, kind, area_registry):
     """生成一间设备的归一化卡片数据；只返回面板需要的字段。"""
-    room = _room_name_from_registry(
-        area_registry, getattr(device, "area_id", None))
+    area_id = getattr(device, "area_id", None)
+    room = _room_name_from_registry(area_registry, area_id)
     name = _ha_display_name(device, room, kind)
     model = getattr(device, "model", None)
     manufacturer = getattr(device, "manufacturer", None)
@@ -625,7 +626,13 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
         "device_id": getattr(device, "id", ""),
         "name": name,
         "room": room,
-        "area_id": str(getattr(device, "area_id", None) or ""),
+        # 兼容旧前端字段：area_id/room 始终是**有效区域**，设置房间弹窗据此
+        # 预选当前房间。子设备无独立区域时它是父设备的有效区域（v2.9.3 P1-1）。
+        "area_id": str(area_id or ""),
+        # 新增字段：true 表示上面的 area_id/room 来自父设备继承，而非子设备自身
+        # 的 area_id；主设备（以及旧 HA）恒为 false。前端可据此做仅展示提示，
+        # 写回仍只写子设备自己的 area_id。
+        "area_inherited": bool(getattr(device, "area_inherited", False)),
         "domain": kind,
         "type_label": _HA_TYPE_LABELS.get(kind, "设备"),
         "model": model if isinstance(model, str) else "",
@@ -1285,25 +1292,50 @@ def _iter_child_devices(device_registry) -> list:
         return []
 
 
+def _ha_effective_area_id(device, parent):
+    """返回 ``(有效 area_id, 是否从父设备继承)``，对齐 HA 2026.12 规则。
+
+    HA 的 ``async_get_effective_area_id()``：设备自身 ``area_id`` 非 None 时
+    以自身为准；否则**仅子设备**回落父设备的 ``area_id``。主设备没有父设备，
+    旧 HA/测试替身也没有子设备，因此行为保持不变。父设备同样未分房时有效区域
+    仍是空（面板显示"未分配"），不会伪造一个房间。
+    """
+    own_area = getattr(device, "area_id", None)
+    if own_area is not None:
+        return own_area, False
+    parent_area = (
+        getattr(parent, "area_id", None) if parent is not None else None
+    )
+    if parent_area is not None:
+        return parent_area, bool(parent_area)
+    return own_area, False
+
+
 class _ChildDeviceView:
     """子设备的展示面：自身身份字段 + 从父设备借来的厂商/型号。
 
     子设备没有 `manufacturer` / `model` / `entry_type`（这些只在 `DeviceEntry` 上），
     直接访问会走 HA 的兼容垫片并打弃用告警；面板要的是"这台设备长什么样"，
     所以展示性字段从父设备借，身份字段（id/name/area/disabled）用自己的。
+
+    v2.9.3（P1-1）：HA 2026.12 的 ``ChildDeviceEntry`` 自身没有 ``area_id`` 时
+    由 ``async_get_effective_area_id()`` 继承父设备区域。这里在视图层就按同一
+    规则算出**有效区域**并放进 ``area_id``，另用 ``area_inherited`` 标明来源：
+    总览的 ``room``/``area_id`` 因此不再把它显示成"未分配"，房间选择弹窗也能
+    预选到实际所在房间；父设备区域变更后下一次构建自然得到新值。
     """
 
     __slots__ = (
         "id", "name", "name_by_user", "area_id", "disabled_by", "entry_type",
         "manufacturer", "model", "via_device_id", "identifiers",
-        "parent_device_id",
+        "parent_device_id", "area_inherited",
     )
 
     def __init__(self, device, parent) -> None:
         self.id = getattr(device, "id", None)
         self.name = getattr(device, "name", None)
         self.name_by_user = getattr(device, "name_by_user", None)
-        self.area_id = getattr(device, "area_id", None)
+        self.area_id, self.area_inherited = _ha_effective_area_id(device, parent)
         self.disabled_by = getattr(device, "disabled_by", None)
         self.parent_device_id = getattr(device, "parent_device_id", None)
         self.entry_type = None

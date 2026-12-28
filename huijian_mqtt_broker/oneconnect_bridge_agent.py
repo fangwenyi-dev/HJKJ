@@ -56,6 +56,11 @@ MAX_CHILDREN_PER_GATEWAY = 64
 # mapping.yaml 里手工写的条目（包括默认示例灯泡）原样保留。
 MANAGED_KEY_PREFIX = "huijian_opener_"
 
+# 映射身份索引（助手侧 sidecar）。mapping.yaml 由 Bridge 读取，格式不能动；
+# 重命名后的反向查找只保存在助手 data_dir，不写入 Bridge 映射文件。
+IDENTITY_INDEX_FILENAME = "oneconnect_bridge_identity.json"
+IDENTITY_INDEX_VERSION = 1
+
 # 可选物模型。9MY5 是华为为 Home Assistant 构建的专属物模型：注册字段由
 # Bridge 用固定默认值补齐（subProdId=00 / manu=002 / protType=6 / setupType=0），
 # 面板也只有 leftAction + opener 两个服务，是与 Home Assistant 对齐的形态。
@@ -610,6 +615,91 @@ def _ha_device_block_reason(device: dict[str, Any]) -> str:
     return ""
 
 
+def _identity_from_registry_entity(entity: dict[str, Any]) -> dict[str, Any] | None:
+    """从 HA 实体注册表条目提取稳定身份（entity_id 是其中会变的一项）。"""
+
+    entity_id = str(entity.get("entity_id") or "")
+    if not entity_id or "." not in entity_id:
+        return None
+    return {
+        "entity_id": entity_id,
+        "domain": entity_id.split(".", 1)[0],
+        "platform": str(entity.get("platform") or ""),
+        "unique_id": str(entity.get("unique_id") or ""),
+        "device_id": str(entity.get("device_id") or ""),
+    }
+
+
+def _identity_from_overview_device(device: dict[str, Any]) -> dict[str, Any] | None:
+    """ha_overview 没带 unique_id 时的兜底身份；至少保留 device_id。"""
+
+    entity_id = str(device.get("entity_id") or "")
+    if not entity_id or "." not in entity_id:
+        return None
+    return {
+        "entity_id": entity_id,
+        "domain": str(device.get("domain") or entity_id.split(".", 1)[0]),
+        "platform": "",
+        "unique_id": "",
+        "device_id": str(device.get("device_id") or ""),
+    }
+
+
+def _identity_has_stable_key(identity: dict[str, Any]) -> bool:
+    platform = str(identity.get("platform") or "")
+    unique_id = str(identity.get("unique_id") or "")
+    return bool((platform and unique_id) or str(identity.get("device_id") or ""))
+
+
+def _resolve_identity_entity_id(
+    identity: dict[str, Any],
+    registry: list[dict[str, Any]],
+    registry_by_id: dict[str, dict[str, Any]],
+) -> str | None:
+    """按稳定身份反查当前 entity_id；找不到（被删/身份失效）返回 None。"""
+
+    if not isinstance(identity, dict):
+        return None
+    platform = str(identity.get("platform") or "")
+    unique_id = str(identity.get("unique_id") or "")
+    if platform and unique_id:
+        for entry in registry:
+            if entry.get("platform") != platform:
+                continue
+            if str(entry.get("unique_id") or "") != unique_id:
+                continue
+            entity_id = str(entry.get("entity_id") or "")
+            return entity_id or None
+        return None
+    device_id = str(identity.get("device_id") or "")
+    domain = str(identity.get("domain") or "")
+    if device_id and domain:
+        for entry in registry:
+            if str(entry.get("device_id") or "") != device_id:
+                continue
+            entity_id = str(entry.get("entity_id") or "")
+            if entity_id.startswith(domain + "."):
+                return entity_id or None
+        return None
+    original = str(identity.get("entity_id") or "")
+    if original and original in registry_by_id:
+        return original
+    return None
+
+
+def _related_entity_suffix_for_sid(sid: str) -> str | None:
+    """2OY9 关联服务 sid -> HA 实体 unique_id 后缀（speed/strength/battery）。"""
+
+    for spec in PRODUCT_MODELS.values():
+        for related in spec.get("related_services") or []:
+            if str(related.get("sid") or "") != sid:
+                continue
+            entity_key = str(related.get("entity_key") or "")
+            if entity_key.endswith("_entity_id"):
+                return entity_key[: -len("_entity_id")]
+    return None
+
+
 # ---------------------------------------------------------------------------
 # HA Core REST 小客户端
 # ---------------------------------------------------------------------------
@@ -797,6 +887,375 @@ class OneConnectAgent:
             return version_file.read_text(encoding="utf-8").strip()
         except OSError:
             return ""
+
+    # ---- 映射身份索引（sidecar，不动 Bridge 的 mapping.yaml 格式） ---------
+
+    def _identity_index_path(self) -> Path:
+        return self.data_dir / IDENTITY_INDEX_FILENAME
+
+    def _empty_identity_index(self) -> dict[str, Any]:
+        return {"version": IDENTITY_INDEX_VERSION, "gateways": {}}
+
+    def _load_identity_index(self) -> dict[str, Any]:
+        path = self._identity_index_path()
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return self._empty_identity_index()
+        if not isinstance(value, dict):
+            return self._empty_identity_index()
+        raw_gateways = value.get("gateways")
+        if not isinstance(raw_gateways, dict):
+            return self._empty_identity_index()
+        gateways: dict[str, Any] = {}
+        for serial, children in raw_gateways.items():
+            if not isinstance(children, dict):
+                continue
+            clean_children: dict[str, Any] = {}
+            for key, entry in children.items():
+                if not isinstance(entry, dict):
+                    continue
+                raw_entities = entry.get("entities")
+                if not isinstance(raw_entities, dict):
+                    continue
+                entities = {
+                    str(entity_id): dict(identity)
+                    for entity_id, identity in raw_entities.items()
+                    if isinstance(identity, dict)
+                }
+                if not entities:
+                    continue
+                clean_children[str(key)] = {"entities": entities}
+            if clean_children:
+                gateways[str(serial)] = clean_children
+        return {"version": IDENTITY_INDEX_VERSION, "gateways": gateways}
+
+    def _save_identity_index(self, index: dict[str, Any]) -> None:
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(
+                self._identity_index_path(),
+                json.dumps(index, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                0o600,
+            )
+        except OSError:
+            # 身份索引只是兼容/防重复映射的辅助数据；写失败不能让已落盘的
+            # mapping.yaml 回滚，但必须留痕，下一次读取还能靠 entity_id 降级。
+            LOGGER.warning("写入 OneConnect 映射身份索引失败（不影响本次映射）", exc_info=True)
+
+    def _merge_identity_entries(
+        self, serial: str, updates: dict[str, dict[str, Any]]
+    ) -> None:
+        if not serial or not updates:
+            return
+        with self._lock:
+            index = self._load_identity_index()
+            gateways = index.setdefault("gateways", {})
+            children = gateways.get(serial)
+            if not isinstance(children, dict):
+                children = {}
+                gateways[serial] = children
+            changed = False
+            for key, entities in updates.items():
+                if not isinstance(entities, dict) or not entities:
+                    continue
+                entry = children.get(key)
+                if not isinstance(entry, dict):
+                    entry = {}
+                existing = entry.get("entities")
+                merged = dict(existing) if isinstance(existing, dict) else {}
+                for mapped_entity_id, identity in entities.items():
+                    if not isinstance(identity, dict):
+                        continue
+                    previous = merged.get(mapped_entity_id)
+                    if isinstance(previous, dict) and (
+                        _identity_has_stable_key(previous)
+                        or not _identity_has_stable_key(identity)
+                    ):
+                        continue
+                    merged[str(mapped_entity_id)] = dict(identity)
+                    changed = True
+                if merged:
+                    entry["entities"] = merged
+                    children[str(key)] = entry
+            if changed:
+                self._save_identity_index(index)
+
+    def _remove_identity_entry(self, serial: str, key: str) -> None:
+        if not serial or not key:
+            return
+        with self._lock:
+            index = self._load_identity_index()
+            gateways = index.get("gateways")
+            if not isinstance(gateways, dict):
+                return
+            children = gateways.get(serial)
+            if not isinstance(children, dict) or key not in children:
+                return
+            del children[key]
+            if not children:
+                gateways.pop(serial, None)
+            self._save_identity_index(index)
+
+    def _opener_base_for_child(
+        self, child_key: str, registry: list[dict[str, Any]]
+    ) -> str | None:
+        """由 child_key 的 device_sn 找到当前慧尖 cover 的 unique_id 前缀。"""
+
+        if not child_key.startswith(MANAGED_KEY_PREFIX):
+            return None
+        for entity in registry:
+            if entity.get("platform") != WINDOW_DOMAIN:
+                continue
+            unique_id = str(entity.get("unique_id") or "")
+            if not unique_id.endswith("_cover"):
+                continue
+            base = unique_id[: -len("_cover")]
+            _gateway_sn, separator, device_sn = base.rpartition("_")
+            if separator and _managed_child_key_matches_device(child_key, device_sn):
+                return base
+        return None
+
+    def _collect_child_identities(
+        self,
+        child: dict[str, Any],
+        registry: list[dict[str, Any]],
+        registry_by_id: dict[str, dict[str, Any]],
+        stored_entities: dict[str, Any],
+    ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        """收集一个 child 各绑定实体的身份；返回 (全部已知, 本次新推断)。"""
+
+        bindings = child.get("bindings") if isinstance(child.get("bindings"), list) else []
+        raw_entities = [
+            str(item)
+            for item in (child.get("entities") or [])
+            if isinstance(item, str) and item
+        ]
+        identities: dict[str, dict[str, Any]] = {}
+        inferred: dict[str, dict[str, Any]] = {}
+        opener_base = self._opener_base_for_child(str(child.get("key") or ""), registry)
+        for raw_entity_id in raw_entities:
+            stored = stored_entities.get(raw_entity_id)
+            if isinstance(stored, dict):
+                identities[raw_entity_id] = stored
+                continue
+            registry_entry = registry_by_id.get(raw_entity_id)
+            if registry_entry is not None:
+                identity = _identity_from_registry_entity(registry_entry)
+                if identity is not None:
+                    identities[raw_entity_id] = identity
+                    inferred[raw_entity_id] = identity
+                    continue
+            if not opener_base:
+                continue
+            # 旧映射没有 sidecar：绑定里的旧 entity_id 已不在注册表。对慧尖
+            # 设备可按 device_sn + 服务 sid 推导当前 unique_id（含 2OY9 的
+            # switchSpeed/torque/battery），从而在升级后也能发现过期绑定。
+            sids: list[str] = []
+            for binding in bindings:
+                if not isinstance(binding, dict):
+                    continue
+                if raw_entity_id not in (binding.get("entities") or []):
+                    continue
+                sid = str(binding.get("sid") or "")
+                if sid and sid not in sids:
+                    sids.append(sid)
+            targets: list[str] = []
+            for sid in sids:
+                suffix = _related_entity_suffix_for_sid(sid)
+                target = f"{opener_base}_{suffix}" if suffix else f"{opener_base}_cover"
+                if target not in targets:
+                    targets.append(target)
+            if not targets:
+                targets.append(f"{opener_base}_cover")
+            for target in targets:
+                for candidate in registry:
+                    if candidate.get("platform") != WINDOW_DOMAIN:
+                        continue
+                    if str(candidate.get("unique_id") or "") != target:
+                        continue
+                    identity = _identity_from_registry_entity(candidate)
+                    if identity is not None:
+                        identities[raw_entity_id] = identity
+                        inferred[raw_entity_id] = identity
+                    break
+                if raw_entity_id in identities:
+                    break
+        return identities, inferred
+
+    def _decorate_child_identities(
+        self,
+        child: dict[str, Any],
+        registry: list[dict[str, Any]],
+        registry_by_id: dict[str, dict[str, Any]],
+        stored_entities: dict[str, Any],
+    ) -> None:
+        """把当前 entity_id 与过期明细挂到 child 上（只读，不写映射文件）。"""
+
+        identities, _inferred = self._collect_child_identities(
+            child, registry, registry_by_id, stored_entities
+        )
+        raw_entities = [
+            str(item)
+            for item in (child.get("entities") or [])
+            if isinstance(item, str) and item
+        ]
+        bindings = child.get("bindings") if isinstance(child.get("bindings"), list) else []
+        resolved: list[str] = []
+        stale: list[dict[str, Any]] = []
+        seen: set[tuple[str, str, str | None]] = set()
+        registry_available = bool(registry)
+        for raw_entity_id in raw_entities:
+            identity = identities.get(raw_entity_id)
+            if not isinstance(identity, dict):
+                continue
+            current = (
+                _resolve_identity_entity_id(identity, registry, registry_by_id)
+                if registry_available
+                else None
+            )
+            if current and current not in resolved:
+                resolved.append(current)
+            if not registry_available:
+                continue
+            if not _identity_has_stable_key(identity):
+                continue
+            if current == raw_entity_id:
+                continue
+            matched_sids: list[str] = []
+            for binding in bindings:
+                if not isinstance(binding, dict):
+                    continue
+                if raw_entity_id not in (binding.get("entities") or []):
+                    continue
+                matched_sids.append(str(binding.get("sid") or ""))
+            for sid in matched_sids or [""]:
+                marker = (sid, raw_entity_id, current)
+                if marker in seen:
+                    continue
+                seen.add(marker)
+                stale.append(
+                    {
+                        "sid": sid,
+                        "mapped_entity_id": raw_entity_id,
+                        "current_entity_id": current,
+                    }
+                )
+        child["resolved_entities"] = resolved
+        child["stale"] = bool(stale)
+        child["stale_bindings"] = stale
+
+    def _identities_for_plan(
+        self,
+        key: str,
+        plan: dict[str, Any],
+        registry: list[dict[str, Any]],
+        registry_by_id: dict[str, dict[str, Any]],
+    ) -> dict[str, dict[str, Any]]:
+        child_plan = plan.get("child") if isinstance(plan.get("child"), dict) else plan
+        product = (
+            child_plan.get("product") if isinstance(child_plan.get("product"), dict) else {}
+        )
+        bindings = (
+            child_plan.get("bindings") if isinstance(child_plan.get("bindings"), list) else []
+        )
+        entities: list[str] = []
+        bindings_payload: list[dict[str, Any]] = []
+        for binding in bindings:
+            if not isinstance(binding, dict):
+                continue
+            raw_entities = binding.get("entities")
+            if not isinstance(raw_entities, list):
+                continue
+            ids = [str(item) for item in raw_entities if isinstance(item, str) and item]
+            for entity_id in ids:
+                if entity_id not in entities:
+                    entities.append(entity_id)
+            bindings_payload.append({"sid": str(binding.get("sid") or ""), "entities": ids})
+        child = {
+            "key": key,
+            "product_id": str(product.get("prod_id") or ""),
+            "entities": entities,
+            "bindings": bindings_payload,
+        }
+        identities, _inferred = self._collect_child_identities(
+            child, registry, registry_by_id, {}
+        )
+        fallback = plan.get("fallback_identity") or child_plan.get("fallback_identity")
+        if isinstance(fallback, dict):
+            for entity_id in entities:
+                if entity_id not in identities:
+                    identity = dict(fallback)
+                    identity["entity_id"] = entity_id
+                    identities[entity_id] = identity
+        return identities
+
+    def _merge_plan_identities(
+        self,
+        gateway_serial: str,
+        key_plans: list[tuple[str, dict[str, Any]]],
+        snapshot: dict[str, Any],
+    ) -> None:
+        registry = snapshot.get("registry") or []
+        registry_by_id = {
+            str(entry.get("entity_id") or ""): entry
+            for entry in registry
+            if isinstance(entry, dict) and entry.get("entity_id")
+        }
+        updates: dict[str, dict[str, Any]] = {}
+        for key, plan in key_plans:
+            identities = self._identities_for_plan(
+                key, plan, registry, registry_by_id
+            )
+            if identities:
+                updates[key] = identities
+        if updates:
+            self._merge_identity_entries(gateway_serial, updates)
+
+    def _backfill_identity_index(self, snapshot: dict[str, Any]) -> None:
+        """把旧版本写入的映射按当前注册表/device_sn 补记身份，便于后续改名识别。"""
+
+        registry = snapshot.get("registry") or []
+        if not registry:
+            return
+        registry_by_id = {
+            str(entry.get("entity_id") or ""): entry
+            for entry in registry
+            if isinstance(entry, dict) and entry.get("entity_id")
+        }
+        index = snapshot.get("identity_index")
+        gateways_index = (
+            index.get("gateways") if isinstance(index, dict) else {}
+        )
+        if not isinstance(gateways_index, dict):
+            gateways_index = {}
+        updates: dict[str, dict[str, dict[str, Any]]] = {}
+        for gateway in snapshot.get("gateways") or []:
+            serial = str(gateway.get("serial") or "")
+            if not serial:
+                continue
+            stored_gateway = gateways_index.get(serial)
+            if not isinstance(stored_gateway, dict):
+                stored_gateway = {}
+            for child in gateway.get("children") or []:
+                if not isinstance(child, dict):
+                    continue
+                key = str(child.get("key") or "")
+                if not key:
+                    continue
+                entry = stored_gateway.get(key)
+                stored_entities = (
+                    entry.get("entities")
+                    if isinstance(entry, dict) and isinstance(entry.get("entities"), dict)
+                    else {}
+                )
+                _identities, inferred = self._collect_child_identities(
+                    child, registry, registry_by_id, stored_entities
+                )
+                if inferred:
+                    updates.setdefault(serial, {})[key] = inferred
+        for serial, children_updates in updates.items():
+            self._merge_identity_entries(serial, children_updates)
 
     # ---- Bridge 安装状态 -------------------------------------------------
 
@@ -1189,6 +1648,7 @@ class OneConnectAgent:
     def _gateway_payload(
         self, entry: dict[str, Any], registry: list[dict[str, Any]],
         states: dict[str, dict[str, Any]],
+        identity_index: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         serial = entry["serial"]
         store_dir = self.config_dir / ".storage" / BRIDGE_DOMAIN / "gateways" / serial
@@ -1246,6 +1706,21 @@ class OneConnectAgent:
         result["mapping_ready"] = True
         if data.get("enabled") is not True:
             result["mapping_error"] = "mapping.yaml 当前为停用状态（enabled: false），重载不会生效"
+        identity_gateways = (
+            identity_index.get("gateways") if isinstance(identity_index, dict) else {}
+        )
+        stored_children = (
+            identity_gateways.get(serial)
+            if isinstance(identity_gateways, dict)
+            else {}
+        )
+        if not isinstance(stored_children, dict):
+            stored_children = {}
+        registry_by_id = {
+            str(entity.get("entity_id") or ""): entity
+            for entity in registry
+            if isinstance(entity, dict) and entity.get("entity_id")
+        }
         children: list[dict[str, Any]] = []
         mapped: set[str] = set()
         for key, child in data["children"].items():
@@ -1253,6 +1728,7 @@ class OneConnectAgent:
                 continue
             product = child.get("product") if isinstance(child.get("product"), dict) else {}
             entities: list[str] = []
+            bindings_payload: list[dict[str, Any]] = []
             bindings = child.get("bindings")
             if isinstance(bindings, list):
                 for binding in bindings:
@@ -1260,18 +1736,32 @@ class OneConnectAgent:
                         continue
                     raw_entities = binding.get("entities")
                     if isinstance(raw_entities, list):
-                        entities.extend(str(e) for e in raw_entities if isinstance(e, str))
+                        ids = [str(e) for e in raw_entities if isinstance(e, str)]
+                        entities.extend(ids)
+                        bindings_payload.append(
+                            {"sid": str(binding.get("sid") or ""), "entities": ids}
+                        )
             deduped = list(dict.fromkeys(entities))
             mapped.update(deduped)
-            children.append(
-                {
-                    "key": str(key),
-                    "product_id": str(product.get("prod_id") or ""),
-                    "friendly_name": str(product.get("friendly_name") or ""),
-                    "entities": deduped,
-                    "managed": str(key).startswith("huijian_"),
-                }
+            child_payload = {
+                "key": str(key),
+                "product_id": str(product.get("prod_id") or ""),
+                "friendly_name": str(product.get("friendly_name") or ""),
+                "entities": deduped,
+                "bindings": bindings_payload,
+                "managed": str(key).startswith("huijian_"),
+            }
+            stored_entry = stored_children.get(key)
+            stored_entities = (
+                stored_entry.get("entities")
+                if isinstance(stored_entry, dict)
+                and isinstance(stored_entry.get("entities"), dict)
+                else {}
             )
+            self._decorate_child_identities(
+                child_payload, registry, registry_by_id, stored_entities
+            )
+            children.append(child_payload)
         result["children"] = children
         result["mapped_entities"] = sorted(mapped)
         return result
@@ -1297,7 +1787,11 @@ class OneConnectAgent:
         except AgentError as exc:
             entries = []
             registry_error = registry_error or exc.message
-        gateways = [self._gateway_payload(entry, registry, states) for entry in entries]
+        identity_index = self._load_identity_index()
+        gateways = [
+            self._gateway_payload(entry, registry, states, identity_index)
+            for entry in entries
+        ]
         return {
             "registry": registry,
             "states": states,
@@ -1306,6 +1800,7 @@ class OneConnectAgent:
             "version": version,
             "version_ok": version_is_supported(version),
             "gateways": gateways,
+            "identity_index": identity_index,
         }
 
     def _openers_from(
@@ -1315,15 +1810,27 @@ class OneConnectAgent:
         mapped: dict[str, list[dict[str, Any]]] = {}
         for gateway in gateways:
             for child in gateway.get("children", []):
-                for entity_id in child.get("entities", []):
-                    mapped.setdefault(entity_id, []).append(
-                        {
-                            "entry_id": gateway["entry_id"],
-                            "serial": gateway["serial"],
-                            "key": child["key"],
-                            "product_id": child.get("product_id") or "",
-                        }
-                    )
+                entry = {
+                    "entry_id": gateway["entry_id"],
+                    "serial": gateway["serial"],
+                    "key": child["key"],
+                    "product_id": child.get("product_id") or "",
+                    "stale": bool(child.get("stale")),
+                    "stale_bindings": child.get("stale_bindings") or [],
+                }
+                for entity_id in list(child.get("entities", [])) + list(
+                    child.get("resolved_entities", [])
+                ):
+                    if not isinstance(entity_id, str) or not entity_id:
+                        continue
+                    bucket = mapped.setdefault(entity_id, [])
+                    if any(
+                        existing.get("entry_id") == entry["entry_id"]
+                        and existing.get("key") == entry["key"]
+                        for existing in bucket
+                    ):
+                        continue
+                    bucket.append(dict(entry))
         items: list[dict[str, Any]] = []
         by_unique_id = {
             str(entry.get("unique_id") or ""): entry
@@ -1397,6 +1904,8 @@ class OneConnectAgent:
                             "serial": gateway["serial"],
                             "key": child_key,
                             "product_id": child.get("product_id") or "",
+                            "stale": bool(child.get("stale")),
+                            "stale_bindings": child.get("stale_bindings") or [],
                         }
                     )
             items.append(
@@ -1416,6 +1925,9 @@ class OneConnectAgent:
                     "battery_entity_id": battery_entity_id,
                     "status_entity_id": status_entity_id,
                     "mapped": item_mapped,
+                    "mapping_stale": any(
+                        bool(existing.get("stale")) for existing in item_mapped
+                    ),
                 }
             )
         return items
@@ -1510,6 +2022,9 @@ class OneConnectAgent:
 
     def openers(self) -> dict[str, Any]:
         snapshot = self._snapshot()
+        if self.is_enabled():
+            # 只读 GET 仍可被直接调用；功能关闭时坚持“开启前不写文件”。
+            self._backfill_identity_index(snapshot)
         items = self._openers_from(snapshot["registry"], snapshot["states"], snapshot["gateways"])
         return {
             "ok": True,
@@ -1610,6 +2125,7 @@ class OneConnectAgent:
 
             new_children: dict[str, Any] = {}
             new_order: list[str] = []
+            new_plan_pairs: list[tuple[str, dict[str, Any]]] = []
             for entity_id in requested:
                 item = allowed[entity_id]
                 key = managed_child_key(item["device_sn"])
@@ -1630,6 +2146,7 @@ class OneConnectAgent:
                 except ValueError as exc:
                     raise AgentError(str(exc), 400, "plan_invalid") from exc
                 new_order.append(key)
+                new_plan_pairs.append((key, new_children[key]))
             if len(children) + len(new_children) > MAX_CHILDREN_PER_GATEWAY:
                 raise AgentError(
                     f"父网关最多 {MAX_CHILDREN_PER_GATEWAY} 个子设备，当前已有 {len(children)} 个，"
@@ -1700,6 +2217,8 @@ class OneConnectAgent:
             LOGGER.info(
                 "已写入 %d 个子设备到 %s（备份 %s）", len(new_order), mapping_path, backup.name
             )
+            self._backfill_identity_index(snapshot)
+            self._merge_plan_identities(entry["serial"], new_plan_pairs, snapshot)
 
             # 调 Bridge 的「重载子设备配置」按钮；重载注册是异步/需要云端往返的，
             # 所以再轮询 children/<key>/material.json 来确认云端是否真的受理。
@@ -1798,21 +2317,37 @@ class OneConnectAgent:
         mapped: dict[str, list[dict[str, Any]]] = {}
         for gateway in gateways:
             for child in gateway.get("children", []):
-                for entity_id in child.get("entities", []):
-                    mapped.setdefault(entity_id, []).append(
-                        {
-                            "entry_id": gateway["entry_id"],
-                            "serial": gateway["serial"],
-                            "key": child["key"],
-                            "product_id": child.get("product_id") or "",
-                        }
-                    )
+                entry = {
+                    "entry_id": gateway["entry_id"],
+                    "serial": gateway["serial"],
+                    "key": child["key"],
+                    "product_id": child.get("product_id") or "",
+                    "stale": bool(child.get("stale")),
+                    "stale_bindings": child.get("stale_bindings") or [],
+                }
+                # 同时索引映射里写入的旧 entity_id 与按稳定身份反查到的当前
+                # entity_id：HA 改名后新 ID 也命中旧映射，避免重复新增。
+                for entity_id in list(child.get("entities", [])) + list(
+                    child.get("resolved_entities", [])
+                ):
+                    if not isinstance(entity_id, str) or not entity_id:
+                        continue
+                    bucket = mapped.setdefault(entity_id, [])
+                    if any(
+                        existing.get("entry_id") == entry["entry_id"]
+                        and existing.get("key") == entry["key"]
+                        for existing in bucket
+                    ):
+                        continue
+                    bucket.append(dict(entry))
         return mapped
 
     def ha_devices(self) -> dict[str, Any]:
         """列出全屋目录里可走 Huawei HA 专属物模型的非开窗器设备。"""
 
         snapshot = self._snapshot()
+        if self.is_enabled():
+            self._backfill_identity_index(snapshot)
         mapped = self._mapped_index(snapshot["gateways"])
         devices = self._ha_overview_devices()
         items: list[dict[str, Any]] = []
@@ -1836,6 +2371,7 @@ class OneConnectAgent:
                 continue
             template = {"light": "9MU7", "climate": "9MXO", "switch": "9MTX"}[domain]
             template_label = {"9MU7": "智控灯泡", "9MXO": "智控空调", "9MTX": "智控断路器"}[template]
+            item_mapped = mapped.get(entity_id, [])
             items.append(
                 {
                     "entity_id": entity_id,
@@ -1848,7 +2384,10 @@ class OneConnectAgent:
                     "online": bool(device.get("online")),
                     "state": str(device.get("mode") or device.get("on") or ""),
                     "warning": "",
-                    "mapped": mapped.get(entity_id, []),
+                    "mapped": item_mapped,
+                    "mapping_stale": any(
+                        bool(existing.get("stale")) for existing in item_mapped
+                    ),
                 }
             )
         return {
@@ -1906,6 +2445,7 @@ class OneConnectAgent:
                         "entity_id": entity_id,
                         "name": _ha_friendly_name(device),
                         "template": template,
+                        "fallback_identity": _identity_from_overview_device(device),
                     }
                 )
                 templates[entity_id] = template
@@ -2026,6 +2566,10 @@ class OneConnectAgent:
                 except OSError:
                     LOGGER.exception("还原 mapping.yaml 失败，备份在 %s", backup)
                 raise
+
+            # mapping.yaml 已确认删除该子设备：sidecar 里的身份也一并清掉，
+            # 否则以后重新添加时会被旧身份误判。
+            self._remove_identity_entry(entry["serial"], child_key)
 
             reload_entity_id = None
             for gateway in snapshot["gateways"]:
@@ -2162,6 +2706,7 @@ class OneConnectAgent:
             new_children: dict[str, Any] = {}
             added: list[dict[str, Any]] = []
             new_order: list[str] = []
+            key_plan_pairs: list[tuple[str, dict[str, Any]]] = []
             for plan in plans:
                 base_key = str(plan["base_key"])
                 key = base_key
@@ -2171,6 +2716,7 @@ class OneConnectAgent:
                     key = f"{base_key}_{suffix}"
                 new_children[key] = plan["child"]
                 new_order.append(key)
+                key_plan_pairs.append((key, plan))
                 item: dict[str, Any] = {
                     "key": key,
                     "entity_id": plan["entity_id"],
@@ -2242,6 +2788,8 @@ class OneConnectAgent:
             LOGGER.info(
                 "已写入 %d 个子设备到 %s（备份 %s）", len(new_order), mapping_path, backup.name
             )
+            self._backfill_identity_index(snapshot)
+            self._merge_plan_identities(entry["serial"], key_plan_pairs, snapshot)
             reload_entity_id = None
             for gateway in snapshot["gateways"]:
                 if gateway["entry_id"] == entry_id:

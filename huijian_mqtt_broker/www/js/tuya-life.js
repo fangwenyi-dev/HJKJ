@@ -35,6 +35,9 @@
         integrationQr: '',
         integrationQrAvailable: false,
         integrationPlaceholders: null,
+        integrationResumed: false,
+        integrationReplaced: false,
+        integrationReplacedExpired: false,
         justInstalled: false,
         lastFocus: null,
         initialized: false,
@@ -84,8 +87,11 @@
         }
         try {
             var response = await fetch(apiBase() + path, init);
+            var text = await response.text();
             var data = null;
-            try { data = await response.json(); } catch (e) { data = null; }
+            if (text) {
+                try { data = JSON.parse(text); } catch (e) { data = null; }
+            }
             if (!response.ok) {
                 var message = (data && (data.error || data.message)) || ('请求失败（HTTP ' + response.status + '）');
                 var error = new Error(message);
@@ -93,7 +99,14 @@
                 error.code = data && data.code;
                 throw error;
             }
-            return data || { ok: true };
+            // 2xx 也不等于成功：反代/SSO/维护页常返回 200 HTML。以前 JSON
+            // 解析失败被吞掉，data || {ok:true} 会把整页的写操作也伪装成
+            // 成功。所有本地助手接口成功时都必须返回带 ok:true 的 JSON 对象。
+            if (!data || typeof data !== 'object' || Array.isArray(data) || data.ok !== true) {
+                throw new Error('助手返回异常（HTTP ' + response.status +
+                    '）：响应不是预期的 JSON 成功数据，可能被登录页/反向代理拦截，请稍后重试');
+            }
+            return data;
         } catch (e) {
             if (e && e.name === 'AbortError') {
                 throw new Error('请求超时，请稍后再试');
@@ -112,6 +125,12 @@
         render();
         try {
             var status = await request('status', { timeout: 60000 });
+            // request 已保证是 ok:true 的 JSON；这里再校验本页依赖的字段，
+            // 避免缺少 ha_version_ok 时被误显示成“HA 版本不支持”。
+            if (!status || typeof status.ha_version_ok !== 'boolean' ||
+                !status.bridge || typeof status.bridge !== 'object') {
+                throw new Error('助手返回的状态数据缺少必要字段（HA 版本或桥接状态），请检查反向代理/登录页后重试');
+            }
             S.status = status;
             var bridge = status.bridge || {};
             var entries = bridge.entries || [];
@@ -120,7 +139,11 @@
             S.restartNotice = restartNoticeText(bridge.restart_pending);
             if (status.ha_version_ok && bridge.installed && entries.length) {
                 try {
-                    S.openers = await request('openers', { timeout: 60000 });
+                    var openers = await request('openers', { timeout: 60000 });
+                    if (!openers || !Array.isArray(openers.items)) {
+                        throw new Error('助手返回的开窗器数据格式异常（缺少 items 列表），请稍后重试');
+                    }
+                    S.openers = openers;
                     S.openersError = null;
                 } catch (e) {
                     S.openers = null;
@@ -225,6 +248,9 @@
            S.integrationQr = '';
            S.integrationQrAvailable = false;
            S.integrationPlaceholders = null;
+           S.integrationResumed = false;
+           S.integrationReplaced = false;
+           S.integrationReplacedExpired = false;
        }
 
        function handleFlowExpired(e) {
@@ -253,12 +279,18 @@
         render();
         renderModal();
         try {
-            // 后端 start 最坏 ~55s（版本 10s + handlers 15s + POST 30s），
-            // 这里留 10s 余量；仍小于 nginx proxy_read_timeout 150s。
-            var result = await request('integration/flow/start', { method: 'POST', body: {}, timeout: 65000 });
+            // 后端 start 最坏 ~80s（版本 10s + handlers 15s + 旧 flow GET 15s
+            // + 清理 DELETE 10s + POST 30s），这里留 20s 余量；仍小于 nginx
+            // proxy_read_timeout 150s。
+            var result = await request('integration/flow/start', { method: 'POST', body: {}, timeout: 100000 });
             S.integrationFlow = result.flow_id || '';
             S.integrationStep = result.step === 'bind_gateway' ? 'bind_gateway' : 'api_key';
             S.integrationPlaceholders = result.placeholders || null;
+            S.integrationResumed = !!result.resumed;
+            S.integrationReplaced = !!result.replaced;
+            S.integrationReplacedExpired = !!result.replaced_expired;
+            S.integrationQr = result.qr_code || '';
+            S.integrationQrAvailable = !!result.qr_available;
         } catch (e) {
             S.modalError = e.message || String(e);
         } finally {
@@ -479,6 +511,7 @@
                         ? '点下方按钮在本页完成集成添加、API Key 提交和二维码绑定；完成后会自动刷新。'
                         : '重启 Home Assistant 前，「一键添加集成」会返回 Invalid handler specified；请先完成重启并刷新本页。') + '</p>' +
                 notReady +
+                activeFlowHintHtml() +
                 setupStepsHtml(false) +
                 '<div class="oc-btnrow">' +
                     (ready ? '<button class="btn btn-primary btn-sm" data-ty-action="add-integration"' + ((S.busy || S.loading) ? ' disabled' : '') + '>一键添加 Tuya Cloud HA Bridge 集成…</button>' : '') +
@@ -615,6 +648,37 @@
         root.innerHTML = html;
     }
 
+    // 助手侧会把活动 flow 记在 data_dir（页面刷新/关闭/多标签页后仍可定位）。
+    // 这里只读取 status 里的时间/步骤元数据做提示；不自动取消 flow——用户可能
+    // 正在切到涂鸦 App 扫码，pagehide/unload 取消会误伤正常绑定。
+    function activeFlowHintHtml() {
+        var flow = S.status && S.status.active_flow;
+        if (!flow) return '';
+        if (flow.expired) {
+            return '<p class="oc-hint">检测到上一次未完成的配置流程记录（已超过有效期）。再次点「一键添加」会先清理旧流程与临时连接，再重新创建。</p>';
+        }
+        var stepText = flow.step === 'bind_gateway' ? '扫码绑定' :
+            (flow.step === 'api_key' ? 'API Key 提交' : '进行中');
+        return '<p class="oc-hint">检测到上一次未完成的配置流程（' + esc(stepText) +
+            '步骤）。刷新或关闭页面后再次点「一键添加」会自动恢复，不会创建重复流程。</p>';
+    }
+
+    function integrationRecoveryHtml() {
+        if (S.integrationResumed) {
+            return '<div class="oc-hint" data-ty-flow="resumed">已恢复上一次未完成的配置流程，' +
+                (S.integrationStep === 'bind_gateway'
+                    ? '可直接使用下方二维码或继续提交绑定。'
+                    : '请输入 API Key 继续。') + '</div>';
+        }
+        if (S.integrationReplacedExpired) {
+            return '<div class="oc-hint" data-ty-flow="expired">上一次配置流程已超过有效期，已清理旧流程与临时连接并重新创建；请使用下方新的二维码或重新提交 API Key。</div>';
+        }
+        if (S.integrationReplaced) {
+            return '<div class="oc-hint" data-ty-flow="replaced">上一次配置流程已失效，已清理并重新创建；请使用下方新的二维码或重新提交 API Key。</div>';
+        }
+        return '';
+    }
+
     // ------------------------------------------------------------------ 弹窗
 
     function renderModal() {
@@ -633,6 +697,7 @@
         var footer = '';
         var busy = S.modalBusy;
         var errorHtml = S.modalError ? '<div class="oc-warn">' + esc(S.modalError) + '</div>' : '';
+        var recoveryHtml = integrationRecoveryHtml();
 
         if (S.modal === 'add-integration') {
             var ph = S.integrationPlaceholders || {};
@@ -659,6 +724,7 @@
                     qrHtml = '<div class="oc-warn">HA 没有通过接口返回二维码数据。请点下方「打开 HA 集成页面」在 HA 向导里扫码，再回本页点「我已扫码，提交绑定」。</div>';
                 }
                 body = '' +
+                    recoveryHtml +
                     '<p class="oc-p">涂鸦云端已创建临时虚拟网关' + (ph.device_name ? '（<b>' + esc(ph.device_name) + '</b>）' : '') + '。请按下面步骤完成绑定：</p>' +
                     qrHtml +
                     '<ol class="oc-steps">' +
@@ -672,6 +738,7 @@
                     '<button class="btn btn-primary btn-sm" data-ty-action="confirm-add-integration">我已扫码，提交绑定</button>';
             } else {
                 body = '' +
+                    recoveryHtml +
                     '<p class="oc-p">将调用 HA 的 <code>Tuya Cloud HA Bridge</code> 配置流程：先提交 API Key 创建临时虚拟网关，下一步在本页展示绑定二维码。</p>' +
                     '<label class="oc-p" for="tyApiKeyInput"><b>涂鸦 API Key</b></label>' +
                     '<input id="tyApiKeyInput" class="oc-select ty-key-input" type="password" autocomplete="off" spellcheck="false"' +

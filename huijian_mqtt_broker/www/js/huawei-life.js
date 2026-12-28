@@ -131,7 +131,15 @@
         try {
             var response = await fetch(apiBase() + path, init);
             var data = null;
-            try { data = await response.json(); } catch (e) { data = null; }
+            var parseFailed = false;
+            try {
+                data = await response.json();
+            } catch (e) {
+                // 反代/SSO/维护页可能返回 200 HTML；这时绝不能把解析失败当成
+                // 空对象成功。非 2xx 仍走下面的错误分支（可能带 JSON 错误说明）。
+                parseFailed = true;
+                data = null;
+            }
             if (!response.ok) {
                 var message = (data && (data.error || data.message)) || ('请求失败（HTTP ' + response.status + '）');
                 var error = new Error(message);
@@ -139,7 +147,16 @@
                 error.code = data && data.code;
                 throw error;
             }
-            return data || { ok: true };
+            if (parseFailed || data === null || typeof data !== 'object' ||
+                    Array.isArray(data) || typeof data.ok !== 'boolean') {
+                var protocolError = new Error(
+                    '通信异常：助手返回了无法解析或缺少必要字段的响应（HTTP ' + response.status + '），请检查反向代理/登录会话后重试'
+                );
+                protocolError.status = response.status;
+                protocolError.code = 'invalid_response';
+                throw protocolError;
+            }
+            return data;
         } catch (e) {
             if (e && e.name === 'AbortError') {
                 throw new Error('请求超时，请稍后再试');
@@ -238,6 +255,22 @@
                 ' data-child-key="' + esc(m.key) + '"' +
                 ' data-device-name="' + esc(deviceName || '') + '">删除映射</button>';
         }).join('');
+    }
+
+    function staleMappingDetails(mapped) {
+        // 后端按 entity registry 的稳定身份反查当前 entity_id；id 改过的
+        // 绑定会带 mapped_entity_id -> current_entity_id（缺失时为 null）。
+        var pairs = [];
+        (mapped || []).forEach(function (m) {
+            if (!m || !m.stale) return;
+            (m.stale_bindings || []).forEach(function (binding) {
+                var from = (binding && binding.mapped_entity_id) || '';
+                var to = (binding && binding.current_entity_id) || '实体已不存在';
+                var text = from + ' → ' + to;
+                if (pairs.indexOf(text) < 0) pairs.push(text);
+            });
+        });
+        return pairs;
     }
 
     function retiredModelsWarningHtml(children) {
@@ -416,6 +449,9 @@
             S.modalResult = result;
             S.modalBusy = false;
             toast(result.ok ? ('已接入 ' + result.added.length + ' 台开窗器') : (result.error || '映射已写入，注册待确认'), result.ok ? 'ok' : 'warn');
+            // 状态已切到配对结果，先重绘弹窗再等慢刷新；否则刷新期间仍显示
+            // “处理中/请不要关闭”，与成功 toast 矛盾。
+            renderModal();
             await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
@@ -449,6 +485,7 @@
             S.modalResult = result;
             S.modalBusy = false;
             toast(result.ok ? ('已接入 ' + result.added.length + ' 台 HA 设备') : (result.error || '映射已写入，注册待确认'), result.ok ? 'ok' : 'warn');
+            renderModal();
             await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
@@ -484,6 +521,7 @@
             S.modalError = null;
             var outcome = deleteOutcome(result, target);
             toast(outcome.message, outcome.type);
+            renderModal();
             await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
@@ -508,6 +546,7 @@
             S.modal = null;
             S.modalBusy = false;
             toast('已安装 OneConnect Bridge v' + (result.version || '') + '，请重启 Home Assistant', 'ok');
+            renderModal();
             await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
@@ -534,6 +573,7 @@
             } else {
                 toast('内置 OneConnect Bridge 与已安装副本一致，无需同步', 'ok');
             }
+            renderModal();
             await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;
@@ -591,6 +631,7 @@
             S.modal = null;
             S.modalBusy = false;
             toast('已添加 OneConnect Bridge 集成（' + (result.title || result.interface_ip || '') + '），正在等待配对 PIN…', 'ok');
+            renderModal();
             await refreshAfterWrite();
             S.modal = 'pairing';
             S.modalError = null;
@@ -793,7 +834,7 @@
         var chips = children.map(function (child) {
             var label = child.friendly_name || child.key;
             return '<span class="oc-chip' + (child.managed ? ' is-managed' : '') + '" title="' + esc(child.key) + '">' +
-                esc(label) + ' <small>' + esc(child.product_id || '') + '</small>' +
+                esc(label) + ' <small>' + esc(child.product_id || '') + (child.stale ? ' · 映射过期' : '') + '</small>' +
                 // 按 child_key 删除，不依赖当前实体是否仍可枚举：禁用/删除/
                 // 改 entity_id 的孤儿映射也必须能从父网关卡清理。
                 mappingDeleteButtonsHtml(
@@ -801,6 +842,18 @@
                 ) +
                 '</span>';
         }).join('');
+        var staleChildren = children.filter(function (child) { return child && child.stale; });
+        var staleChildWarning = staleChildren.length
+            ? '<div class="oc-warn"><b>映射已过期：</b>' + staleChildren.map(function (child) {
+                var pairs = staleMappingDetails([{
+                    stale: true,
+                    stale_bindings: child.stale_bindings || []
+                }]);
+                return esc(child.friendly_name || child.key) +
+                    (pairs.length ? '（' + esc(pairs.join('；')) + '）' : '');
+            }).join('、') +
+                '。HA 里改过 entity_id，映射仍绑定旧实体，华为 App 里对应控制会失效；请删除旧映射后按当前实体重新保存。</div>'
+            : '';
         var selector = '';
         if (entries.length > 1) {
             selector = '<label class="oc-select-row">父网关 <select class="oc-select" data-oc-change="gateway"' + (S.busy ? ' disabled' : '') + '>' +
@@ -838,6 +891,7 @@
                             '。当前无法确认是否存在 PIN，请检查 HA WebSocket/通知读取后刷新，不要反复重新生成。</div>'
                         : '') +
                     (chips ? '<div class="oc-chips">' + chips + '</div>' : '<div class="oc-hint">还没有已注册的子设备。</div>') +
+                    staleChildWarning +
                     retiredModelsWarningHtml(children) +
                     '<div class="oc-meta">映射文件：<code>' + esc(gateway.mapping_path) + '</code>' +
                         (gateway.interface_ip ? ' · 网卡 <code>' + esc(gateway.interface_ip) + '</code>' : '') + '</div>' +
@@ -910,6 +964,8 @@
         var mappedDisabled = gateway && gateway.mapping_error;
         var list = items.map(function (item) {
             var isMapped = !!(item.mapped && item.mapped.length);
+            var stalePairs = staleMappingDetails(item.mapped);
+            var isStale = isMapped && (item.mapping_stale === true || stalePairs.length > 0);
             var checked = S.selected.has(item.entity_id);
             var mappedInfo = isMapped ? item.mapped.map(function (m) {
                 return m.serial.slice(-4) + '/' + m.key;
@@ -928,7 +984,7 @@
                             '<span class="oc-device-name">' + esc(item.name) + '</span>' +
                             '<span class="oc-device-actions">' +
                                 (isMapped
-                                    ? '<span class="oc-badge is-mapped">已映射</span>'
+                                    ? '<span class="oc-badge is-mapped">' + (isStale ? '映射过期' : '已映射') + '</span>'
                                     : '<span class="oc-badge">可接入</span>') +
                                 (isMapped ? mappingDeleteButtonsHtml(item.mapped, item.name) : '') +
                             '</span>' +
@@ -939,6 +995,11 @@
                             (item.can_position ? '' : ' · 不支持百分比') +
                             (item.tilt_capable ? ' · 支持内倒' : ' · 无内倒控制') + '</span>' +
                         (isMapped ? '<span class="oc-device-meta oc-mapped-to">已写入 ' + esc(mappedInfo) + '</span>' : '') +
+                        (isStale
+                            ? '<span class="oc-device-meta oc-warn-inline">映射已过期' +
+                                (stalePairs.length ? '：' + esc(stalePairs.join('；')) : '') +
+                                '。请删除旧映射后按当前实体重新保存。</span>'
+                            : '') +
                     '</span>' +
                 rowClose;
         }).join('');
@@ -1010,9 +1071,11 @@
         var unsupported = data.unsupported || [];
         var list = items.map(function (item) {
             var isMapped = !!(item.mapped && item.mapped.length);
+            var stalePairs = staleMappingDetails(item.mapped);
+            var isStale = isMapped && (item.mapping_stale === true || stalePairs.length > 0);
             var checked = S.haSelected.has(item.entity_id);
             var mappedInfo = isMapped ? item.mapped.map(function (m) { return m.key; }).join('、') : '';
-            var badge = isMapped ? '<span class="oc-badge is-mapped">已映射</span>'
+            var badge = isMapped ? '<span class="oc-badge is-mapped">' + (isStale ? '映射过期' : '已映射') + '</span>'
                 : '<span class="oc-badge">' + esc(item.template_label) + '</span>';
             var rowTag = isMapped ? 'div' : 'label';
             var rowClose = isMapped ? '</div>' : '</label>';
@@ -1030,6 +1093,11 @@
                             (item.online ? '在线' : '离线') + ' · 模板 ' + esc(item.template + ' ' + item.template_label) + '</span>' +
                         (item.warning ? '<span class="oc-device-meta oc-warn-inline">' + esc(item.warning) + '</span>' : '') +
                         (isMapped ? '<span class="oc-device-meta oc-mapped-to">已写入 ' + esc(mappedInfo) + '</span>' : '') +
+                        (isStale
+                            ? '<span class="oc-device-meta oc-warn-inline">映射已过期' +
+                                (stalePairs.length ? '：' + esc(stalePairs.join('；')) : '') +
+                                '。请删除旧映射后按当前实体重新保存。</span>'
+                            : '') +
                     '</span>' +
                 rowClose;
         }).join('');
@@ -1452,6 +1520,7 @@
             S.modal = null;
             S.modalBusy = false;
             toast('父网关网卡已保存；HA 会自动重载该父网关', 'ok');
+            renderModal();
             await refreshAfterWrite();
         } catch (e) {
             S.modalBusy = false;

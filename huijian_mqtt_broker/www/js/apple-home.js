@@ -79,7 +79,8 @@
         try {
             var response = await fetch(apiBase() + path, init);
             var data = null;
-            try { data = await response.json(); } catch (e) { data = null; }
+            var parseError = null;
+            try { data = await response.json(); } catch (e) { parseError = e; data = null; }
             if (!response.ok) {
                 var message = (data && (data.error || data.message)) || ('请求失败（HTTP ' + response.status + '）');
                 var error = new Error(message);
@@ -87,7 +88,24 @@
                 error.code = data && data.code;
                 throw error;
             }
-            return data || { ok: true };
+            // 2xx 不等于成功：反代/SSO/维护页可能返回 200 HTML。合法返回必须是
+            // JSON 对象；绝不能再用 { ok: true } 兜底把非 JSON 当成成功。
+            if (parseError || data === null || typeof data !== 'object' || Array.isArray(data)) {
+                var protocolError = new Error(
+                    '助手返回了无效响应（HTTP ' + response.status +
+                    '）：不是预期的 JSON 对象，请确认 Home Assistant 登录状态与反向代理后重试'
+                );
+                protocolError.status = response.status;
+                protocolError.code = 'invalid_response';
+                throw protocolError;
+            }
+            if (data.ok === false) {
+                var dataError = new Error(data.error || data.message || '请求失败');
+                dataError.status = response.status;
+                dataError.code = data.code;
+                throw dataError;
+            }
+            return data;
         } catch (e) {
             if (e && e.name === 'AbortError') {
                 throw new Error('请求超时，请稍后再试');
@@ -562,7 +580,8 @@
                     step_id: S.optionStepId,
                     values: values,
                 },
-                // 后端最坏: 25+15+30+12(重载等待)+15(标签)+12(触发器探测上限) ≈ 109s。
+                // 后端最坏: 25+15+30+12(重载等待)+15(标签)+12(触发器探测上限)
+                // +3(配对通知短轮询) ≈ 112s（二维码抓取有独立 8s 预算）。
                 timeout: 140000,
             });
             if (result.done) {
@@ -577,7 +596,26 @@
                     savedEntry.pairing = null;
                     savedEntry.pairing_error = null;
                 }
-                toast('HomeKit Bridge 设置已保存，正在等待 HomeKit 重载并刷新配对二维码…', 'ok');
+                var pairingStatus = result.pairing_status || '';
+                var saveMessage = 'HomeKit Bridge 设置已保存，正在等待 HomeKit 重载并刷新配对信息…';
+                var saveToastType = 'ok';
+                if (pairingStatus === 'available') {
+                    saveMessage = 'HomeKit Bridge 设置已保存，已生成新的配对二维码 / PIN';
+                } else if (pairingStatus === 'paired') {
+                    saveMessage = 'HomeKit Bridge 设置已保存（该桥已配对，无需重新扫码）';
+                } else if (pairingStatus === 'read_failed') {
+                    saveMessage = 'HomeKit Bridge 设置已保存；读取新的配对通知失败，请在桥卡片重试刷新';
+                    saveToastType = 'warn';
+                } else if (pairingStatus === 'no_notification') {
+                    saveMessage = 'HomeKit Bridge 设置已保存；暂未读取到新的配对通知，可稍后点「刷新配对通知」';
+                    saveToastType = 'warn';
+                } else if (pairingStatus === 'unknown') {
+                    saveMessage = 'HomeKit Bridge 设置已保存；无法确认配对状态，可稍后刷新配对通知';
+                    saveToastType = 'warn';
+                } else if (pairingStatus === 'skipped') {
+                    saveMessage = 'HomeKit Bridge 设置已保存';
+                }
+                toast(saveMessage, saveToastType);
                 render();
                 await refreshAfterWrite();
                 var freshEntry = entryById(S.optionEntryId);
@@ -856,7 +894,13 @@
 
     function bridgesCardHtml() {
         var entries = (S.status && S.status.entries) || [];
-        var anyCover = entries.some(function (entry) { return entry.covers_included === true; });
+        var anyCover = entries.some(function (entry) {
+            return entry.covers_included === true || entry.openers_included === true;
+        });
+        var anyOpener = entries.some(function (entry) { return entry.openers_included === true; });
+        var anyOpenerKnown = entries.some(function (entry) {
+            return entry.filter_synced !== false && typeof entry.openers_included === 'boolean';
+        });
         var anyFilterUnknown = entries.some(function (entry) { return entry.filter_synced === false; });
         var blocks = entries.map(function (entry) {
             var title = entry.name || entry.title || 'HomeKit Bridge';
@@ -873,28 +917,72 @@
                 : (entry.homekit_mode === 'accessory'
                     ? '单配件（accessory）'
                     : (entry.homekit_mode === 'bridge' ? '桥（bridge）' : '未读取（旧配置）'));
-            var filterText = !filterSynced
-                ? '同步中…'
-                : ((entry.include_entities && entry.include_entities.length)
-                    ? '包含 ' + entry.include_entities.length + ' 个实体'
-                    : ((entry.exclude_entities && entry.exclude_entities.length)
-                        ? '排除 ' + entry.exclude_entities.length + ' 个实体'
-                        : '按域全部'));
+            var filterText;
+            if (!filterSynced) {
+                filterText = '同步中…';
+            } else {
+                var filterParts = [];
+                var incEntities = (entry.include_entities || []).length;
+                var incGlobs = (entry.include_entity_globs || []).length;
+                var excEntities = (entry.exclude_entities || []).length;
+                var excGlobs = (entry.exclude_entity_globs || []).length;
+                if (incEntities || incGlobs) {
+                    var incParts = [];
+                    if (incEntities) incParts.push(incEntities + ' 个实体');
+                    if (incGlobs) incParts.push(incGlobs + ' 条通配');
+                    filterParts.push('包含 ' + incParts.join(' + '));
+                }
+                if (excEntities || excGlobs) {
+                    var excParts = [];
+                    if (excEntities) excParts.push(excEntities + ' 个实体');
+                    if (excGlobs) excParts.push(excGlobs + ' 条通配');
+                    filterParts.push('排除 ' + excParts.join(' + '));
+                }
+                filterText = filterParts.length ? filterParts.join('；') : '按域全部';
+            }
             var coverBadge = !filterSynced
                 ? '<span class="oc-muted">配置同步中…</span>'
                 : (entry.covers_included === true
                     ? '<span class="oc-tag">已包含 cover</span>'
-                    : '<span class="oc-warn-inline">未包含 cover</span>');
+                    : (entry.covers_included === false
+                        ? '<span class="oc-warn-inline">未包含 cover</span>'
+                        : '<span class="oc-muted">cover 状态未知</span>'));
+            var openerBadge = '';
+            if (filterSynced && typeof entry.openers_included === 'boolean') {
+                if (entry.openers_included) {
+                    openerBadge = '<span class="oc-tag">已包含慧尖开窗器' +
+                        (typeof entry.openers_included_count === 'number'
+                            ? ' ' + entry.openers_included_count + ' 台' : '') + '</span>';
+                } else {
+                    openerBadge = '<span class="oc-warn-inline">未包含慧尖开窗器</span>';
+                }
+            }
+            var openerText;
+            if (!filterSynced) {
+                openerText = '同步中…';
+            } else if (typeof entry.openers_included !== 'boolean') {
+                openerText = '未读取（旧配置或注册表不可用）';
+            } else if (entry.openers_included) {
+                openerText = '已包含 ' +
+                    (typeof entry.openers_included_count === 'number' ? entry.openers_included_count : '—') +
+                    ' / 共 ' +
+                    (typeof entry.openers_total === 'number' ? entry.openers_total : '—') + ' 台';
+            } else {
+                openerText = '未包含' +
+                    (typeof entry.openers_total === 'number'
+                        ? '（本机共 ' + entry.openers_total + ' 台）' : '');
+            }
             var sourceBadge = yamlManaged ? '<span class="oc-tag">YAML 管理</span>' : '';
             var html = '' +
                 '<div class="apple-bridge-block">' +
-                    '<div class="apple-bridge-title"><b>' + esc(title) + '</b>' + sourceBadge + coverBadge +
+                    '<div class="apple-bridge-title"><b>' + esc(title) + '</b>' + sourceBadge + coverBadge + openerBadge +
                         '<span class="oc-muted">' + esc(entry.state || 'unknown') + (entry.port ? ' · 端口 ' + esc(entry.port) : '') + '</span></div>' +
                     '<div class="oc-kv">' +
                         '<div class="oc-kv-row"><span class="oc-k">条目</span><span class="oc-v"><code>' + esc(entry.title || '') + '</code></span></div>' +
                         '<div class="oc-kv-row"><span class="oc-k">同步域</span><span class="oc-v">' + esc(domainText) + '</span></div>' +
                         '<div class="oc-kv-row"><span class="oc-k">模式</span><span class="oc-v">' + esc(modeText) + '</span></div>' +
                         '<div class="oc-kv-row"><span class="oc-k">实体过滤</span><span class="oc-v">' + esc(filterText) + '</span></div>' +
+                        '<div class="oc-kv-row"><span class="oc-k">慧尖开窗器</span><span class="oc-v">' + esc(openerText) + '</span></div>' +
                     '</div>';
             if (entry.pairing) {
                 html += pairingBlockHtml(entry.pairing, entry);
@@ -928,14 +1016,26 @@
             return html;
         }).join('');
         var extra = '';
-        if (!anyCover && !anyFilterUnknown) {
-            extra = '' +
-                '<div class="oc-warn">当前 HomeKit Bridge 的同步域（<code>include_domains</code> / <code>include_entities</code>）里没有看到 <b>cover</b>；慧尖开窗器不会出现在 Apple 家庭。' +
-                    '点该桥的「编辑过滤与模式」把 cover 加进去，或者新建一个只包含 cover 的专用桥。</div>' +
-                '<div class="oc-btnrow">' +
-                    '<button class="btn btn-primary btn-sm" data-apple-action="add-bridge"' + ((S.busy || S.loading) ? ' disabled' : '') + '>新建仅含 cover 的 Bridge</button>' +
-                '</div>' +
-                '<p class="oc-hint">新建第二个桥不会修改原桥，Apple 家庭里会多一个桥；端口会由 HA 自动分配下一个空闲端口。</p>';
+        if (!anyFilterUnknown) {
+            var warningHtml = '';
+            if (anyCover && !anyOpener && anyOpenerKnown) {
+                warningHtml = '当前 HomeKit Bridge 已包含 <b>cover</b>，但没有包含 <b>慧尖开窗器</b>' +
+                    '（可能只桥接了其他品牌的窗帘 / 开窗器）；慧尖开窗器不会出现在 Apple 家庭。' +
+                    '点该桥的「编辑过滤与模式」把慧尖开窗器的 cover 实体加进去，或者新建一个只包含慧尖开窗器的专用桥。';
+            } else if (!anyCover) {
+                warningHtml = '当前 HomeKit Bridge 的同步域（<code>include_domains</code> / ' +
+                    '<code>include_entity_globs</code> / <code>include_entities</code>）里没有看到 <b>cover</b>；' +
+                    '慧尖开窗器不会出现在 Apple 家庭。点该桥的「编辑过滤与模式」把 cover 加进去，' +
+                    '或者新建一个只包含 cover 的专用桥。';
+            }
+            if (warningHtml) {
+                extra = '' +
+                    '<div class="oc-warn">' + warningHtml + '</div>' +
+                    '<div class="oc-btnrow">' +
+                        '<button class="btn btn-primary btn-sm" data-apple-action="add-bridge"' + ((S.busy || S.loading) ? ' disabled' : '') + '>新建仅含 cover 的 Bridge</button>' +
+                    '</div>' +
+                    '<p class="oc-hint">新建第二个桥不会修改原桥，Apple 家庭里会多一个桥；端口会由 HA 自动分配下一个空闲端口。</p>';
+            }
         }
         return '' +
             '<div class="card oc-card">' +

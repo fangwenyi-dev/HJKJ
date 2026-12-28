@@ -585,8 +585,10 @@ class TestWebPins:
             "L-10：全量重建前未清 SN 映射（残留脏 SN 发控制）"
 
     def test_l6_rename_validation(self):
-        assert "cleaned.length > 64" in JS and r"\u001f" in JS, \
-            "L-6：改名客户端校验回潮"
+        # 2026-12-28 审计 P3：前端上限与后端 device_manager.rename_device 统一为
+        # 50 字（旧断言钉 64 是前后端不一致的错误口径）。
+        assert "cleaned.length > 50" in JS and r"\u001f" in JS, \
+            "L-6：改名客户端校验回潮（上限已与后端统一为 50）"
 
     def test_l4_refresh_reentry_guard(self):
         # v2.5.2（W9）：refreshAll 与 silentRefresh 共用同一把在飞锁（旧的两份

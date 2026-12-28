@@ -479,8 +479,33 @@ async def _async_report_all_bound_device_states(
 
 
 def _state_is_available(state: State | None) -> bool:
-    """Return if an entity state means the device is online."""
-    return state is not None and state.state != STATE_UNAVAILABLE
+    """Return if an entity state means the device is online.
+
+    Huijian (慧尖) covers deliberately keep ``available=True`` to avoid grayed
+    controls; when the gateway is silent for 15+ minutes they instead publish
+    ``state=unknown`` with ``position_stale=True`` (and
+    ``device_status="unknown"``). For those entities ``unknown`` means offline,
+    so the bridge must logout the subdevice instead of keeping it online in the
+    Tuya app. Only Huijian's explicit stale/offline markers are honored here;
+    an ordinary ``unknown`` from any integration (e.g. a fresh entity that has
+    not reported yet) stays "available" under Home Assistant's general
+    availability semantics.
+    """
+    if state is None or state.state == STATE_UNAVAILABLE:
+        return False
+    if state.state == STATE_UNKNOWN:
+        attributes = getattr(state, "attributes", None)
+        if isinstance(attributes, dict):
+            if attributes.get("position_stale") is True:
+                return False
+            device_status = attributes.get("device_status")
+            if isinstance(device_status, str) and device_status.lower() in {
+                "offline",
+                "disconnected",
+                "unavailable",
+            }:
+                return False
+    return True
 
 
 def _state_can_be_reported(state: State | None) -> bool:

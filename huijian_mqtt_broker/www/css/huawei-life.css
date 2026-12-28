@@ -575,9 +575,9 @@ body.oc-modal-open { overflow: hidden; }
     /* 旧版 flex:1 + 无 nowrap 会把 5 个长标签压成 5 根竖条、顶栏高成两行。
        现在保持整条横向滚动，标签不换行；点中的页签由 switchTab 滚入视野。 */
     .top-tab {
-        min-height: 40px;
+        min-height: 44px;
         justify-content: center;
-        padding: 8px 12px;
+        padding: 10px 12px;
         font-size: 12.5px;
     }
     .top-tab-beta { font-size: 9px; padding: 1px 5px; }

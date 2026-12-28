@@ -183,7 +183,8 @@ def test_exclude_entities_removes_false_positive_cover_included(tmp_path):
     assert result["covers_included"] is False
 
 
-def test_exclude_domains_are_removed_from_effective_domains(tmp_path):
+def test_include_domains_take_priority_over_exclude_domains_like_ha(tmp_path):
+    """HA EntityFilter case 4a：有 include_domains 时 exclude_domains 不压制 include。"""
     entry = base._existing_entry()
     entry["data"]["filter"] = {
         "include_domains": ["cover", "light"],
@@ -193,9 +194,10 @@ def test_exclude_domains_are_removed_from_effective_domains(tmp_path):
     ha.runtime_entries = [_runtime()]
     agent._notifications = lambda: []
     result = agent.status()["entries"][0]
-    assert result["effective_domains"] == ["light"]
+    assert result["effective_domains"] == ["cover", "light"]
     assert result["exclude_domains"] == ["cover"]
-    assert result["covers_included"] is False
+    assert result["covers_included"] is True
+    assert result["openers_included"] is True
 
 
 def test_noop_options_save_returns_immediately_instead_of_waiting_timeout(

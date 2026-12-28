@@ -35,6 +35,11 @@ HARD_PATTERNS = {
         rb"(?i)(ghp_|github_pat_|gtpat_)[A-Za-z0-9_]{20,}"),
 }
 
+# 第三方 vivo 快照里的 Linux 原生库（v2.9.0 引入）带 OpenSSL 的 PEM 错误文案
+# 字面量（实测 bytes 为 "-----BEGIN RSA PRIVATE KEY-----\0" 等），不是真实私钥；
+# 仅对这两个目录下的 .so 豁免 private-key-block 规则，其余规则照常扫描。
+VENDORED_OPENSSL_BINARY_PREFIX = "huijian_mqtt_broker/vendor/vivohomebridge/py_vhome/"
+
 # 交付面：镜像/商店会把这两个目录整体带走（Dockerfile COPY custom_components/、
 # boot.sh cp -a 落盘到客户 /homeassistant/custom_components）。其中出现内部
 # 文档=直接进客户机。v1.1.5 前 MODIFICATION_RECORD.md 就在集成目录里躺着，
@@ -84,6 +89,14 @@ def _scan_blob(blob: bytes):
     return sorted(name for name, rx in HARD_PATTERNS.items() if rx.search(blob))
 
 
+def _scan_path(rel: str, blob: bytes):
+    """按路径收窄已知第三方二进制的 OpenSSL 文案假阳性；其余规则不放宽。"""
+    hits = set(_scan_blob(blob))
+    if (rel.startswith(VENDORED_OPENSSL_BINARY_PREFIX) and rel.endswith(".so")):
+        hits.discard("private-key-block")
+    return sorted(hits)
+
+
 def test_no_secret_anywhere_in_git_history():
     """**全历史对象扫**（v1.1.17 补）：上面几钉扫的是"索引 ∩ 工作树"，永远抓不到
     "已经提交过的凭据"——真令牌那次恰好在从未入库的仓根脚本 `/_field_topology.py`
@@ -117,7 +130,7 @@ def test_no_secret_anywhere_in_git_history():
         if path.startswith(("tests/", "huijian_voice/tests/")):
             continue
         scanned += 1
-        for rule in _scan_blob(body):
+        for rule in _scan_path(path, body):
             hits.setdefault(rule, []).append(path or sha[:12])
     assert scanned >= 100, f"实际扫描 blob 数过少（{scanned}）——解析或过滤失灵"
     assert not hits, f"历史对象里命中硬规则：{ {k: v[:5] for k, v in hits.items()} }"
@@ -163,7 +176,7 @@ def test_no_secrets_in_tracked_files():
         if not path.is_file() or path.stat().st_size > 4_000_000:
             continue
         try:
-            hit = _scan_blob(path.read_bytes())
+            hit = _scan_path(rel, path.read_bytes())
         except OSError:
             continue
         if hit:

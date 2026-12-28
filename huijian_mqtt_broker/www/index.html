@@ -6,14 +6,19 @@
     <meta name="theme-color" content="#071426">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='0.9em' font-size='90'%3E%F0%9F%93%A1%3C/text%3E%3C/svg%3E">
     <title>慧尖科技</title>
-<link rel="stylesheet" href="css/huijian.css?v=2.9.2">
-<link rel="stylesheet" href="css/ha-devices.css?v=2.9.2">
-<link rel="stylesheet" href="css/huawei-life.css?v=2.9.2">
-<link rel="stylesheet" href="css/tuya-life.css?v=2.9.2">
-<link rel="stylesheet" href="css/apple-home.css?v=2.9.2">
-<link rel="stylesheet" href="css/vivo-life.css?v=2.9.2">
+<link rel="stylesheet" href="css/huijian.css?v=2.9.3">
+<link rel="stylesheet" href="css/ha-devices.css?v=2.9.3">
+<link rel="stylesheet" href="css/huawei-life.css?v=2.9.3">
+<link rel="stylesheet" href="css/tuya-life.css?v=2.9.3">
+<link rel="stylesheet" href="css/apple-home.css?v=2.9.3">
+<link rel="stylesheet" href="css/vivo-life.css?v=2.9.3">
 </head>
 <body>
+    <noscript>
+        <div class="noscript-warning" role="alert">
+            此页面需要启用 JavaScript 才能读取网关、房间和设备。请启用 JavaScript 后刷新页面。
+        </div>
+    </noscript>
     <!-- v1.6.27「星辰大海」背景层（对齐小程序 UI 标准 0d2200c5）：
          z0 固定星空（氛围底/星云一朵/星点/行星群由 css + starsky.js 生成，
          流星 7 颗标记式——行程 1100px 全周期只准向下）；内容层 z1 悬浮玻璃。
@@ -36,7 +41,7 @@
     <div class="page">
     <div class="header">
         <div class="brand">
-<span class="brand-logo"><img src="img/logo.png?v=2.9.2" alt="慧尖 logo"></span>
+<span class="brand-logo"><img src="img/logo.png?v=2.9.3" alt="慧尖 logo"></span>
             <div class="brand-text">
                 <h1>慧尖科技</h1>
                 <span class="ver" id="addonVersion"></span>
@@ -56,7 +61,7 @@
          各自独立工作区，切换只改 body.tab-* + [hidden]（不改旧页面 DOM）。
          以后对接其他平台，在此新增一个 tab + 一个面板即可。 -->
     <nav class="top-tabs" id="topTabs" role="tablist" aria-label="主功能">
-        <button class="top-tab active" id="tabHome" type="button" role="tab" aria-selected="true" data-top-tab="home">设备总览</button>
+        <button class="top-tab active" id="tabHome" type="button" role="tab" aria-selected="true" aria-controls="homePanel" data-top-tab="home">设备总览</button>
         <button class="top-tab" id="tabHuawei" type="button" role="tab" aria-selected="false" aria-controls="huaweiPanel" data-top-tab="huawei">华为智慧生活<span class="top-tab-beta">Beta</span></button>
         <button class="top-tab" id="tabTuya" type="button" role="tab" aria-selected="false" aria-controls="tuyaPanel" data-top-tab="tuya">涂鸦/智能生活<span class="top-tab-beta">Beta</span></button>
         <button class="top-tab" id="tabApple" type="button" role="tab" aria-selected="false" aria-controls="applePanel" data-top-tab="apple">Apple Home<span class="top-tab-beta">Beta</span></button>
@@ -66,6 +71,7 @@
 
     <!-- v2.2.1：顶部概览（系统状态 + 网关瓦片）与房间栏横跨主列/右栏；
          设备按房间过滤，右栏原有远程控制/连接信息保持不动。 -->
+    <div id="homePanel" role="tabpanel" aria-labelledby="tabHome">
     <div class="card card-flush card-dense" id="statusCard">
         <div class="status-top">
             <div>
@@ -158,8 +164,9 @@
     </div>
     </div><!-- /.main -->
     </div><!-- /.layout -->
+    </div><!-- /#homePanel -->
 
-    <section class="weapp-wrap" id="weappPanel" hidden aria-labelledby="tabWeapp">
+    <section class="weapp-wrap" id="weappPanel" role="tabpanel" hidden aria-labelledby="tabWeapp">
         <div class="weapp-root">
             <div class="card weapp-hero">
                 <div class="weapp-hero-kicker">WECHAT MINI PROGRAM · 慧尖助手</div>
@@ -296,25 +303,25 @@
         </div>
     </section>
 
-    <section class="oc-wrap" id="huaweiPanel" hidden aria-labelledby="tabHuawei">
+    <section class="oc-wrap" id="huaweiPanel" role="tabpanel" hidden aria-labelledby="tabHuawei">
         <div class="oc-root" id="huaweiRoot">
             <div class="card oc-card"><div class="oc-loading"><span class="oc-spinner"></span>正在加载「华为智慧生活」…</div></div>
         </div>
     </section>
 
-    <section class="tuya-wrap" id="tuyaPanel" hidden aria-labelledby="tabTuya">
+    <section class="tuya-wrap" id="tuyaPanel" role="tabpanel" hidden aria-labelledby="tabTuya">
         <div class="tuya-root" id="tuyaRoot">
             <div class="card oc-card"><div class="oc-loading"><span class="oc-spinner"></span>正在加载「涂鸦/智能生活」…</div></div>
         </div>
     </section>
 
-    <section class="apple-wrap" id="applePanel" hidden aria-labelledby="tabApple">
+    <section class="apple-wrap" id="applePanel" role="tabpanel" hidden aria-labelledby="tabApple">
         <div class="apple-root" id="appleRoot">
             <div class="card oc-card"><div class="oc-loading"><span class="oc-spinner"></span>正在加载「Apple Home」…</div></div>
         </div>
     </section>
 
-    <section class="oc-wrap vivo-wrap" id="vivoPanel" hidden aria-labelledby="tabVivo">
+    <section class="oc-wrap vivo-wrap" id="vivoPanel" role="tabpanel" hidden aria-labelledby="tabVivo">
         <div class="oc-root vivo-root" id="vivoRoot">
             <div class="card oc-card"><div class="oc-loading"><span class="oc-spinner"></span>正在加载「vivo智慧生活」…</div></div>
         </div>
@@ -330,13 +337,14 @@
     <!-- v1.6.25 Web UI 三文件化：css/js 外置（相对路径，兼容 HA ingress 前缀）。
          CURRENT_VERSION 按测试锚留在本文件；huijian.js 复用此全局 let 绑定。
          v1.6.27 新增 starsky.js：纯装饰星野生成器（固定种子，零依赖零网络）。 -->
-<script>let CURRENT_VERSION = '2.9.2';</script>
-<script src="js/starsky.js?v=2.9.2"></script>
-<script src="js/qr.js?v=2.9.2"></script>
-<script src="js/huijian.js?v=2.9.2"></script>
-<script src="js/huawei-life.js?v=2.9.2"></script>
-<script src="js/tuya-life.js?v=2.9.2"></script>
-<script src="js/apple-home.js?v=2.9.2"></script>
-<script src="js/vivo-life.js?v=2.9.2"></script>
+<script>let CURRENT_VERSION = '2.9.3';</script>
+<script src="js/starsky.js?v=2.9.3"></script>
+<script src="js/qr.js?v=2.9.3"></script>
+<script src="js/huijian.js?v=2.9.3"></script>
+<script src="js/huawei-life.js?v=2.9.3"></script>
+<script src="js/tuya-life.js?v=2.9.3"></script>
+<script src="js/apple-home.js?v=2.9.3"></script>
+<script src="js/vivo-life.js?v=2.9.3"></script>
+<script src="js/a11y.js?v=2.9.3"></script>
 </body>
 </html>

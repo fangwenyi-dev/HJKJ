@@ -444,6 +444,13 @@ server {
     allow 172.30.32.0/24;
     deny all;
 
+    # 文本资源压缩：Web JS/CSS 已按版本号缓存破坏，传输体积仍可显著下降。
+    gzip on;
+    gzip_vary on;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/javascript application/json image/svg+xml;
+
     location / {
         root /usr/share/nginx/html;
         index index.html;
@@ -453,6 +460,12 @@ server {
         # 导致容器已是新版、页面却停留在旧版（1.6.5 更新后 Web 显示
         # 1.6.4 实锤）。UI 只有单个 html+几个 json，无缓存代价。
         add_header Cache-Control "no-store" always;
+        # v2.9.3：Web 文档级安全头。HA ingress 与侧边栏同源，frame-ancestors
+        # 只能放 self，不能用 X-Frame-Options: DENY（会把侧边栏 iframe 一起断掉）。
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+        add_header Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; connect-src 'self'; font-src 'self'; form-action 'self'" always;
     }
 
     # 代理 HA Supervisor API — token 在此注入，前端无需携带

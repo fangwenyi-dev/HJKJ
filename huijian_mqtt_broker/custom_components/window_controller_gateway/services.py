@@ -187,6 +187,33 @@ async def handle_refresh_devices(hass: HomeAssistant, call: ServiceCall) -> None
         gateway_sn
     )
 
+
+def _iter_child_devices(device_registry) -> list:
+    """HA 2026.12 的子设备容器；旧 HA/测试替身没有该属性 → 空列表。"""
+    children = getattr(device_registry, "child_devices", None)
+    if children is None:
+        return []
+    try:
+        values = getattr(children, "values", None)
+        if callable(values):
+            return list(values())
+        return list(children)
+    except Exception:  # noqa: BLE001 - 形态不认识就当没有子设备
+        return []
+
+
+def _is_child_device(device, child_ids) -> bool:
+    """设备是否为 HA 2026.12 子设备（写 area_id 必须走子设备 API）。
+
+    真实 ``ChildDeviceEntry`` 带 ``parent_device_id``；同时用注册表的
+    ``child_devices`` 容器兜底，兼容 async_get 只查主设备的旧替身。
+    """
+    parent_id = getattr(device, "parent_device_id", None)
+    if isinstance(parent_id, str) and parent_id:
+        return True
+    return getattr(device, "id", None) in child_ids
+
+
 async def handle_set_device_area(hass: HomeAssistant, call: ServiceCall) -> None:
     """把任意 HA 设备分配到区域（房间），或清空分配。
 
@@ -228,6 +255,13 @@ async def handle_set_device_area(hass: HomeAssistant, call: ServiceCall) -> None
         except Exception:  # noqa: BLE001
             device = None
     if device is None:
+        # 替身的 async_get 可能只认主设备；HA 2026.12 的子设备在独立容器里，
+        # 按 id 兜底查找，避免把存在但查不到的异常形态误报成"设备不存在"。
+        for candidate in _iter_child_devices(device_registry):
+            if getattr(candidate, "id", None) == device_id:
+                device = candidate
+                break
+    if device is None:
         raise ServiceValidationError(f"设置房间：未找到设备 {device_id}")
 
     area_name = "未分配"
@@ -250,10 +284,30 @@ async def handle_set_device_area(hass: HomeAssistant, call: ServiceCall) -> None
         if isinstance(name, str) and name.strip():
             area_name = name.strip()
 
+    child_ids = {
+        getattr(child, "id", None)
+        for child in _iter_child_devices(device_registry)
+    }
+    is_child = _is_child_device(device, child_ids)
+    if is_child:
+        # HA 2026.12 的 async_update_device 对子设备明确抛错
+        # （"is a child device; use async_update_child_device"）。旧 HA 不存在
+        # 子设备，因此只有新版设备才会进入这个分支；若注册表缺少子设备写接口，
+        # 必须明确失败，不能用主设备 API 兜底或假装成功。
+        updater = getattr(device_registry, "async_update_child_device", None)
+        if not callable(updater):
+            raise ServiceValidationError(
+                "设置房间失败：当前 Home Assistant 版本不支持修改子设备房间"
+                "（缺少 async_update_child_device）"
+            )
+    else:
+        updater = getattr(device_registry, "async_update_device", None)
+        if not callable(updater):
+            raise ServiceValidationError(
+                "设置房间失败：设备注册表不支持 async_update_device"
+            )
     try:
-        await call_registry_method(
-            device_registry.async_update_device, device_id, area_id=area_id
-        )
+        await call_registry_method(updater, device_id, area_id=area_id)
     except Exception as exc:  # noqa: BLE001
         _LOGGER.error("设置设备 %s 房间失败: %s", device_id, exc)
         raise ServiceValidationError(f"设置房间失败: {exc}") from exc

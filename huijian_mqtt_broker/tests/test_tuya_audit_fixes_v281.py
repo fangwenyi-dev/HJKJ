@@ -730,14 +730,15 @@ def test_frontend_timeout_budgets_match_backend_worst_case():
     # 后端单请求上限（秒）与最坏串行链（见 tuya_cloud_agent.py）：
     #   status: /states 15 + /config 10 + flow_handlers 15 = 40
     #   openers: /states 15 + /config 10 = 25
-    #   start: /config 10 + flow_handlers 15 + POST flow 30 = 55
+    #   start: /config 10 + flow_handlers 15 + 旧 flow GET 15 + 清理 DELETE 10
+    #          + POST flow 30 = 80（2026-12-28 修复起会校验/恢复持久化活动 flow）
     #   submit-api-key: /config 10 + GET flow 15 + POST 90 = 115
     #   confirm-bind: /config 10 + POST 90 + GET flow 10 + DELETE 10 = 120（+4s 轮询仅另一分支）
     #   cancel: DELETE 10
     budget_ms = {
         "request('status'": 40_000,
         "request('openers'": 25_000,
-        "request('integration/flow/start'": 55_000,
+        "request('integration/flow/start'": 80_000,
         "request('integration/flow/submit-api-key'": 115_000,
         "request('integration/flow/confirm-bind'": 120_000,
         "request('integration/flow/cancel'": 10_000,
@@ -749,7 +750,7 @@ def test_frontend_timeout_budgets_match_backend_worst_case():
         )
         assert front < 150_000, f"{marker}: 前端 {front}ms 必须 < nginx 150s"
     # 关键改动值（防止以后误改回去）
-    assert _front_timeout(js, "request('integration/flow/start'") == 65_000
+    assert _front_timeout(js, "request('integration/flow/start'") == 100_000
     assert _front_timeout(js, "request('integration/flow/submit-api-key'") == 130_000
     assert _front_timeout(js, "request('integration/flow/confirm-bind'") == 135_000
     assert _front_timeout(js, "request('integration/flow/cancel'") == 20_000

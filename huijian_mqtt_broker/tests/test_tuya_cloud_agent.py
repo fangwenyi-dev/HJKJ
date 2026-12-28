@@ -68,7 +68,13 @@ def _state(entity_id: str, state: str, attributes: dict | None = None) -> dict:
     return {"entity_id": entity_id, "state": state, "attributes": attributes or {}}
 
 
-def build_env(tmp_path: Path, *, version: str = "2026.10.3", installed: bool = True):
+def build_env(
+    tmp_path: Path,
+    *,
+    version: str = "2026.10.3",
+    installed: bool = True,
+    data_dir: Path | None = None,
+):
     config = tmp_path / "config"
     (config / ".storage").mkdir(parents=True)
     (config / ".HA_VERSION").write_text(version, encoding="utf-8")
@@ -171,7 +177,7 @@ def build_env(tmp_path: Path, *, version: str = "2026.10.3", installed: bool = T
         ),
         "button.test_tilt": _state("button.test_tilt", "unknown"),
     }
-    agent = agent_mod.TuyaCloudAgent(config, ha=ha, vendor_dir=None)
+    agent = agent_mod.TuyaCloudAgent(config, ha=ha, vendor_dir=None, data_dir=data_dir)
     return agent, ha, config
 
 

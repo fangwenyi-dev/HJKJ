@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import base64
+import fnmatch
 import hashlib
 import json
 import logging
@@ -54,6 +55,11 @@ MAX_BODY_BYTES = 64 * 1024
 # filter_synced=False 安全降级，绝不把旧 filter 当新配置返回。
 STORAGE_SYNC_TIMEOUT = 2.5
 STORAGE_SYNC_POLL = 0.1
+# 选项保存并完成 reload 后，未配对桥的配对通知可能比 entry "loaded" 晚一步
+# 生成。只对已持久化确认“未配对”的桥做一次有界短轮询；已配对/状态未知时
+# 不空等，读取失败也不让保存操作失败（交给后续 /status 的 pairing_error 展示）。
+SAVE_PAIRING_WAIT_TIMEOUT = 3.0
+SAVE_PAIRING_POLL = 0.4
 # 加载项是 host_network：Supervisor 的 /core/api 代理会把配对二维码 URL 里的
 # 裸 query key（entry-secret）重编码成 entry-secret=，HA 2026.12.x 的
 # HomeKitPairingQRView 要求原样 query_string，因此先直连 HA Core。
@@ -391,6 +397,123 @@ def parse_homekit_pairing(notification: Any) -> dict[str, str] | None:
     if not pin_match or not url_match:
         return None
     return {"pin": pin_match.group(1).strip(), "qr_path": url_match.group(1)}
+
+
+def _literal_glob_domain(glob: str) -> str:
+    """从 ``cover.other_*`` 这类 glob 推断字面域；域部分带通配符时返回空。"""
+    if not isinstance(glob, str) or "." not in glob:
+        return ""
+    domain = glob.split(".", 1)[0]
+    if not domain or any(ch in domain for ch in "*?["):
+        return ""
+    return domain
+
+
+class HomeKitEntityFilter:
+    """HA ``EntityFilter`` 的只读镜像（六键、4a/4b 优先级与 glob）。
+
+    语义对齐 HA 2026.12.3 ``homeassistant/helpers/entityfilter.py``：
+    * 只有 include 时按 实体 → 域 → glob 包含；
+    * 只有 exclude 时按 实体 → 域 → glob 排除；
+    * 同时有 include/exclude 时：
+      - 存在 include_domains / include_entity_globs → 4a；
+      - 否则存在 exclude_domains / exclude_entity_globs → 4b；
+      - 否则只有实体级 include/exclude（显式 include 优先）。
+    glob 使用 ``fnmatchcase``（HA 运行在 Linux，大小写敏感），避免 Windows
+    测试机因 ``fnmatch`` 归一化大小写而产生与 HA 不同的结果。
+    """
+
+    _KEYS = (
+        "include_domains",
+        "include_entities",
+        "include_entity_globs",
+        "exclude_domains",
+        "exclude_entities",
+        "exclude_entity_globs",
+    )
+
+    def __init__(self, config: dict[str, Any] | None = None) -> None:
+        data = config if isinstance(config, dict) else {}
+
+        def _set(key: str) -> set[str]:
+            raw = data.get(key)
+            if not isinstance(raw, list):
+                return set()
+            return {str(item) for item in raw if isinstance(item, str)}
+
+        self.config = {key: sorted(_set(key)) for key in self._KEYS}
+        self.empty_filter = not any(self.config.values())
+        self._include_d = _set("include_domains")
+        self._include_e = _set("include_entities")
+        self._exclude_d = _set("exclude_domains")
+        self._exclude_e = _set("exclude_entities")
+        self._include_eg = sorted(_set("include_entity_globs"))
+        self._exclude_eg = sorted(_set("exclude_entity_globs"))
+        self._have_include = bool(
+            self._include_d or self._include_e or self._include_eg
+        )
+        self._have_exclude = bool(
+            self._exclude_d or self._exclude_e or self._exclude_eg
+        )
+
+    @staticmethod
+    def _matches(entity_id: str, globs: list[str]) -> bool:
+        return any(fnmatch.fnmatchcase(entity_id, pattern) for pattern in globs)
+
+    @staticmethod
+    def _domain(entity_id: str) -> str:
+        return entity_id.split(".", 1)[0] if "." in entity_id else ""
+
+    def explicitly_included(self, entity_id: str) -> bool:
+        """HA 的显式包含只算 include_entities 与 include_entity_globs。"""
+        return entity_id in self._include_e or self._matches(
+            entity_id, self._include_eg
+        )
+
+    def explicitly_excluded(self, entity_id: str) -> bool:
+        """HA 的显式排除只算 exclude_entities 与 exclude_entity_globs。"""
+        return entity_id in self._exclude_e or self._matches(
+            entity_id, self._exclude_eg
+        )
+
+    def __call__(self, entity_id: str) -> bool:
+        if not isinstance(entity_id, str) or not entity_id:
+            return False
+        domain = self._domain(entity_id)
+        in_include_e = entity_id in self._include_e
+        in_exclude_e = entity_id in self._exclude_e
+        in_include_d = domain in self._include_d
+        in_exclude_d = domain in self._exclude_d
+        in_include_eg = self._matches(entity_id, self._include_eg)
+        in_exclude_eg = self._matches(entity_id, self._exclude_eg)
+
+        # Case 1: 没有任何 include / exclude。
+        if not self._have_include and not self._have_exclude:
+            return True
+        # Case 2: 只有 include。
+        if self._have_include and not self._have_exclude:
+            return in_include_e or in_include_d or in_include_eg
+        # Case 3: 只有 exclude。
+        if not self._have_include and self._have_exclude:
+            return not (in_exclude_e or in_exclude_d or in_exclude_eg)
+        # Case 4a: 存在域级/glob include（可同时带任意 exclude）。
+        # 显式 include_entities 优先；include_entity_globs 覆盖 exclude_*；
+        # exclude_entity_globs 只压制 include_domains；exclude_domains 不参与。
+        if self._include_d or self._include_eg:
+            return in_include_e or (
+                not in_exclude_e
+                and (
+                    in_include_eg
+                    or (in_include_d and not in_exclude_eg)
+                )
+            )
+        # Case 4b: 只有实体级 include，且存在域级/glob exclude。
+        if self._exclude_d or self._exclude_eg:
+            if in_exclude_d or in_exclude_eg:
+                return in_include_e
+            return in_include_e or not in_exclude_e
+        # Case 6: 只有实体级 include/exclude，显式 include 优先。
+        return in_include_e
 
 
 # ----------------------------- HA WebSocket -------------------------------
@@ -735,22 +858,30 @@ class AppleHomeAgent:
     @staticmethod
     def _entity_included(entity_id: str, filter_data: dict[str, Any]) -> bool:
         """按 HA EntityFilter 语义判断一个实体是否会被桥接。"""
-        domain = entity_id.split(".", 1)[0] if "." in entity_id else ""
+        return HomeKitEntityFilter(filter_data)(entity_id)
 
-        def _values(key: str) -> set[str]:
-            raw = filter_data.get(key)
-            if not isinstance(raw, list):
-                return set()
-            return {str(item) for item in raw if isinstance(item, str)}
+    @staticmethod
+    def _entity_bridged(
+        entity_id: str,
+        registry_entry: dict[str, Any] | None,
+        entity_filter: HomeKitEntityFilter,
+    ) -> bool:
+        """HA EntityFilter + HomeKit 自身可见性过滤后的真实桥接候选。
 
-        include_domains = _values("include_domains")
-        include_entities = _values("include_entities")
-        exclude_domains = _values("exclude_domains")
-        exclude_entities = _values("exclude_entities")
-        if domain in exclude_domains or entity_id in exclude_entities:
+        HA 的 ``async_configure_accessories`` 先执行 EntityFilter，再跳过
+        ``entity_category`` 或 ``hidden_by`` 非空且未被显式 include 的注册表
+        实体（``explicitly_included`` 只看 include_entities / glob）。所以隐藏
+        的诊断类 cover 不算实际候选；用户显式勾选它时仍会被桥接。
+        """
+        if not entity_filter(entity_id):
             return False
-        if include_domains or include_entities:
-            return domain in include_domains or entity_id in include_entities
+        if isinstance(registry_entry, dict):
+            hidden = (
+                registry_entry.get("entity_category") is not None
+                or registry_entry.get("hidden_by") is not None
+            )
+            if hidden and not entity_filter.explicitly_included(entity_id):
+                return False
         return True
 
     def _homekit_entries(
@@ -807,15 +938,15 @@ class AppleHomeAgent:
             registry = self._read_entity_registry()
         except Exception:  # noqa: BLE001 - 注册表不可用时按域级逻辑降级
             registry = None
-        registry_covers: set[str] | None = None
+        registry_entities: dict[str, dict[str, Any]] | None = None
         if registry is not None:
-            registry_covers = {
-                str(item.get("entity_id"))
-                for item in registry
-                if isinstance(item, dict)
-                and not item.get("disabled_by")
-                and str(item.get("entity_id") or "").startswith("cover.")
-            }
+            registry_entities = {}
+            for item in registry:
+                if not isinstance(item, dict):
+                    continue
+                entity_id = str(item.get("entity_id") or "")
+                if entity_id:
+                    registry_entities[entity_id] = item
 
         if runtime_entries is not None:
             order = list(runtime_entries)
@@ -855,8 +986,11 @@ class AppleHomeAgent:
 
             include_domains = _filter_list("include_domains")
             include_entities = _filter_list("include_entities")
+            include_entity_globs = _filter_list("include_entity_globs")
             exclude_domains = _filter_list("exclude_domains")
             exclude_entities = _filter_list("exclude_entities")
+            exclude_entity_globs = _filter_list("exclude_entity_globs")
+            entity_filter = HomeKitEntityFilter(filter_data)
             # data.name 是 HomeKit/HAP 侧的桥名；HA 的 Web 改名只更新 title。
             # 展示名必须优先用 title（去掉 :端口 后缀），否则改名后卡片仍显示旧名。
             hap_name = str(data.get("name") or "")
@@ -872,29 +1006,96 @@ class AppleHomeAgent:
                 port = int(port)
             if not isinstance(port, int):
                 port = None
-            effective_domains = sorted(
-                (
-                    set(include_domains)
-                    | {item.split(".", 1)[0] for item in include_entities if "." in item}
+            bridged_entities: set[str] = set()
+            if synced and registry_entities is not None:
+                # 真实桥接候选：HA 的 EntityFilter + HomeKit 可见性过滤。
+                for entity_id, registry_entry in registry_entities.items():
+                    if registry_entry.get("disabled_by"):
+                        continue
+                    if self._entity_bridged(
+                        entity_id, registry_entry, entity_filter
+                    ):
+                        bridged_entities.add(entity_id)
+
+            effective_domains: list[str] = []
+            if synced:
+                configured_domains: set[str] = set(include_domains)
+                configured_domains.update(
+                    item.split(".", 1)[0]
+                    for item in include_entities
+                    if "." in item
                 )
-                - set(exclude_domains)
-            )
+                configured_domains.update(
+                    domain
+                    for domain in (
+                        _literal_glob_domain(item)
+                        for item in include_entity_globs
+                    )
+                    if domain
+                )
+                actual_domains = {
+                    entity_id.split(".", 1)[0]
+                    for entity_id in bridged_entities
+                    if "." in entity_id
+                }
+                # 配置里显式写出的域保留展示（即使该域当前没有实体）；
+                # 未配置 include 时（如只有 exclude），用注册表里实际会桥接的
+                # 域兜底。HA 中 include_* 优先于 exclude_domains，故不能再
+                # 无条件从 effective_domains 里减去 exclude_domains。
+                effective_domains = sorted(configured_domains | actual_domains)
+
+            covers_included: bool | None
+            openers_included: bool | None
+            openers_included_count: int | None
+            openers_included_entities: list[str] | None
+            openers_total: int | None
             if not synced:
-                covers_included: bool | None = None
-            elif registry_covers:
-                # 域名在 include 里不代表仍有可用 cover；逐实体按 HA filter
-                # 语义检查（排除掉最后一个 cover 时不能仍报“已包含 cover”）。
-                candidates = set(registry_covers)
-                candidates.update(
-                    item for item in include_entities if item.startswith("cover.")
-                )
-                covers_included = any(
-                    self._entity_included(item, filter_data) for item in candidates
-                )
-            else:
-                # 注册表不可用/没有任何 cover 条目时退回域级判断（避免在
-                # registry 缺项时误报“未包含”）；exclude_domains 已先减去。
+                covers_included = None
+                openers_included = None
+                openers_included_count = None
+                openers_included_entities = None
+                openers_total = None
+            elif registry_entities is None:
+                # 注册表不可用时只能按配置域降级；无法识别慧尖专属 cover。
                 covers_included = "cover" in effective_domains
+                openers_included = None
+                openers_included_count = None
+                openers_included_entities = None
+                openers_total = None
+            else:
+                cover_candidates = {
+                    entity_id
+                    for entity_id in bridged_entities
+                    if entity_id.startswith("cover.")
+                }
+                # 未登记在注册表的显式 include cover 也要算候选（HA 的 states
+                # 可能包含未登记实体）；已登记但 disabled 的实体没有 state。
+                for item in include_entities:
+                    if not item.startswith("cover."):
+                        continue
+                    registry_entry = registry_entities.get(item)
+                    if registry_entry is None:
+                        if entity_filter(item):
+                            cover_candidates.add(item)
+                covers_included = bool(cover_candidates)
+
+                opener_entities = {
+                    entity_id: registry_entry
+                    for entity_id, registry_entry in registry_entities.items()
+                    if entity_id.startswith("cover.")
+                    and not registry_entry.get("disabled_by")
+                    and str(registry_entry.get("platform") or "") == WINDOW_DOMAIN
+                    and str(registry_entry.get("unique_id") or "").endswith("_cover")
+                }
+                bridged_openers = sorted(
+                    entity_id
+                    for entity_id in opener_entities
+                    if entity_id in bridged_entities
+                )
+                openers_included = bool(bridged_openers)
+                openers_included_count = len(bridged_openers)
+                openers_included_entities = bridged_openers
+                openers_total = len(opener_entities)
             result.append(
                 {
                     "entry_id": entry_id,
@@ -913,10 +1114,16 @@ class AppleHomeAgent:
                     "filter_synced": synced,
                     "include_domains": include_domains,
                     "include_entities": include_entities,
+                    "include_entity_globs": include_entity_globs,
                     "exclude_domains": exclude_domains,
                     "exclude_entities": exclude_entities,
+                    "exclude_entity_globs": exclude_entity_globs,
                     "effective_domains": effective_domains,
                     "covers_included": covers_included,
+                    "openers_included": openers_included,
+                    "openers_included_count": openers_included_count,
+                    "openers_included_entities": openers_included_entities,
+                    "openers_total": openers_total,
                     "homekit_mode": str(
                         options.get("mode")
                         or data.get("mode")
@@ -1133,6 +1340,95 @@ class AppleHomeAgent:
             payload["qr_path"] = parsed["qr_path"]
         if qr_error:
             payload["qr_error"] = qr_error
+        return payload
+
+    def _homekit_state_path(self, entry_id: str) -> Path | None:
+        """HomeKit 持久化配对状态文件（``.storage/homekit.<entry>.state``）。"""
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(entry_id or "")):
+            return None
+        return self.config_dir / ".storage" / f"homekit.{entry_id}.state"
+
+    def _persisted_pairing_state(self, entry_id: str) -> bool | None:
+        """读取 HA 持久化的配对状态：True=已配对，False=未配对，None=无法判定。
+
+        HA 的 HomeKit driver 将 ``AccessoryState`` 存到
+        ``.storage/homekit.<entry_id>.state``，其中 ``paired_clients`` 非空即
+        已配对（``HomeDriver.state.paired``）。文件缺失/格式不符/无该键时
+        不猜，返回 None，调用方据此不做任何等待。
+        """
+        path = self._homekit_state_path(entry_id)
+        if path is None or not path.is_file():
+            return None
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return None
+        if not isinstance(raw, dict):
+            return None
+        inner = raw.get("data") if isinstance(raw.get("data"), dict) else raw
+        if not isinstance(inner, dict):
+            return None
+        clients = inner.get("paired_clients")
+        if isinstance(clients, (dict, list, tuple)):
+            return bool(clients)
+        if isinstance(inner.get("paired"), bool):
+            return inner["paired"]
+        return None
+
+    def _pairing_after_options_save(self, entry_id: str) -> dict[str, Any]:
+        """选项保存后（entry 已稳定 loaded）检查/短等新配对通知。
+
+        只在持久化状态确认“未配对”时轮询；已配对不等待，状态未知不猜测。
+        通知读取失败只回报 read_failed，不抛错（保存本身已成功）。
+        """
+        paired = self._persisted_pairing_state(entry_id)
+        if paired is True:
+            return {"pairing": None, "pairing_status": "paired"}
+        if paired is None:
+            return {"pairing": None, "pairing_status": "unknown"}
+        deadline = time.monotonic() + SAVE_PAIRING_WAIT_TIMEOUT
+        while True:
+            try:
+                notifications = self._notifications()
+            except AgentError as exc:
+                return {
+                    "pairing": None,
+                    "pairing_status": "read_failed",
+                    "pairing_error": exc.message,
+                }
+            pairing = self._pairing_payload(entry_id, notifications)
+            if pairing:
+                return {"pairing": pairing, "pairing_status": "available"}
+            if time.monotonic() >= deadline:
+                return {"pairing": None, "pairing_status": "no_notification"}
+            time.sleep(SAVE_PAIRING_POLL)
+
+    def _options_done_payload(
+        self,
+        entry_id: str,
+        flow_id: str,
+        before_modified: float | None,
+    ) -> dict[str, Any]:
+        """选项保存完成：等 entry reload 稳定，再视情况检查新配对通知。"""
+        reloaded = self._wait_for_entry_reload(entry_id, before_modified)
+        payload: dict[str, Any] = {
+            "ok": True,
+            "entry_id": entry_id,
+            "flow_id": flow_id,
+            "done": True,
+            "pairing": None,
+            "pairing_status": "skipped",
+        }
+        if not reloaded or before_modified is None:
+            return payload
+        after_modified = self._entry_modified_stamp(entry_id)
+        if (
+            after_modified is None
+            or after_modified <= before_modified + 1e-6
+        ):
+            # 原样保存不会触发 reload，也不会生成新通知，不空等。
+            return payload
+        payload.update(self._pairing_after_options_save(entry_id))
         return payload
 
     def _openers_from(
@@ -1828,8 +2124,9 @@ class AppleHomeAgent:
             if flow_type == "form" and result.get("step_id") in ("include", "exclude", "accessory"):
                 return self._options_form_payload(result, entry_id, flow_id)
             if flow_type == "create_entry":
-                self._wait_for_entry_reload(entry_id, before_modified)
-                return {"ok": True, "entry_id": entry_id, "flow_id": flow_id, "done": True}
+                return self._options_done_payload(
+                    entry_id, flow_id, before_modified
+                )
             raise AgentError(
                 f"HomeKit 选项流程进入意外步骤：{result.get('step_id') or flow_type}",
                 502,
@@ -1840,8 +2137,7 @@ class AppleHomeAgent:
         # 页面渲染，由用户修改后继续提交，直至 create_entry。
         flow_type = result.get("type")
         if flow_type == "create_entry":
-            self._wait_for_entry_reload(entry_id, before_modified)
-            return {"ok": True, "entry_id": entry_id, "flow_id": flow_id, "done": True}
+            return self._options_done_payload(entry_id, flow_id, before_modified)
         if flow_type == "form":
             return self._options_form_payload(result, entry_id, flow_id)
         if flow_type == "abort":

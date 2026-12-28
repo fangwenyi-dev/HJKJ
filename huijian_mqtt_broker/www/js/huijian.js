@@ -1728,7 +1728,7 @@
                     '<span class="slider-value position-unknown" title="状态读取中：本轮未取到 /states，下一轮自动重建">读取中…</span></div>';
             } else if (posCapable) {
                 html += '<div class="slider-row"><span class="slider-label sr-only">位置</span>' +
-                    '<input type="range" class="position-slider" min="0" max="100" value="' + (currentPos === '--' ? 0 : escapeHtml(currentPos)) + '"' +
+                    '<input type="range" class="position-slider" aria-label="位置" min="0" max="100" value="' + (currentPos === '--' ? 0 : escapeHtml(currentPos)) + '"' +
                     ' oninput="markUserInput(this);var n=this.closest(\'.device-item\').querySelector(\'.dev-position-num\');if(n)n.textContent=this.value;this.nextElementSibling.textContent=this.value+\'%\')"' +
                     ' onchange="controlDevicePosition(\'' + jsAttr(devId) + '\', this.value, \'' + jsAttr(entryId) + '\')">' +
                     '<span class="slider-value position-value sr-only">' + escapeHtml(currentPos) + (currentPos === '--' ? '' : '%') + '</span></div>';
@@ -2004,6 +2004,13 @@
             var val = (d.value == null || d.value === '') ? '—' : String(d.value);
             var unit = d.unit == null ? '' : String(d.unit);
             var name = d.name || d.type_label || '传感器';
+            var a11yRoom = typeof d.room === 'string' ? d.room.trim() : '';
+            // 2026-12-28 审计 P3：卡片可点/可聚焦却无名称。用 role="group"
+            // 给整张卡一个可读名称，同时保留内部控件的独立无障碍语义
+            // （不可用 button 角色包住按钮，否则读屏会吞掉内部按钮）。
+            var a11yLabel = name + ' ' + val + unit
+                + (a11yRoom ? '，' + a11yRoom : '')
+                + (online ? '' : '，不可用') + '，按回车或空格打开详情';
             return '<article class="device-item ha-device ha-sensor-chip' +
                 (online ? '' : ' is-unavailable') + '"' +
                 ' data-room="' + escapeHtml((d.room || '').trim()) + '"' +
@@ -2011,6 +2018,7 @@
                 ' data-ha-entity="' + escapeHtml(String(d.entity_id || '')) + '"' +
                 ' data-ha-on="0"' +
                 ' data-ha-search="' + escapeHtml(haSearchText(d)) + '"' +
+                ' role="group" aria-label="' + escapeHtml(a11yLabel) + '"' +
                 ' tabindex="0">' +
                 '<span class="dev-dot ' + (online ? 'dot-online' : 'dot-offline') + '"></span>' +
                 '<span class="sc-name">' + escapeHtml(name) + '</span>' +
@@ -2063,8 +2071,13 @@
                 stateText = on ? ('已开' + (hasRaw ? ' ' + Math.round(level) + '%' : '')) : '已关';
             }
             else stateText = on ? (level > 0 ? '已开 ' + Math.round(level) + '%' : '已开') : '已关';
+            // 2026-12-28 审计 P3：整卡可点/可聚焦，补分组语义与名称；内部
+            // 电源按钮仍保持独立的按钮语义（role="group" 不吞子控件）。
+            var a11yLabel = (d.name || '未命名设备') + '，' + stateText
+                + (room ? '，' + room : '') + '，按回车或空格打开详情';
             return '<article class="device-item ha-device bento-card ha-tile' +
-                (on ? ' is-on' : '') + (online ? '' : ' is-unavailable') + '"' + attrs + '>' +
+                (on ? ' is-on' : '') + (online ? '' : ' is-unavailable') + '"' + attrs +
+                ' role="group" aria-label="' + escapeHtml(a11yLabel) + '">' +
                 '<span class="dev-dot ' + (online ? 'dot-online' : 'dot-offline') + '"></span>' +
                 toggle +
                 '<span class="ha-tile-icon">' + haIconSvg(domain) + '</span>' +
@@ -2096,8 +2109,16 @@
                 ' tabindex="0"';
             var track = d.track || '待机';
             var artist = d.artist || '';
+            var a11yRoom = typeof d.room === 'string' ? d.room.trim() : '';
+            // 2026-12-28 审计 P3：可点卡片补分组名称；播放/音量等内部按钮与
+            // 滑杆的无障碍语义保持独立。
+            var a11yLabel = (d.name || '媒体') + '，' + track
+                + (artist ? '，' + artist : '')
+                + (online ? (playing ? '，播放中' : '，待机') : '，不可用')
+                + (a11yRoom ? '，' + a11yRoom : '') + '，按回车或空格打开详情';
             return '<article class="device-item ha-device bento-card ha-media-row' +
-                (playing ? ' is-on' : '') + (online ? '' : ' is-unavailable') + '"' + attrs + '>' +
+                (playing ? ' is-on' : '') + (online ? '' : ' is-unavailable') + '"' + attrs +
+                ' role="group" aria-label="' + escapeHtml(a11yLabel) + '">' +
                 '<span class="dev-dot ' + (online ? 'dot-online' : 'dot-offline') + '"></span>' +
                 '<span class="hmr-ico">' + haIconSvg('media_player') + '</span>' +
                 // v2.4.6：名称与曲名**上下两行**（左信息块），把进度条塞进中间空白，
@@ -2255,8 +2276,15 @@
                 ' data-ha-search="' + escapeHtml(haSearchText(d)) + '"' +
                 ' tabindex="0"' +
                 ' data-devstate="' + (online ? 'open' : 'offline') + '"';
+            // 2026-12-28 审计 P3：整卡可点/可聚焦但无名。role="group" +
+            // aria-label 提供名称与分组语义，内部按钮继续独立可读。
+            var a11yLabel = (d.name || '未命名设备')
+                + (room ? '，' + room : '')
+                + '，HA ' + (d.type_label || domain)
+                + (online ? '' : '，不可用') + '，按回车或空格打开详情';
             return '<article class="device-item ha-device bento-card bento-' + typeClass + layout +
-                (on ? ' is-on' : '') + (online ? '' : ' is-unavailable') + '"' + attrs + '>' +
+                (on ? ' is-on' : '') + (online ? '' : ' is-unavailable') + '"' + attrs +
+                ' role="group" aria-label="' + escapeHtml(a11yLabel) + '">' +
                 '<div class="bento-head">' +
                     '<span class="dev-dot ' + (online ? 'dot-online' : 'dot-offline') + '"></span>' +
                     '<span class="bento-icon">' + haIconSvg(domain) + '</span>' +
@@ -3424,6 +3452,7 @@
             return '<button class="btn btn-slate btn-sm" type="button" data-room-picker="1" data-room-kind="ha"' +
                 ' data-room-device-id="' + escapeHtml(String(d.device_id)) +
                 '" data-room-area-id="' + escapeHtml(String(d.area_id || '')) +
+                '" data-room-inherited="' + (d.area_inherited === true ? '1' : '0') + '"' +
                 '" data-room-current-name="' + escapeHtml(String(d.room || '')) +
                 '" data-room-device-name="' + escapeHtml(String(d.name || '')) +
                 '" onclick="openRoomPickerFromButton(this)">设置房间</button>';
@@ -3782,6 +3811,7 @@
                             '<div class="ha-detail-value cover-pos-value">' + posVal + '%</div>' +
                             '<input class="bento-slider ha-detail-slider" type="range" min="0" max="100" step="1" value="' +
                                 posVal + '" style="--val:' + posVal + '%" data-ha-cover-pos="1"' +
+                                ' aria-label="开合度"' +
                                 (online ? '' : ' disabled') + '>' +
                         '</div></div>';
                 }
@@ -3800,6 +3830,7 @@
                             '<div class="ha-detail-value fan-pct-value">' + fanPct + '%</div>' +
                             '<input class="bento-slider ha-detail-slider" type="range" min="0" max="100" step="10" value="' +
                                 fanPct + '" style="--val:' + fanPct + '%" data-ha-fan-pct="1"' +
+                                ' aria-label="风速百分比"' +
                                 (online ? '' : ' disabled') + '>' +
                         '</div></div>';
                 }
@@ -3881,7 +3912,7 @@
             var roomButton = _haRoomPickerButton(d);
             html += '<div class="sheet-sec">' +
                 '<div class="sheet-sec-title">信息</div>' +
-                _haInfoRow('房间', d.room || '未分配') +
+                _haInfoRow('房间', (d.room || '未分配') + (d.area_inherited === true ? '（继承自父设备）' : '')) +
                 (roomButton ? '<div class="sheet-actions" style="margin-top:8px;">' + roomButton + '</div>' : '') +
                 _haInfoRow('类型', d.type_label || domain) +
                 _haInfoRow('型号', d.model || '') +
@@ -4091,6 +4122,25 @@
                     visible++;
                     if (isOther) visibleOther++; else visibleOpeners++;
                 }
+            }
+
+            // 2026-12-28 审计 P3：分组可见性与计数跟随当前筛选。
+            // 旧实现只在 renderHaDevices 写全屋总数，并靠 CSS
+            // `.ha-group:has(.ha-group-body):not(:has(...))` 收起普通组：
+            //  · 传感器组结构是 .ha-sensor-strip，不是 .ha-group-body，空组永远留下；
+            //  · .ha-group-count 从不随房间/范围/在线/搜索变化。
+            // 这里按组内 .device-item 的实际 hidden 状态统一处理，不依赖组内结构，
+            // 因此 .ha-group-body 与 .ha-sensor-strip 都适用；回到 all 自动恢复。
+            const groups = document.querySelectorAll('.ha-group');
+            for (const group of groups) {
+                const groupCards = group.querySelectorAll('.device-item');
+                let shown = 0;
+                for (const item of groupCards) {
+                    if (!item.hidden) shown++;
+                }
+                group.hidden = shown === 0;
+                const groupCountEl = group.querySelector('.ha-group-count');
+                if (groupCountEl) setTextIfChanged(groupCountEl, String(shown));
             }
 
             const openerLabel = document.getElementById('openerGroupLabel');
@@ -4671,17 +4721,21 @@
             if (!newName || newName === currentName) return;
             // v1.7.12（第 6 轮审计 L-6）：客户端先行校验——旧版把纯空白/超长/
             // 含控制符的名字直发 HA 服务（服务端 name 只校 str 非空），
-            // 设备最终显示空白名。trim 后判空 + 限 64 字 + 剔除控制字符。
+            // 设备最终显示空白名。trim 后判空 + 剔除控制字符。
+            // 2026-12-28 审计 P3：上限与后端 device_manager.rename_device 一致（50 字），
+            // 旧前端 64 会让 51–64 字在服务端失败。
             const cleaned = newName.replace(/[\u0000-\u001f\u007f]/g, '').trim();
             if (!cleaned) { showToast('名称不能为空', 'err'); return; }
-            if (cleaned.length > 64) { showToast('名称过长（最多 64 字）', 'err'); return; }
+            if (cleaned.length > 50) { showToast('名称过长（最多 50 字）', 'err'); return; }
             if (cleaned === currentName) return;
             showToast('正在重命名...', 'warn');
             try {
                 const resp = await haApi('/services/window_controller_gateway/rename_device', 'POST', {
                     device_id: deviceId, name: cleaned
                 });
-                if (!resp.ok) throw new Error('HA API ' + resp.status);
+                // 2026-12-28 审计 P3：把服务端拒绝原因（如「名称过长或设备不存在」）
+                // 交给用户，而不是只回显状态码。
+                if (!resp.ok) throw new Error(await haErrDetail(resp));
                 showToast('重命名成功: ' + cleaned, 'ok');
                 setTimeout(() => loadGatewayDevices(entryId, GATEWAY_SN_BY_ENTRY[entryId] || ''), 2000);
             } catch (e) {
@@ -4741,11 +4795,15 @@
                 : [];
             const currentArea = button.getAttribute('data-room-area-id') || '';
             const currentName = button.getAttribute('data-room-current-name') || '';
+            const inherited = button.getAttribute('data-room-inherited') === '1';
             const kind = button.getAttribute('data-room-kind') || 'ha';
             const deviceName = button.getAttribute('data-room-device-name') || currentName || deviceId;
             const entryId = button.getAttribute('data-room-entry-id') || '';
-            let selected = currentArea;
-            if (!selected && currentName) {
+            // 子设备没有自己的 area_id 时，后端给的是“有效区域”（父设备）；此时
+            // 默认选中“继承”而不是把父区域显式写到子设备上，避免一次空保存改变
+            // HA 的继承关系。显式区域/主设备仍按当前 area_id 预选。
+            let selected = inherited ? '' : currentArea;
+            if (!inherited && !selected && currentName) {
                 const matched = areas.filter(function (item) { return item.name === currentName; })[0];
                 if (matched) selected = matched.area_id;
             }
@@ -4757,6 +4815,7 @@
                 entryId: entryId,
                 kind: kind,
                 name: deviceName,
+                inherited: inherited,
             };
             _roomPickerOpener = button;
             _roomPickerBusy = false;
@@ -4774,9 +4833,11 @@
                     '<div class="sheet-sec">' +
                         '<div class="sheet-sec-title">房间位置</div>' +
                         '<select id="roomPickerSelect" class="oc-select room-picker-select" aria-label="房间位置">' +
-                            '<option value="">未分配（不设房间）</option>' + optionsHtml +
+                            '<option value="">' + (inherited ? '跟随父设备（继承）' : '未分配（不设房间）') + '</option>' + optionsHtml +
                         '</select>' +
-                        '<p class="sheet-tip">房间来自 Home Assistant 的「区域」。如需新建或重命名房间，请到 HA 设置 → 区域。</p>' +
+                        '<p class="sheet-tip">房间来自 Home Assistant 的「区域」。' +
+                            (inherited ? '当前房间来自父设备；选择「跟随父设备（继承）」不会把父区域写成子设备自己的房间。' : '') +
+                            '如需新建或重命名房间，请到 HA 设置 → 区域。</p>' +
                         '<div id="roomPickerError" class="oc-warn" hidden></div>' +
                     '</div>' +
                     '<div class="sheet-actions">' +
@@ -4827,7 +4888,8 @@
             }
             _roomPickerBusy = false;
             closeRoomPicker(true);
-            showToast(chosen ? ('已设置房间：' + areaName) : '已取消房间分配', 'ok');
+            showToast(chosen ? ('已设置房间：' + areaName)
+                : (ctx.inherited ? '已保持跟随父设备区域' : '已取消房间分配'), 'ok');
             if (ctx.kind === 'gateway') {
                 if (_drawerDevId === ctx.deviceId) closeDeviceSettings();
                 if (ctx.entryId) {
@@ -5282,12 +5344,12 @@
                 '<div class="sheet-sec-title">运行参数</div>' +
                 '<div class="slider-group">' +
                 '<div class="slider-row"><span class="slider-label">速度</span>' +
-                '<input type="range" class="speed-slider" min="' + escapeHtml(speedMin) + '" max="' + escapeHtml(speedMax) + '" value="' + escapeHtml(speedVal) + '"' +
+                '<input type="range" class="speed-slider" aria-label="速度" min="' + escapeHtml(speedMin) + '" max="' + escapeHtml(speedMax) + '" value="' + escapeHtml(speedVal) + '"' +
                 ' oninput="markUserInput(this);this.nextElementSibling.textContent=this.value' + (speedUnit ? '+\'' + jsAttr(speedUnit) + '\'' : '') + '"' +
                 ' onchange="controlDevice(\'' + jsAttr(devId) + '\',\'set_speed\',\'' + jsAttr(entryId) + '\', this.value)">' +
                 '<span class="slider-value speed-value">' + escapeHtml(paramTextOf(speedEntity)) + '</span></div>' +
                 '<div class="slider-row"><span class="slider-label">力度</span>' +
-                '<input type="range" class="strength-slider" min="' + escapeHtml(strengthMin) + '" max="' + escapeHtml(strengthMax) + '" value="' + escapeHtml(strengthVal) + '"' +
+                '<input type="range" class="strength-slider" aria-label="力度" min="' + escapeHtml(strengthMin) + '" max="' + escapeHtml(strengthMax) + '" value="' + escapeHtml(strengthVal) + '"' +
                 ' oninput="markUserInput(this);this.nextElementSibling.textContent=this.value' + (strengthUnit ? '+\'' + jsAttr(strengthUnit) + '\'' : '') + '"' +
                 ' onchange="controlDevice(\'' + jsAttr(devId) + '\',\'set_strength\',\'' + jsAttr(entryId) + '\', this.value)">' +
                 '<span class="slider-value strength-value">' + escapeHtml(paramTextOf(strengthEntity)) + '</span></div>' +
@@ -5365,37 +5427,93 @@
             // 会陈旧（2026-08-29 实测停在 1.3.0），把「最新发布版」误判成旧值、
             // 升级徽章永不点亮。现两源都拉、合并取最大版本号，单源失败不互碍。
             // GitHub 先入列：同版本时优先取其条目（html_url 详情页更全）。
+            //
+            // 2026-12-28 审计 P1-4：「单源失败不互碍」不能变成「单源陈旧也当真」。
+            // 逐源记录 ok/error/latestVersion，并返回完整度（失败/空数据/版本不
+            // 一致）；是否敢说「已是最新」由调用方结合 CURRENT_VERSION 判定。
+            // 本函数保持纯数据层，不引用 CURRENT_VERSION。
             const all = [];
+            const sourceNames = ['github', 'gitee'];
+            const sources = {
+                github: { ok: false, error: null, latestVersion: null },
+                gitee: { ok: false, error: null, latestVersion: null },
+            };
+            function noteSource(name, releases) {
+                sources[name].ok = true;
+                for (const r of releases) {
+                    const ver = String((r && r.tag_name) || '').replace(/^v/, '');
+                    if (/^\d+(\.\d+)+$/.test(ver)
+                            && compareVersions(ver, sources[name].latestVersion || '0.0.0') > 0) {
+                        sources[name].latestVersion = ver;
+                    }
+                }
+                all.push.apply(all, releases);
+            }
             try {
                 const ghResp = await fetchT(INGRESS_BASE + 'api/github/repos/fangwenyi-dev/HJKJ/releases?per_page=100', { cache: 'no-store' }, 20000);
-                if (ghResp.ok) {
-                    const d = await ghResp.json();
-                    if (Array.isArray(d)) all.push(...d);
-                }
-            } catch (e) { /* GitHub 限流/异常，Gitee 仍可独立工作 */ }
+                if (!ghResp.ok) throw new Error('GitHub HTTP ' + ghResp.status);
+                const d = await ghResp.json();
+                if (!Array.isArray(d)) throw new Error('GitHub 返回数据不是数组');
+                noteSource('github', d);
+            } catch (e) {
+                // GitHub 限流/异常：记录原因；Gitee 仍可独立工作，但完整度会降级。
+                sources.github.ok = false;
+                sources.github.error = (e && e.message) ? String(e.message) : String(e);
+            }
             try {
                 // v1.7.31（现场批次）：Gitee API 默认按创建**升序**返回——release
                 // 数超过 per_page 后，第一页只有最旧 100 条（0918 实锤：首页最大
                 // v1.7.15，人工补齐的 v1.7.25~30 全在窗外），徽章 Gitee 面永远
                 // 看不到新版。direction=desc 让最新进第一页（实测首页即 v1.7.30）。
                 const giteeResp = await fetchT(INGRESS_BASE + 'api/gitee/repos/fangwenyi-dev/HJKJ/releases?per_page=100&direction=desc', { cache: 'no-store' }, 20000);
-                if (giteeResp.ok) {
-                    const d = await giteeResp.json();
-                    if (Array.isArray(d)) all.push(...d);
-                }
-            } catch (e) { /* Gitee 网络异常，GitHub 仍可独立工作 */ }
-            if (all.length === 0) throw new Error('更新源不可用（Gitee/GitHub 均无数据）');
+                if (!giteeResp.ok) throw new Error('Gitee HTTP ' + giteeResp.status);
+                const d = await giteeResp.json();
+                if (!Array.isArray(d)) throw new Error('Gitee 返回数据不是数组');
+                noteSource('gitee', d);
+            } catch (e) {
+                // Gitee 网络异常：同样记录，避免把单源结果当成全量事实。
+                sources.gitee.ok = false;
+                sources.gitee.error = (e && e.message) ? String(e.message) : String(e);
+            }
+            if (all.length === 0) {
+                // 两源都失败/空数组时保持抛错；错误里带上各自原因便于排查。
+                const detail = sourceNames.map(function (n) {
+                    const s = sources[n];
+                    return (n === 'github' ? 'GitHub' : 'Gitee') + ': '
+                        + (s.ok ? '无 Release 数据' : (s.error || '不可用'));
+                }).join('；');
+                throw new Error('更新源不可用（' + detail + '）');
+            }
             let latestVersion = '0.0.0';
             let latestRelease = null;
             for (const r of all) {
-                const ver = (r.tag_name || '').replace(/^v/, '');
+                const ver = String((r && r.tag_name) || '').replace(/^v/, '');
                 if (/^\d+(\.\d+)+$/.test(ver) && compareVersions(ver, latestVersion) > 0) {
                     latestVersion = ver;
                     latestRelease = r;
                 }
             }
-            if (!latestRelease) throw new Error('未找到任何 Release');
-            return { latestVersion, latestRelease };
+            if (!latestRelease) throw new Error('未找到任何有效 Release（更新源均无版本号）');
+            const unavailable = sourceNames.filter(function (n) { return !sources[n].ok; });
+            const empty = sourceNames.filter(function (n) {
+                return sources[n].ok && !sources[n].latestVersion;
+            });
+            const versionMismatch = !!(sources.github.latestVersion
+                && sources.gitee.latestVersion
+                && compareVersions(sources.github.latestVersion,
+                    sources.gitee.latestVersion) !== 0);
+            const complete = unavailable.length === 0 && empty.length === 0
+                && !versionMismatch;
+            return {
+                latestVersion,
+                latestRelease,
+                sources,
+                allSourcesOk: unavailable.length === 0,
+                unavailable,
+                empty,
+                versionMismatch,
+                complete,
+            };
         }
 
         // 头部「检查更新」按钮徽章：发现新版时变绿 + 右上角圆点。
@@ -5403,16 +5521,34 @@
         // 旧实现用 textContent 赋值会**删掉 SVG** 并把文字溢出圆钮压住"刷新"；
         // `.icon-btn` 又覆盖同特异度的 `.btn-success`，绿色也不生效。徽章改为
         // 纯 class + title/aria-label，图标与命中区域保持不变。
-        function renderUpdateBadge(latestVersion) {
+        function renderUpdateBadge(latestVersion, meta) {
             const btn = document.getElementById('checkUpdateBtn');
             if (!btn) return;
-            const hasUpdate = !!(latestVersion
+            const incomplete = !!(meta && meta.complete === false);
+            const hasNew = !!(latestVersion
                 && compareVersions(latestVersion, CURRENT_VERSION) > 0);
+            const hadUpdate = btn.classList.contains('has-update');
+            // 2026-12-28 审计 P1-4：不完整检查不得熄灭已有徽章；但完整检查确认
+            // 无更新时必须清除。发现更高版本则无论源是否完整都点亮（并标注）。
+            const hasUpdate = hasNew || (incomplete && hadUpdate);
             btn.classList.toggle('has-update', hasUpdate);
             btn.classList.remove('btn-primary', 'btn-success');
-            if (hasUpdate) {
-                btn.title = '有可用升级 v' + latestVersion + '（点击查看详情与升级引导）';
-                btn.setAttribute('aria-label', '有可用升级 v' + latestVersion + '，点击查看');
+            if (hasNew) {
+                const note = incomplete ? '（部分更新源不可用，版本可能不是最终最新）' : '';
+                btn.title = '有可用升级 v' + latestVersion + note + '（点击查看详情与升级引导）';
+                btn.setAttribute('aria-label', '有可用升级 v' + latestVersion
+                    + (incomplete ? '（部分更新源不可用）' : '') + '，点击查看');
+            } else if (hasUpdate) {
+                const seen = latestVersion ? '，当前仅见 v' + latestVersion : '';
+                const err = meta && meta.error ? '（' + meta.error + '）' : '';
+                btn.title = '更新源检查不完整或版本陈旧' + seen + err
+                    + '，无法确认最新；保留此前发现的升级提示';
+                btn.setAttribute('aria-label', '此前发现可用升级，更新源检查不完整，点击查看');
+            } else if (incomplete) {
+                const seen = latestVersion ? '，当前仅见 v' + latestVersion : '';
+                const err = meta && meta.error ? '（' + meta.error + '）' : '';
+                btn.title = '更新源不可用或数据不完整' + seen + err + '，暂无法确认最新版本';
+                btn.setAttribute('aria-label', '检查更新（更新源不完整）');
             } else {
                 btn.title = '检查更新';
                 btn.setAttribute('aria-label', '检查更新');
@@ -5435,11 +5571,20 @@
                 localStorage.setItem('huijian_last_update_check', String(Date.now()));
             } catch (e) { /* 存储不可用则退化为不去重 */ }
             try {
-                const { latestVersion } = await fetchLatestRelease();
-                renderUpdateBadge(latestVersion);
+                const result = await fetchLatestRelease();
+                const latestVersion = result.latestVersion;
+                // 「完整」还要求可见版本不低于当前版本：两个源都返回陈旧值时，
+                // 不能据此确认无更新（审计 P1-4）。
+                const behindCurrent = compareVersions(latestVersion, CURRENT_VERSION) < 0;
+                renderUpdateBadge(latestVersion, {
+                    complete: result.complete !== false && !behindCurrent,
+                });
             } catch (e) {
                 console.log('自动检查更新失败:', e.message);
                 // 失败也保留时间戳，避免限流/断网时其他标签立刻重试放大压力
+                // 2026-12-28 审计 P1-4：失败/不完整时保留已有徽章，只把原因写进
+                // title；只有完整检查确认无更新才允许熄灭。
+                renderUpdateBadge('', { complete: false, error: e.message });
             }
         }
 
@@ -5466,17 +5611,50 @@
                 }, 0);
             }
             try {
-                const { latestVersion, latestRelease } = await fetchLatestRelease();
-                renderUpdateBadge(latestVersion);
+                const result = await fetchLatestRelease();
+                const latestVersion = result.latestVersion;
+                const latestRelease = result.latestRelease;
+                const sourceComplete = result.complete !== false;
+                const behindCurrent = compareVersions(latestVersion, CURRENT_VERSION) < 0;
+                const complete = sourceComplete && !behindCurrent;
+                renderUpdateBadge(latestVersion, { complete: complete });
                 const hasUpdate = compareVersions(latestVersion, CURRENT_VERSION) > 0;
+                // 2026-12-28 审计 P1-4：手动检查同样给出每个源的成败与版本。
+                let sourceDetail = '';
+                if (result.sources) {
+                    const srcParts = [];
+                    const srcOrder = ['github', 'gitee'];
+                    for (const name of srcOrder) {
+                        const s = result.sources[name];
+                        if (!s) continue;
+                        const label = name === 'github' ? 'GitHub' : 'Gitee';
+                        let stateText;
+                        if (!s.ok) {
+                            stateText = '不可用' + (s.error ? '（' + s.error + '）' : '');
+                        } else if (!s.latestVersion) {
+                            stateText = '无有效 Release';
+                        } else {
+                            stateText = 'v' + s.latestVersion;
+                        }
+                        srcParts.push(label + ': ' + stateText);
+                    }
+                    if (srcParts.length) {
+                        sourceDetail = '<div class="update-desc" style="margin-top:8px;">更新源状态：' +
+                            escapeHtml(srcParts.join(' · ')) + '</div>';
+                    }
+                }
                 if (hasUpdate) {
                     const body = latestRelease.body || '暂无变更日志';
                     const truncatedBody = body.length > 800 ? body.substring(0, 800) + '...' : body;
+                    const partialNote = complete ? '' :
+                        '<div class="update-desc" style="margin-top:8px;">' +
+                        '注意：部分更新源不可用或未返回有效版本，以上为当前可用源中发现的最高版本，可能不是最终最新。</div>';
                     content.innerHTML = '<div class="update-box"><div class="update-info">' +
                         '<div class="update-title">发现新版本 v' + escapeHtml(latestVersion) + '</div>' +
                         '<div class="update-desc">当前版本 v' + CURRENT_VERSION + '</div></div>' +
                         '<button class="btn btn-success" onclick="doUpgrade()">去加载项页面更新</button>' +
                         '<a class="btn btn-primary" href="' + safeReleaseUrl(latestRelease.html_url) + '" target="_blank" rel="noopener noreferrer">查看详情</a></div>' +
+                        partialNote + sourceDetail +
                         '<div style="margin-top:10px;font-size:12px;color:var(--text-secondary);white-space:pre-wrap;">' + escapeHtml(truncatedBody) + '</div>' +
                         '<div style="margin-top:8px;font-size:12px;color:var(--text-secondary);">' +
                         '提示：Supervisor 安全设计禁止插件通过 API 自我更新（一键升级会返回 403/400）。' +
@@ -5485,10 +5663,27 @@
                         '说明本加载项已与加载项商店失去关联（安装后被删除仓库，或商店刷新失败——国内网络访问 GitHub 不通时常见）。' +
                         '恢复方法：设置 → 加载项 → 加载项商店 → ⋮ → 仓库，重新添加 ' +
                         'https://github.com/fangwenyi-dev/HJKJ 并更新商店，再回到本页重试。</div>';
+                } else if (!complete) {
+                    // 单源失败/空数据/版本不一致/更新源陈旧：绝不显示「已是最新」。
+                    let reasonParts = [];
+                    if (!sourceComplete) {
+                        reasonParts.push(result.versionMismatch
+                            ? 'GitHub 与 Gitee 返回的版本不一致'
+                            : '部分更新源不可用或未返回有效 Release');
+                    }
+                    if (behindCurrent) {
+                        reasonParts.push('更新源版本低于当前 v' + CURRENT_VERSION + '，可能陈旧');
+                    }
+                    const reason = (reasonParts.length ? reasonParts.join('；') + '；' : '') +
+                        '当前仅见 v' + escapeHtml(latestVersion) + '，无法确认最新。';
+                    content.innerHTML = '<div class="update-box"><div class="update-info">' +
+                        '<div class="update-title">⚠ 无法确认最新</div>' +
+                        '<div class="update-desc">' + reason + '</div></div></div>' + sourceDetail;
                 } else {
                     content.innerHTML = '<div class="update-box update-ok"><div class="update-info">' +
                         '<div class="update-title">✅ 已是最新版本 v' + CURRENT_VERSION + '</div>' +
-                        '<div class="update-desc">发布源最新版本: v' + escapeHtml(latestVersion) + '</div></div></div>';
+                        '<div class="update-desc">发布源最新版本: v' + escapeHtml(latestVersion) + '</div></div></div>' +
+                        sourceDetail;
                 }
             } catch (e) {
                 content.innerHTML = '<div class="update-box update-err"><div class="update-info">' +
@@ -5753,7 +5948,13 @@
             showToast._last = { msg: message, type: type || 'ok', at: now };
             document.querySelectorAll('.toast').forEach(el => el.remove());
             const toast = document.createElement('div');
-            toast.className = 'toast toast-' + (type || 'ok');
+            const toastType = type || 'ok';
+            toast.className = 'toast toast-' + toastType;
+            // 2026-12-28 审计 P3：toast 必须进入无障碍 live region；错误用
+            // alert/assertive 立刻播报，其余用 status/polite，整体原子播报。
+            toast.setAttribute('role', toastType === 'err' ? 'alert' : 'status');
+            toast.setAttribute('aria-live', toastType === 'err' ? 'assertive' : 'polite');
+            toast.setAttribute('aria-atomic', 'true');
             toast.textContent = message;
             document.body.appendChild(toast);
             setTimeout(() => {

@@ -45,6 +45,10 @@ BRIDGE_DIGEST_SUFFIXES = (".py", ".json", ".yaml", ".yml")
 COVER_FEATURE_SET_POSITION = 4
 MAX_BODY_BYTES = 64 * 1024
 _FLOW_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+# 一个被页面遗弃的 Tuya config flow 会一直持有临时 MQTT/云网关连接；记录超过
+# 这个时间后在下次 start 时先 DELETE 清理、再新建。按创建时间算固定有效期，
+# 不做滑动续期，避免一个旧流程被无限延长。
+ACTIVE_FLOW_TTL_SECONDS = 15 * 60
 
 
 class AgentError(Exception):
@@ -252,6 +256,9 @@ class TuyaCloudAgent:
             self.data_dir = self.config_dir / ".huijian_tuya"
         self._lock = threading.RLock()
         self.restart_marker_path = self.data_dir / "tuya_cloud_ha_bridge_restart_pending.json"
+        # 页面刷新/关闭/第二标签页后定位旧 flow 的唯一线索（HA REST 没有
+        # “列出在途 config flow”的接口）。只存 flow 标识与时间，不存凭据。
+        self.active_flow_path = self.data_dir / "tuya_cloud_ha_bridge_active_flow.json"
 
     # ---- 等待重启标记（用于跨刷新/跨浏览器的提示） ------------------------
 
@@ -510,81 +517,359 @@ class TuyaCloudAgent:
             )
         return True
 
-    def start_tuya_integration(self) -> dict[str, Any]:
-        """启动 Tuya Cloud HA Bridge 配置流程，返回 API Key 步骤。"""
-        self._require_tuya_integration_ready()
-        if self._bridge_entries():
-            raise AgentError(
-                "Tuya Cloud HA Bridge 集成已存在，无需重复添加", 409, "already_configured"
-            )
-        handlers = self._config_flow_handlers()
-        if handlers is not None and BRIDGE_DOMAIN not in handlers:
-            raise AgentError(
-                "Home Assistant 还没有加载 Tuya Cloud HA Bridge（config flow handler 不可用）。"
-                "刚安装/同步后必须先完整重启 Home Assistant，再回来点「一键添加」。",
-                409,
-                "bridge_not_loaded",
-            )
+    # ---- 活动 flow 的持久化 / 单飞 / 恢复 --------------------------------
+    #
+    # v2.8.2 的“显式取消失败可重试 / 已有 entry 清理自身 flow / confirm 幂等”
+    # 都依赖前端还记得 flow_id；页面刷新、崩溃或第二个标签页会让它丢失，HA
+    # 里的旧 flow（连同 vendor 的临时 MQTT 客户端与云上临时虚拟网关）就只能
+    # 等 HA 重启。这里把当前 flow 落盘到 data_dir，start 先校验并复用，已终止
+    # 或超过 TTL 则先清理再新建，保证同一时刻最多一个由本助手创建的临时 flow。
+
+    def _read_active_flow(self) -> dict[str, Any] | None:
         try:
-            flow = self.ha.request(
-                "POST",
-                "/config/config_entries/flow",
-                {"handler": BRIDGE_DOMAIN},
-                timeout=30,
+            raw = self.active_flow_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError:
+            LOGGER.warning("读取涂鸦配置流程记录失败", exc_info=True)
+            return None
+        try:
+            value = json.loads(raw)
+        except json.JSONDecodeError:
+            LOGGER.warning("涂鸦配置流程记录损坏，将忽略并重新创建")
+            return None
+        if not isinstance(value, dict):
+            return None
+        flow_id = value.get("flow_id")
+        created_at = value.get("created_at")
+        entry = value.get("entry")
+        if (
+            not isinstance(flow_id, str)
+            or not _FLOW_ID_RE.fullmatch(flow_id)
+            or isinstance(created_at, bool)
+            or not isinstance(created_at, (int, float))
+            or entry not in (None, BRIDGE_DOMAIN)
+        ):
+            return None
+        step = value.get("step")
+        return {
+            "entry": BRIDGE_DOMAIN,
+            "flow_id": flow_id,
+            "step": step if isinstance(step, str) else "",
+            "created_at": float(created_at),
+        }
+
+    def _write_active_flow(
+        self, flow_id: str, step: str, *, created_at: float | None = None
+    ) -> None:
+        now = time.time()
+        record = {
+            "version": 1,
+            "entry": BRIDGE_DOMAIN,
+            "flow_id": flow_id,
+            "step": step,
+            "created_at": created_at if created_at is not None else now,
+            "updated_at": now,
+            "ttl_seconds": ACTIVE_FLOW_TTL_SECONDS,
+        }
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            temporary = self.active_flow_path.with_suffix(".json.tmp")
+            temporary.write_text(
+                json.dumps(record, ensure_ascii=False), encoding="utf-8"
+            )
+            os.replace(temporary, self.active_flow_path)
+        except OSError as exc:
+            raise AgentError(
+                f"写入涂鸦配置流程记录失败（未保存 flow_id）：{exc}",
+                500,
+                "flow_persist_failed",
+            ) from exc
+
+    def _clear_active_flow(self, flow_id: str | None = None) -> None:
+        """清除记录；给了 flow_id 时只在记录仍指向该 flow 时删除。"""
+        if flow_id is not None:
+            record = self._read_active_flow()
+            if record is not None and record["flow_id"] != flow_id:
+                return
+        try:
+            self.active_flow_path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            LOGGER.warning("清除涂鸦配置流程记录失败", exc_info=True)
+
+    def _refresh_active_flow(self, flow_id: str, step: str) -> None:
+        """推进记录里的步骤；写失败只记日志，不影响已成功的 flow 操作。"""
+        record = self._read_active_flow()
+        try:
+            if record is None:
+                self._write_active_flow(flow_id, step)
+            elif record["flow_id"] == flow_id:
+                self._write_active_flow(flow_id, step, created_at=record["created_at"])
+        except AgentError:
+            LOGGER.warning("更新涂鸦配置流程记录失败（不影响本次操作）", exc_info=True)
+
+    def _active_flow_expired(self, record: dict[str, Any]) -> bool:
+        return (time.time() - record["created_at"]) > ACTIVE_FLOW_TTL_SECONDS
+
+    def _active_flow_info(self) -> dict[str, Any] | None:
+        record = self._read_active_flow()
+        if record is None:
+            return None
+        expires_at = record["created_at"] + ACTIVE_FLOW_TTL_SECONDS
+        step = record["step"]
+        api_step = "api_key" if step == "user" else (
+            step if step == "bind_gateway" else ""
+        )
+        return {
+            "flow_id": record["flow_id"],
+            "step": api_step,
+            "created_at": record["created_at"],
+            "expires_at": expires_at,
+            "ttl_seconds": ACTIVE_FLOW_TTL_SECONDS,
+            "expired": time.time() > expires_at,
+            "resumable": time.time() <= expires_at,
+        }
+
+    def _delete_recorded_flow(
+        self, record: dict[str, Any], *, strict: bool
+    ) -> bool:
+        """清理记录指向的旧 flow；strict 时清理失败抛错，避免叠加多个 flow。"""
+        flow_id = record["flow_id"]
+        try:
+            self._delete_tuya_flow(flow_id)
+        except AgentError as exc:
+            if strict:
+                raise AgentError(
+                    "清理上一次的涂鸦配置流程失败，请重试（未创建重复流程）："
+                    f"{exc.message}",
+                    502,
+                    "flow_cancel_failed",
+                ) from exc
+            LOGGER.warning("清理旧的 Tuya 配置流程 %s 失败：%s", flow_id, exc.message)
+            return False
+        self._clear_active_flow(flow_id)
+        return True
+
+    def expire_stale_active_flow(self) -> bool:
+        """清理超过 TTL 的活动 flow（后台清扫和手动兜底共用，返回是否清理）。"""
+        with self._lock:
+            record = self._read_active_flow()
+            if record is None or not self._active_flow_expired(record):
+                return False
+            if not self._delete_recorded_flow(record, strict=False):
+                return False
+            LOGGER.info("已清理超过 TTL 的 Tuya 配置流程 %s", record["flow_id"])
+            return True
+
+    def start_flow_expiry_watcher(
+        self, interval: float = 60.0
+    ) -> threading.Thread:
+        """启动后台 TTL 清扫（daemon）：页面崩溃后再也没回来也能回收临时连接。"""
+
+        def run() -> None:
+            while True:
+                time.sleep(interval)
+                try:
+                    self.expire_stale_active_flow()
+                except Exception:  # noqa: BLE001 - 保留服务进程，下一轮再试
+                    LOGGER.warning("清理过期 Tuya 配置流程失败", exc_info=True)
+
+        thread = threading.Thread(
+            target=run, name="tuya-flow-expiry-watcher", daemon=True
+        )
+        thread.start()
+        return thread
+
+    @staticmethod
+    def _flow_response(
+        flow: dict[str, Any], flow_id: str, *, resumed: bool = False
+    ) -> dict[str, Any]:
+        step = str(flow.get("step_id") or "")
+        payload: dict[str, Any] = {
+            "ok": True,
+            "flow_id": flow_id,
+            "step": "api_key" if step == "user" else step,
+            "step_id": step,
+            "placeholders": _safe_tuya_placeholders(
+                flow.get("description_placeholders")
+            ),
+        }
+        if step == "bind_gateway":
+            qr_code = _find_qr_value(flow.get("data_schema"))
+            payload["qr_code"] = qr_code
+            payload["qr_available"] = bool(qr_code)
+        if resumed:
+            payload["resumed"] = True
+        return payload
+
+    def _resume_active_flow(
+        self, record: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """旧 flow 仍可继续则复用；已失效/已终止则清理记录后返回 None。"""
+        flow_id = record["flow_id"]
+        try:
+            current = self.ha.request(
+                "GET", f"/config/config_entries/flow/{flow_id}", timeout=15
             )
         except AgentError as exc:
-            if "Invalid handler specified" in exc.message or "HTTP 404" in exc.message:
-                raise AgentError(
-                    "Home Assistant 还没有加载 Tuya Cloud HA Bridge（config flow handler 不可用）。"
-                    "刚安装/同步后必须先完整重启 Home Assistant，再回来点「一键添加」。",
-                    409,
-                    "bridge_not_loaded",
-                ) from exc
+            if self._flow_not_found_message(exc.message):
+                self._clear_active_flow(flow_id)
+                return None
             raise AgentError(
-                f"启动 Tuya Cloud HA Bridge 配置流程失败：{exc.message}",
+                f"读取上一次的涂鸦配置流程状态失败：{exc.message}",
                 502,
                 "integration_flow_failed",
             ) from exc
-        if not isinstance(flow, dict):
+        if not isinstance(current, dict):
             raise AgentError(
-                f"HA 配置流程返回异常：{flow!r}", 502, "integration_flow_failed"
+                f"上一次的涂鸦配置流程状态异常：{current!r}",
+                502,
+                "integration_flow_failed",
             )
-        errors = flow.get("errors") or {}
-        if errors:
-            raise AgentError(
-                _tuya_error_text(errors), 400, "integration_flow_invalid"
-            )
-        flow_type = flow.get("type")
-        if flow_type == "abort":
-            reason = str(flow.get("reason") or "")
-            if reason == "already_configured":
+        handler = current.get("handler")
+        if isinstance(handler, str) and handler and handler != BRIDGE_DOMAIN:
+            self._delete_recorded_flow(record, strict=True)
+            return None
+        flow_type = current.get("type")
+        step = str(current.get("step_id") or "")
+        if flow_type == "form" and step in ("user", "bind_gateway"):
+            self._refresh_active_flow(flow_id, step)
+            return self._flow_response(current, flow_id, resumed=True)
+        # abort、create_entry 或其他意外步骤都已无法继续；先 DELETE（404=已清理）
+        # 确认旧 flow 不再持有临时客户端，再允许新建。
+        self._delete_recorded_flow(record, strict=True)
+        return None
+
+    def start_tuya_integration(self) -> dict[str, Any]:
+        """启动 Tuya Cloud HA Bridge 配置流程，或恢复上次未完成的流程。"""
+        with self._lock:
+            self._require_tuya_integration_ready()
+            entries = self._bridge_entries()
+            record = self._read_active_flow()
+            if entries:
+                if record is not None:
+                    # 已有 entry 时即使本页提前退出，也要先收拾自己留下的 flow，
+                    # 不能让临时 MQTT 客户端/云网关跟着一起残留。
+                    self._delete_recorded_flow(record, strict=True)
                 raise AgentError(
                     "Tuya Cloud HA Bridge 集成已存在，无需重复添加",
                     409,
                     "already_configured",
                 )
-            raise AgentError(
-                f"Tuya 配置流程已中止：{reason}", 409, "integration_flow_aborted"
-            )
-        flow_id = str(flow.get("flow_id") or "")
-        step = str(flow.get("step_id") or "")
-        if flow_type != "form" or not flow_id:
-            raise AgentError(
-                f"HA 未返回 Tuya Cloud HA Bridge 配置表单：{flow!r}",
-                502,
-                "integration_flow_failed",
-            )
-        return {
-            "ok": True,
-            "flow_id": flow_id,
-            "step": "api_key" if step == "user" else step,
-            "step_id": step,
-            "placeholders": _safe_tuya_placeholders(flow.get("description_placeholders")),
-        }
+            handlers = self._config_flow_handlers()
+            if handlers is not None and BRIDGE_DOMAIN not in handlers:
+                raise AgentError(
+                    "Home Assistant 还没有加载 Tuya Cloud HA Bridge（config flow handler 不可用）。"
+                    "刚安装/同步后必须先完整重启 Home Assistant，再回来点「一键添加」。",
+                    409,
+                    "bridge_not_loaded",
+                )
+            replaced_old = False
+            expired_old = False
+            if record is not None:
+                if self._active_flow_expired(record):
+                    expired_old = True
+                    self._delete_recorded_flow(record, strict=True)
+                    replaced_old = True
+                else:
+                    resumed = self._resume_active_flow(record)
+                    if resumed is not None:
+                        return resumed
+                    replaced_old = True
+            try:
+                flow = self.ha.request(
+                    "POST",
+                    "/config/config_entries/flow",
+                    {"handler": BRIDGE_DOMAIN},
+                    timeout=30,
+                )
+            except AgentError as exc:
+                if "Invalid handler specified" in exc.message or "HTTP 404" in exc.message:
+                    raise AgentError(
+                        "Home Assistant 还没有加载 Tuya Cloud HA Bridge（config flow handler 不可用）。"
+                        "刚安装/同步后必须先完整重启 Home Assistant，再回来点「一键添加」。",
+                        409,
+                        "bridge_not_loaded",
+                    ) from exc
+                raise AgentError(
+                    f"启动 Tuya Cloud HA Bridge 配置流程失败：{exc.message}",
+                    502,
+                    "integration_flow_failed",
+                ) from exc
+            if not isinstance(flow, dict):
+                raise AgentError(
+                    f"HA 配置流程返回异常：{flow!r}", 502, "integration_flow_failed"
+                )
+            errors = flow.get("errors") or {}
+            if errors:
+                raise AgentError(
+                    _tuya_error_text(errors), 400, "integration_flow_invalid"
+                )
+            flow_type = flow.get("type")
+            if flow_type == "abort":
+                reason = str(flow.get("reason") or "")
+                if reason == "already_configured":
+                    raise AgentError(
+                        "Tuya Cloud HA Bridge 集成已存在，无需重复添加",
+                        409,
+                        "already_configured",
+                    )
+                raise AgentError(
+                    f"Tuya 配置流程已中止：{reason}", 409, "integration_flow_aborted"
+                )
+            flow_id = str(flow.get("flow_id") or "")
+            step = str(flow.get("step_id") or "")
+            if flow_type != "form" or not flow_id:
+                raise AgentError(
+                    f"HA 未返回 Tuya Cloud HA Bridge 配置表单：{flow!r}",
+                    502,
+                    "integration_flow_failed",
+                )
+            # 新 flow 必须落盘成功才能返回；否则页面一刷新就又会丢 flow_id。落盘
+            # 失败时立刻取消刚建的 flow，宁可本次失败也不制造新的孤儿。
+            try:
+                self._write_active_flow(flow_id, step)
+            except AgentError as persist_exc:
+                try:
+                    self._delete_tuya_flow(flow_id)
+                except AgentError as cleanup_exc:
+                    LOGGER.warning(
+                        "无法记录 Tuya 配置流程 %s，且清理失败：%s",
+                        flow_id,
+                        cleanup_exc.message,
+                    )
+                raise AgentError(
+                    "无法记录涂鸦配置流程以便刷新后恢复，已取消本次流程："
+                    f"{persist_exc.message}",
+                    500,
+                    "flow_persist_failed",
+                ) from persist_exc
+            payload = {
+                "ok": True,
+                "flow_id": flow_id,
+                "step": "api_key" if step == "user" else step,
+                "step_id": step,
+                "placeholders": _safe_tuya_placeholders(
+                    flow.get("description_placeholders")
+                ),
+            }
+            if replaced_old:
+                payload["replaced"] = True
+            if expired_old:
+                payload["replaced_expired"] = True
+            return payload
 
     def submit_tuya_api_key(self, flow_id: Any, api_key: Any) -> dict[str, Any]:
         """提交 API Key；成功后应返回 bind_gateway 步骤与二维码数据。"""
         flow_id = self._require_flow_id(flow_id)
+        with self._lock:
+            return self._submit_tuya_api_key_locked(flow_id, api_key)
+
+    def _submit_tuya_api_key_locked(
+        self, flow_id: str, api_key: Any
+    ) -> dict[str, Any]:
         self._require_tuya_integration_ready()
         if not isinstance(api_key, str) or not api_key.strip():
             raise AgentError("请输入 tuya.ai 的 API Key", 400, "api_key_required")
@@ -592,7 +877,8 @@ class TuyaCloudAgent:
         if len(api_key) > 4096:
             raise AgentError("API Key 过长，请检查是否粘贴了多余内容", 400, "api_key_invalid")
         if self._bridge_entries():
-            self._abort_tuya_flow(flow_id)
+            if self._abort_tuya_flow(flow_id):
+                self._clear_active_flow(flow_id)
             raise AgentError(
                 "Tuya Cloud HA Bridge 集成已存在，本次配置流程已取消",
                 409,
@@ -608,6 +894,7 @@ class TuyaCloudAgent:
             )
         except AgentError as exc:
             if self._flow_not_found_message(exc.message):
+                self._clear_active_flow(flow_id)
                 raise AgentError(
                     "涂鸦配置流程已失效，请重新打开「一键添加」",
                     409,
@@ -623,6 +910,7 @@ class TuyaCloudAgent:
         current_type = current_flow.get("type")
         current_step = str(current_flow.get("step_id") or "")
         if current_type == "form" and current_step == "bind_gateway":
+            self._refresh_active_flow(flow_id, current_step)
             qr_code = _find_qr_value(current_flow.get("data_schema"))
             return {
                 "ok": True,
@@ -666,6 +954,7 @@ class TuyaCloudAgent:
             )
         result_type = result.get("type")
         if result_type == "abort":
+            self._clear_active_flow(flow_id)
             reason = str(result.get("reason") or "")
             if reason == "already_configured":
                 raise AgentError(
@@ -689,6 +978,7 @@ class TuyaCloudAgent:
                 502,
                 "integration_flow_failed",
             )
+        self._refresh_active_flow(flow_id, step)
         qr_code = _find_qr_value(result.get("data_schema"))
         return {
             "ok": True,
@@ -703,6 +993,10 @@ class TuyaCloudAgent:
     def confirm_tuya_bind(self, flow_id: Any) -> dict[str, Any]:
         """用户扫码后提交空的 bind_gateway 步骤，等待 HA 添加 Tuya 配置条目。"""
         flow_id = self._require_flow_id(flow_id)
+        with self._lock:
+            return self._confirm_tuya_bind_locked(flow_id)
+
+    def _confirm_tuya_bind_locked(self, flow_id: str) -> dict[str, Any]:
         self._require_tuya_integration_ready()
 
         def existing_result(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -728,12 +1022,14 @@ class TuyaCloudAgent:
                         502,
                         "flow_cancel_failed",
                     ) from exc
+                self._clear_active_flow(flow_id)
                 raise AgentError(
                     "Tuya Cloud HA Bridge 集成已存在（可能由另一个页面创建），"
                     "本次配置流程已取消，无需重复添加",
                     409,
                     "already_configured",
                 )
+            self._clear_active_flow(flow_id)
             return existing_result(rows)
 
         entries = self._bridge_entries()
@@ -750,6 +1046,7 @@ class TuyaCloudAgent:
             if entries:
                 return resolve_existing(entries)
             if self._flow_not_found_message(exc.message):
+                self._clear_active_flow(flow_id)
                 raise AgentError(
                     "涂鸦配置流程已失效，请重新打开「一键添加」",
                     409,
@@ -776,6 +1073,7 @@ class TuyaCloudAgent:
             time.sleep(0.2)
             entries = self._bridge_entries()
         if entries:
+            self._clear_active_flow(flow_id)
             created = entries[-1]
             return {
                 "ok": True,
@@ -787,8 +1085,10 @@ class TuyaCloudAgent:
         result_type = result.get("type") if isinstance(result, dict) else None
         reason = str(result.get("reason") or "") if isinstance(result, dict) else ""
         if result_type == "create_entry":
+            self._clear_active_flow(flow_id)
             return {"ok": True, "created": True, "entry_id": "", "title": "", "entries": []}
         if result_type == "abort" and reason == "reconfigure_successful":
+            self._clear_active_flow(flow_id)
             raise AgentError(
                 "Tuya 云端绑定已完成，但还没读到新条目；请刷新本页确认是否已创建",
                 502,
@@ -803,14 +1103,18 @@ class TuyaCloudAgent:
 
     def cancel_tuya_flow(self, flow_id: Any) -> dict[str, Any]:
         flow_id = self._require_flow_id(flow_id)
-        try:
-            outcome = self._delete_tuya_flow(flow_id)
-        except AgentError as exc:
-            raise AgentError(
-                f"取消涂鸦配置流程失败，请重试：{exc.message}",
-                502,
-                "flow_cancel_failed",
-            ) from exc
+        with self._lock:
+            try:
+                outcome = self._delete_tuya_flow(flow_id)
+            except AgentError as exc:
+                raise AgentError(
+                    f"取消涂鸦配置流程失败，请重试：{exc.message}",
+                    502,
+                    "flow_cancel_failed",
+                ) from exc
+            # 取消失败时记录必须保留，前端才能用同一个 flow_id 重试；成功后
+            # 才清除（404=已不存在也清除）。若记录已指向新 flow 则不动它。
+            self._clear_active_flow(flow_id)
         return {
             "ok": True,
             "cancelled": True,
@@ -876,6 +1180,7 @@ class TuyaCloudAgent:
                     "Home Assistant 还没有加载 Tuya Cloud HA Bridge（config flow handler 不可用）。"
                     "刚安装/同步后必须先完整重启 Home Assistant，再回来刷新本页。"
                 )
+        active_flow = self._active_flow_info()
         return {
             "ok": True,
             "min_ha_version": MIN_HA_VERSION,
@@ -884,6 +1189,9 @@ class TuyaCloudAgent:
             "ha_api_ok": snapshot["states_error"] is None,
             "ha_api_error": snapshot["states_error"],
             "registry_error": snapshot["registry_error"] or snapshot["entries_error"],
+            # 仅暴露恢复所需的时间/步骤元数据（从不包含 API Key 等凭据）；页面
+            # 用它提示“点一键添加会恢复旧流程”，真正校验存活仍在 start 里做。
+            "active_flow": active_flow,
             "bridge": {
                 "installed": installed_manifest is not None,
                 "version": installed_version,
@@ -1359,6 +1667,7 @@ def main() -> int:
     except OSError as exc:
         LOGGER.error("监听 %s:%s 失败：%s", host, port, exc)
         return 1
+    agent.start_flow_expiry_watcher()
     LOGGER.info(
         "已启动：http://%s:%s（config=%s，vendor=%s）",
         host, port, agent.config_dir, agent.vendor_dir,

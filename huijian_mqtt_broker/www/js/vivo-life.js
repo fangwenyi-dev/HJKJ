@@ -45,6 +45,7 @@
         lastFocus: null,
         _modalSig: '',
         _modalShown: false,
+        saveNotice: null,      // 最近一次保存的可操作结果：部分成功/尚未确认
         initialized: false,
     };
     var _refreshPromise = null;
@@ -100,16 +101,46 @@
         }
         try {
             var response = await fetch(apiBase() + path, init);
+            // 2xx 也必须成功解析为 JSON 对象且带 ok:true；反代/SSO/维护页的
+            // 200 HTML、空响应或不完整 JSON 都不能被当成成功。
             var data = null;
-            try { data = await response.json(); } catch (e) { data = null; }
+            var parseError = null;
+            try { data = await response.json(); } catch (e) { parseError = e; }
+            // 解析期间被 abort 时仍按超时处理，不要伪装成协议错误。
+            if (parseError && parseError.name === 'AbortError') throw parseError;
             if (!response.ok) {
                 var message = (data && (data.error || data.message)) || ('请求失败（HTTP ' + response.status + '）');
                 var error = new Error(message);
                 error.status = response.status;
                 error.code = data && data.code;
+                if (data && Array.isArray(data.selected)) error.selected = data.selected;
+                if (data && Array.isArray(data.missing)) error.missing = data.missing;
+                if (data && typeof data.selected_count === 'number') error.selected_count = data.selected_count;
+                if (data && typeof data.missing_count === 'number') error.missing_count = data.missing_count;
+                if (data && typeof data.requested_count === 'number') error.requested_count = data.requested_count;
                 throw error;
             }
-            return data || { ok: true };
+            if (!parseError && data && typeof data === 'object' && !Array.isArray(data) && data.ok === false) {
+                // 代理把业务错误包成 2xx 时仍要按业务错误抛出，而不是协议错误。
+                var businessError = apiErrorFromResult(data);
+                businessError.status = response.status;
+                if (Array.isArray(data.selected)) businessError.selected = data.selected;
+                if (Array.isArray(data.missing)) businessError.missing = data.missing;
+                if (typeof data.selected_count === 'number') businessError.selected_count = data.selected_count;
+                if (typeof data.missing_count === 'number') businessError.missing_count = data.missing_count;
+                if (typeof data.requested_count === 'number') businessError.requested_count = data.requested_count;
+                throw businessError;
+            }
+            if (parseError || data === null || typeof data !== 'object' || Array.isArray(data) || data.ok !== true) {
+                var protocolError = new Error(
+                    '助手返回了无法识别的响应（HTTP ' + response.status +
+                    '，不是预期的 JSON 契约）；可能被登录页或代理页面拦截，请刷新重试'
+                );
+                protocolError.status = response.status;
+                protocolError.code = 'invalid_response';
+                throw protocolError;
+            }
+            return data;
         } catch (e) {
             if (e && e.name === 'AbortError') {
                 throw new Error('请求超时，请稍后再试');
@@ -380,6 +411,7 @@
             return;
         }
         if (!S.modal) S.lastFocus = document.activeElement;
+        S.saveNotice = null;
         clearFlowState();
         S.modal = 'bind';
         S.flowEntryId = entry.entry_id;
@@ -391,7 +423,7 @@
         try {
             var result = await request('options/start', {
                 method: 'POST',
-                body: { entry_id: entry.entry_id },
+                body: { entry_id: entry.entry_id, fresh: true },
                 timeout: TIMEOUTS.optionsStart,
             });
             if (!result || result.ok === false) throw apiErrorFromResult(result);
@@ -622,6 +654,7 @@
             S.modal = null;
             S.modalBusy = false;
             S.busy = false;
+            S.saveNotice = null;
             toast('已保存并同步 ' + ids.length + ' 台设备', 'ok');
             renderModal(true);
             render();
@@ -631,14 +664,43 @@
             S.busy = false;
             if (e && e.code === 'flow_expired') {
                 handleFlowExpired(e);
-            } else if (e && e.code === 'options_save_timeout') {
-                // HA 已消费 flow 并接受了选择，只是 config_devices 尚未落盘。
-                // 此时重提同一 flow 只会报过期；关闭弹窗并刷新，让状态以磁盘为准。
+            } else if (e && e.code === 'options_save_incomplete') {
+                // flow 已被 HA 消费；已保存的是稳定子集。给出实际/缺失清单，
+                // 让用户重新打开选择，而不是误导为重试同一 flow 或等待自动落盘。
+                var missing = Array.isArray(e.missing) ? e.missing : [];
+                var savedList = Array.isArray(e.selected) ? e.selected : [];
+                var missingCount = typeof e.missing_count === 'number'
+                    ? e.missing_count : missing.length;
+                var savedCount = typeof e.selected_count === 'number'
+                    ? e.selected_count : savedList.length;
                 clearFlowState();
                 S.flowEntryId = null;
                 S.modal = null;
                 S.modalError = null;
-                toast(e.message || 'HA 已接受保存，配置稍后落盘，请刷新确认', 'warn');
+                S.saveNotice = {
+                    kind: 'incomplete',
+                    selected: savedList,
+                    missing: missing,
+                    selected_count: savedCount,
+                    missing_count: missingCount,
+                    message: e.message || '',
+                };
+                toast('已保存 ' + savedCount + ' 台，' + missingCount + ' 台未成功', 'warn');
+                renderModal(true);
+                render();
+                await refreshAfterWrite();
+            } else if (e && e.code === 'options_save_timeout') {
+                // flow 已被消费但等待时间内无法确认落盘结果：不能宣称稍后
+                // 一定落盘，也不能让用户重提同一 flow。刷新后以磁盘为准。
+                S.saveNotice = {
+                    kind: 'unconfirmed',
+                    message: (e && e.message) || '保存结果尚未确认，请刷新查看当前同步设备',
+                };
+                clearFlowState();
+                S.flowEntryId = null;
+                S.modal = null;
+                S.modalError = null;
+                toast('保存结果尚未确认，请刷新查看当前同步设备', 'warn');
                 renderModal(true);
                 render();
                 await refreshAfterWrite();
@@ -717,7 +779,10 @@
             var bridge = s.bridge || {};
             var entries = bridge.entries || [];
             var active = activeEntry();
-            if (!s.ha_version_ok) {
+            if (s.ha_api_ok === false && !s.ha_version) {
+                pillClass = 'oc-pill-warn';
+                pillText = 'HA 通信失败';
+            } else if (!s.ha_version_ok) {
                 pillClass = 'oc-pill-warn';
                 pillText = 'HA 版本不支持';
             } else if (!s.enabled) {
@@ -756,6 +821,23 @@
                 '<p class="oc-p">检测到 Home Assistant <b>' + esc(s.ha_version || '未知') + '</b>，' +
                     '本功能要求 <b>' + esc(s.min_ha_version || '未知') + '</b> 或更高（vivohomebridge 对 HA 版本有要求）。</p>' +
                 '<p class="oc-p">请先升级 Home Assistant Core，再回到本页。这里不会显示操作入口，也不会写入任何配置。</p>' +
+            '</div>';
+    }
+
+    function haVersionUnknownHtml() {
+        var s = S.status;
+        return '' +
+            '<div class="card oc-card oc-error">' +
+                '<div class="oc-error-title">暂时无法确认 Home Assistant 版本</div>' +
+                '<div class="oc-p">读取 HA API 失败' +
+                    (s.ha_api_error ? '：' + esc(s.ha_api_error) : '') +
+                    '；同时也没有读到本地版本文件。这通常是通信/权限问题，而不是版本过低。</div>' +
+                '<p class="oc-p">请确认 Home Assistant 正在运行且加载项可访问其 API，然后重试；' +
+                    '这里不会写入任何配置。</p>' +
+                '<div class="oc-btnrow">' +
+                    '<button class="btn btn-ghost btn-sm" type="button" data-vivo-action="refresh"' +
+                        (S.busy || S.loading ? ' disabled' : '') + '>重试读取状态</button>' +
+                '</div>' +
             '</div>';
     }
 
@@ -970,6 +1052,52 @@
             '</div>';
     }
 
+    function saveNoticeHtml() {
+        var notice = S.saveNotice;
+        if (!notice) return '';
+        if (notice.kind === 'incomplete') {
+            var missing = Array.isArray(notice.missing) ? notice.missing : [];
+            var savedCount = typeof notice.selected_count === 'number' ? notice.selected_count : 0;
+            var missingCount = typeof notice.missing_count === 'number'
+                ? notice.missing_count : missing.length;
+            var shown = missing.slice(0, 20);
+            var items = shown.map(function (item) {
+                var entityId = (item && item.entity_id) || '';
+                var name = (item && (item.name || item.entity_id)) || '';
+                return '<li><b>' + esc(name) + '</b> <code>' + esc(entityId) + '</code></li>';
+            }).join('');
+            var more = Math.max(0, missingCount - shown.length);
+            if (more > 0) items += '<li class="oc-muted">另有 ' + esc(more) + ' 台未列出…</li>';
+            return '' +
+                '<div class="card oc-card">' +
+                    '<div class="oc-card-title">部分保存成功</div>' +
+                    '<div class="oc-warn"><b>已保存 ' + esc(savedCount) + ' 台，' + esc(missingCount) +
+                        ' 台未成功</b>：这些设备没有写入 vivohomebridge 的同步配置，可能无法被建模。</div>' +
+                    (items
+                        ? '<div class="oc-muted">未成功的设备（' + esc(missingCount) + ' 台）：</div>' +
+                            '<ul class="oc-bullets">' + items + '</ul>'
+                        : '<p class="oc-hint">未返回缺失设备清单；请刷新后查看「已同步设备」确认当前结果。</p>') +
+                    '<p class="oc-hint">当前已保存实际成功的子集。请重新打开「管理同步设备…」查看最新可选项并重新选择；' +
+                        '重复提交同一流程不会成功。</p>' +
+                    '<div class="oc-btnrow">' +
+                        '<button class="btn btn-primary btn-sm" type="button" data-vivo-action="reselect">重新选择设备…</button>' +
+                        '<button class="btn btn-ghost btn-sm" type="button" data-vivo-action="dismiss-save-notice">知道了</button>' +
+                    '</div>' +
+                '</div>';
+        }
+        return '' +
+            '<div class="card oc-card">' +
+                '<div class="oc-card-title">保存结果尚未确认</div>' +
+                '<div class="oc-warn">' + esc(notice.message || '等待时间内没有确认新设备列表写入配置。') + '</div>' +
+                '<p class="oc-hint">HA 已接收本次提交，但本页无法确认最终写入结果。' +
+                    '请刷新查看当前同步设备；不要重复提交同一流程。</p>' +
+                '<div class="oc-btnrow">' +
+                    '<button class="btn btn-primary btn-sm" type="button" data-vivo-action="refresh">刷新查看结果</button>' +
+                    '<button class="btn btn-ghost btn-sm" type="button" data-vivo-action="dismiss-save-notice">知道了</button>' +
+                '</div>' +
+            '</div>';
+    }
+
     function render() {
         var root = document.getElementById('vivoRoot');
         if (!root) return;
@@ -986,12 +1114,16 @@
         }
         if (S.error) html += heroBannerHtml();
         if (!S.status.ha_version_ok) {
-            html += gateHtml();
+            // HA API 失败且本地版本文件也读不到时，先呈现通信失败/重试，
+            // 不能把「读不到版本」谎报成「HA 版本不支持」（审计 P3）。
+            var haApiUnknown = S.status.ha_api_ok === false && !S.status.ha_version;
+            html += haApiUnknown ? haVersionUnknownHtml() : gateHtml();
             root.innerHTML = html;
             return;
         }
         html += disclaimerHtml();
         html += statusCardHtml();
+        html += saveNoticeHtml();
         if (!S.status.enabled) {
             root.innerHTML = html;
             return;
@@ -1254,6 +1386,11 @@
         var action = target.getAttribute('data-vivo-action');
         if (action === 'refresh') refresh();
         else if (action === 'clear-restart') ackRestart();
+        else if (action === 'reselect') startBind(activeEntry());
+        else if (action === 'dismiss-save-notice') {
+            S.saveNotice = null;
+            render();
+        }
         else if (action === 'open-install') openModal('install');
         else if (action === 'open-sync') openModal('sync');
         else if (action === 'open-add') openModal('add');
@@ -1335,6 +1472,10 @@
         document.addEventListener('keydown', function (event) {
             if (event.key === 'Escape' && S.modal && !S.modalBusy) closeModal();
         });
+        // 隐藏页签不在首屏请求 /status；用户切到本页时 switchTab('vivo') 会调用
+        // window.VivoLife.refresh()，行为不变（审计 P3 加载优化）。
+        var panel = document.getElementById('vivoPanel');
+        if (panel && panel.hidden) return;
         refresh();
     }
 

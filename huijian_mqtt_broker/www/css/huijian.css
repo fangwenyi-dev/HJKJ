@@ -803,6 +803,8 @@ input[type="range"]:focus-visible { outline: 2px solid var(--primary-light); }
 }
 .cfg-table {
     line-height: 1.7;
+    table-layout: fixed;
+    width: 100%;
 }
 .cfg-table tr {
     border-bottom: 1px solid var(--border);
@@ -813,10 +815,12 @@ input[type="range"]:focus-visible { outline: 2px solid var(--primary-light); }
 .cfg-table td {
     padding: 7px 6px;
     vertical-align: top;
+    overflow-wrap: anywhere;
 }
 .cfg-table td:first-child {
-    white-space: nowrap;
-    width: 1%;
+    white-space: normal;
+    width: 34%;
+    overflow-wrap: anywhere;
 }
 summary.card-title {
     cursor: pointer;
@@ -1399,7 +1403,7 @@ body.sheet-locked { overflow: hidden; }
 .room-tab.active .cnt { color: #e0f2fe; background: rgba(56, 189, 248, .18); }
 .room-note {
     flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px;
-    color: rgba(148, 163, 184, .66); font-size: 10.5px; white-space: nowrap;
+    color: rgba(148, 163, 184, .86); font-size: 10.5px; white-space: nowrap;
 }
 .room-note .dot { width: 5px; height: 5px; background: rgba(56, 189, 248, .65); box-shadow: none; }
 
@@ -1420,7 +1424,7 @@ body.sheet-locked { overflow: hidden; }
     width: 100%; min-width: 0; border: 0; outline: 0; background: transparent;
     color: var(--text-primary); font-family: inherit; font-size: 12px;
 }
-.search-box input::placeholder { color: rgba(148, 163, 184, .65); }
+.search-box input::placeholder { color: rgba(148, 163, 184, .86); }
 .seg-filter {
     display: flex; align-items: center; gap: 2px; padding: 3px;
     border-radius: 12px; background: rgba(255, 255, 255, .04); border: 1px solid rgba(255, 255, 255, .075);
@@ -1797,4 +1801,32 @@ body.is-scrolling .star-bg div { animation-play-state: paused !important; }
         -webkit-backdrop-filter: blur(20px) saturate(135%);
         backdrop-filter: blur(20px) saturate(135%);
     }
+}
+
+/*
+ * v2.9.3 · Web 全量复核收口
+ * - 无 JS 时给出明确说明，不让用户误以为设备在转圈加载。
+ * - 首页工作区包进 tabpanel 后，切到平台页签要整体退出可访问树；平台面板
+ *   仍由各页 CSS 与 hidden 属性控制。
+ */
+.noscript-warning {
+    position: relative;
+    z-index: 10;
+    margin: 16px auto 0;
+    max-width: 760px;
+    padding: 14px 18px;
+    border-radius: 14px;
+    color: #fde68a;
+    background: rgba(120, 53, 15, .78);
+    border: 1px solid rgba(251, 191, 36, .42);
+    font-size: 14px;
+    line-height: 1.7;
+}
+
+body.tab-huawei #homePanel,
+body.tab-tuya #homePanel,
+body.tab-apple #homePanel,
+body.tab-vivo #homePanel,
+body.tab-weapp #homePanel {
+    display: none !important;
 }

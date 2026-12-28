@@ -391,7 +391,7 @@
 .scene-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .scene-head .group-label { margin: 0; }
 .scene-head .group-label::before { background: linear-gradient(180deg, #e6b785, #d99c63); box-shadow: 0 0 9px rgba(217, 156, 99, .32); }
-.scene-source { color: rgba(148, 163, 184, .62); font-size: 10.5px; }
+.scene-source { color: rgba(148, 163, 184, .86); font-size: 10.5px; }
 .scene-row { display: flex; flex-wrap: wrap; gap: 10px; }
 .scene-card {
     display: flex; align-items: center; gap: 10px; flex: 1 1 230px; max-width: 360px;

@@ -3,6 +3,22 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.9.3] - 2026-12-28 · Web 全量复核修复批（HA 子设备房间 / 更新真源 / 平台流生命周期 / 无障碍）
+
+- **Web 全量复核（v2.9.2）的 P1/P2 修复**：
+  - HA 2026.12 子设备：`_ChildDeviceView` 按 HA `async_get_effective_area_id` 规则显示继承父区域，payload 新增 `area_inherited`；设置房间识别子设备并调用 `async_update_child_device`，旧 HA 主设备行为不变。前端默认选中“跟随父设备（继承）”，不再把父区域误写成子设备自己的房间。
+  - 更新检查：GitHub/Gitee 逐源记录成功/失败/版本；单源失败、空 Release、版本不一致或源版本低于当前版本时不再显示“已是最新”。手动/静默检查保留已有升级徽章并展示逐源状态；发现更高版本仍会提示，但注明源不完整。
+  - 无障碍：新增 `www/js/a11y.js` 通用层，所有可见 `aria-modal` 弹窗统一背景 `inert`/`aria-hidden`、Tab/Shift+Tab 焦点陷阱、初始聚焦与关闭后归还，并支持嵌套弹窗（房间选择器→设备抽屉）；顶栏页签补 roving tabindex、方向键/Home/End 与 `role="tabpanel"`；位置/开合度/风速/速度/力度滑块补可访问名称；Toast 进入 live region；HA 卡片补 `role=group` 与名称；修复无 JS 提示、对比度、320px 配置表溢出和移动端页签命中高度。
+  - 平台通信：华为/涂鸦/Apple/vivo 的 `request()` 对 HTTP 2xx 强制校验 JSON 对象契约，HTML/空响应/缺字段不再被当成成功；首页的无效更新源结果会明确显示“无法确认最新”。
+- **华为 OneConnect**：助手侧新增 `oneconnect_bridge_identity.json`（不改 Bridge mapping.yaml 格式）保存 light/climate/switch 与 2OY9 关联实体的稳定身份；改 `entity_id` 后按 platform+unique_id/device_id 反查当前实体，阻止重复映射，旧映射显示“过期/旧→新”并保留删除入口；旧安装无 sidecar 时按现有实体/device_sn 降级回填。保存/删除/同步等成功状态立即重绘弹窗，不再与慢刷新后的“处理中”并存。
+- **vivo**：`options/save` 在磁盘稳定为真子集时返回 `options_save_incomplete`（实际/缺失清单），前端显示可操作的“已保存 N 台，M 台未成功”；`options/start` 新增 `fresh`，用户显式进入绑定/设备选择时清理旧 select flow，持久化映射升级为带 `created_at` 的 v2（TTL 600s，串行复用仍保留）；缩短后端单步超时、缩小长流程锁粒度并设关闭清理预算，前端 90s 预算内不再出现取消等待在途 poll 的错位；HA API 不可读且无版本文件时显示通信失败而非“版本不支持”；隐藏页签 init 不再主动请求 `/status`。
+- **涂鸦**：助手持久化活动配置 flow（flow_id/step/created_at/900s TTL，不存 API Key）并在刷新/重启后复用，start 清理旧 flow/TTL，后台每 60s 清扫过期 flow；`submit/confirm/cancel` 锁串行且只清理匹配记录；前端展示恢复/替换状态。Tuya Bridge 对慧尖开窗器按 `position_stale`/`device_status` 识别失联并 logout，普通 `unknown` 不误判。严格 JSON 校验与状态字段校验同步上线。
+- **Apple Home**：新增 `HomeKitEntityFilter` 按 HA 六键 filter 语义（glob、显式 include 优先、4a/4b 规则、hidden/entity_category）计算 `covers_included`；新增 `openers_included/openers_included_count/openers_total` 与慧尖开窗器专用提示，不再用“已包含 cover”暗示慧尖已桥接。选项保存后按配对通知状态做有界等待与提示；严格 JSON 校验。
+- **首页**：筛选后“环境”等分组按可见卡片数隐藏并更新计数；Toast 读屏播报；改名上限前端对齐后端 50 字并显示真实错误；HA 卡片保留内部按钮语义下补分组名称。
+- **静态/安全**：nginx 两处生成配置同步增加 gzip 与 Web 文档级 CSP、nosniff、Referrer-Policy、Permissions-Policy；`frame-ancestors 'self'` 兼容 HA 侧边栏。静态页 no-store 保留（版本防陈旧优先）；新增通用无障碍静态回归。
+- **版本**：`config.yaml` / `www/version.json` / `www/index.html` / `manifest.json` / `README.md` / 测试锚统一为 **2.9.3**，静态资源 query 同步更新；未改 Hub/WS/控制命令和 MQTT 凭据语义。
+- **验证**：本轮新增 Web 修复回归 **102 条全绿**；完整网关 **2809 passed / 17 failed（102.40s，复跑同结果）**，17 条仍为既有 Windows/Git Bash 环境基线（`/proc`、bash 路径、兄弟仓库不可见），无新增失败；CI 范围 `ruff check --select F,E9,B --ignore B008,B905`、`compileall`、`node --check`（全部 JS）、`bash -n run.sh` 均通过。Edge Headless + 全 API 桩：六页签在 1440×1000 / 390×844 下 0 console/page/request 错误、无页面横向溢出；键盘探针验证 roving tabindex/方向键、首页弹窗焦点陷阱、关闭后焦点归还、嵌套弹窗（设备抽屉→设置房间）焦点回到下层控件；320px 展开配置说明表不再溢出；注入与本仓库一致的 CSP 后（含全部页签、弹窗、更新检查）0 错误 0 警告。真实 HA 金标 `--no-tts`（192.168.1.91，dry 23 + real 3）：**PASS 26 / FAIL 0**。语音全量 **3534 passed / 9 skipped**（本机用系统 Opus DLL 跑通），同时把泄漏守卫对 vivo 第三方 `.so` 中 OpenSSL PEM 错误文案字面量的 `private-key-block` 误报按精确路径收窄（JWT/手机号/PAT 等其余规则不放宽）。真实云平台本轮仍未做扫码/配对 E2E，staging E2E（子设备设房间、扫码/配对、缓存恢复）继续作为发版门槛。
+
 ## [2.9.2] - 2026-12-28 · Web 媒体区自适应 xiaomi_home / xiaomi_miot（待机 unknown + 未分房真实媒体）
 
 - **根因一（状态语义差异）**：`xiaomi_miot` 的媒体实体在播放属性缺失/不可映射时会回退缓存状态，仍无值且实体可用时回退 `idle`；`xiaomi_home` 的 `FeatureState.state` 严格按 `playing-state` 枚举映射，当前值不在映射表时返回 `None` → HA 状态 `unknown`。Web 2.9.1 的 `_ha_online()` 把 `unknown` 与 `unavailable` 一样判成离线，导致已在 HA 的“小米小爱音箱Play 增强版”卡片显示“不可用”、控制被禁用。线上 `/ha_overview` 实测该实体 `online:false, media_state:"unknown", room:"办公室"`；`xiaomi_home` 的 `volume_set` 与 `media_pause` 均返回 200（可控），`media_stop` 返回 500 `MIoTClientError: 执行错误, 无效的ID`（该集成单动作映射问题；Web 媒体卡不调用 media_stop）。

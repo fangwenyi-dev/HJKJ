@@ -48,9 +48,42 @@ MAX_ID_LENGTH = 128
 # 磁盘真的出现提交的 config_devices 集合再回成功，不能读旧盘糊弄前端。
 OPTIONS_SAVE_TIMEOUT = 25.0
 OPTIONS_SAVE_POLL = 0.2
+# 磁盘稳定为「请求集合的真子集」多久才判定为部分保存（不再把这种状态拖到
+# 超时报「尚未写入磁盘」）。真实超时 25s 时取 5s；测试可用更短 timeout 按比例
+# 缩短（见 _wait_for_selection 的 stable_needed）。必须保留这段稳定窗口，避免把上游
+# 逐台注册/多次 async_update_entry 的中间态误判成最终缺失。
+OPTIONS_SAVE_STABLE_SECONDS = 5.0
 # 集成 add 提交 important_notes 后新条目同样要等 Store 落盘。
 INTEGRATION_ADD_TIMEOUT = 8.0
 INTEGRATION_ADD_POLL = 0.2
+# 活动 options flow 的复用时效（秒）。超过后 start 不再复用旧 flow（旧
+# options/default 可能过期），而是校验后取消并新建；poll 仍可查询该 flow，
+# save 会要求重新打开选择。旧版本持久化映射没有 created_at，加载时按
+# 「现在创建」处理，保留升级后的串行复用/助手重启续接。
+OPTIONS_FLOW_TTL_SECONDS = 600.0
+# 单步 HA 调用超时。前端 TIMEOUTS 保持不变（cancel=20s/enabled=15s 等，
+# 且行为测试探针钉住了这些值），因此这里缩短单步等待并把长操作移出锁，
+# 使所有请求的合法最坏耗时落进前端预算且低于 nginx /api/vivo/ 的 150s。
+# 预算公式（G=GET flow、D=DELETE flow、C=POST 新建 flow、S=POST 保存、
+# W=等待落盘 25s、Hs=一次 start 持锁最坏 G+D+C）：
+#   start  = Hs + G                    （并发 fresh 合并到一次重建，其余复用最新 flow）
+#   save   = Hs + (G+S) + W            （先等一个 start，自己的锁内步骤，再锁外等盘）
+#   poll   = G                         （只读查询不拿流程锁）
+#   cancel = D                         （不再拿流程锁等 start/save）
+#   enabled= max lock 等待 3s + 清理预算 8s
+# 代入 G=5、D=5、C=30、S=15：start<=45s（预算 90）、save<=85s（90）、
+# poll<=5s（25）、cancel<=5s（20）、enabled<=11s（15）。关闭开关时 N 个活动
+# flow 的串行 DELETE 由 ENABLE_DISABLE_CLEANUP_BUDGET 封顶，不会 N*5s 膨胀。
+OPTIONS_FLOW_GET_TIMEOUT = 5.0
+OPTIONS_FLOW_DELETE_TIMEOUT = 5.0
+OPTIONS_FLOW_CREATE_TIMEOUT = 30.0
+OPTIONS_SAVE_POST_TIMEOUT = 15.0
+ADD_CONFIG_FLOW_POST_TIMEOUT = 12.0
+# 关闭开关时取消活动 flow 的总预算：N 个 entry 不再按 N*单步超时线性膨胀；
+# 预算耗尽就保留剩余映射（下次开启/再次关闭或 start 会继续处理）。
+ENABLE_DISABLE_CLEANUP_BUDGET = 8.0
+ENABLE_DISABLE_LOCK_WAIT = 3.0
+HA_VERSION_TIMEOUT = 8.0
 
 _FLOW_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 _ENTRY_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -524,11 +557,27 @@ class VivoHomeAgent:
         self.add_entry_timeout = (
             float(INTEGRATION_ADD_TIMEOUT) if add_entry_timeout is None else float(add_entry_timeout)
         )
+        # _lock：串行化会创建/消费 HA options flow 的转换（start/save），
+        # 避免两个标签页并发各建一份 flow，或保存与重建互相穿插。
+        # _flows_lock：只保护「entry→flow 映射 + 落盘」，持有时间极短；
+        # poll/cancel/关闭开关清理只拿这把锁，不再被 start/save 的 HA
+        # 网络等待拖住（审计 P3：取消/开关被长操作串行放大）。
         self._lock = threading.RLock()
+        self._flows_lock = threading.RLock()
         self.restart_marker_path = self.data_dir / "vivohomebridge_restart_pending.json"
         self.settings_path = self.data_dir / "vivo_home_settings.json"
         self.active_flows_path = self.data_dir / "vivo_home_options_flows.json"
+        self._active_flow_created: dict[str, float] = {}
         self._active_flows: dict[str, str] = self._load_active_flows()
+        if self._active_flows:
+            try:
+                stored = json.loads(self.active_flows_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                stored = None
+            if not (isinstance(stored, dict) and stored.get("version") == 2):
+                # 把旧格式（无 created_at）升级写回 v2：本次按「刚创建」给的
+                # 时间戳从此固定下来，之后重启仍受 10 分钟 TTL 约束。
+                self._persist_active_flows()
 
     # ---- 持久化小工具 -----------------------------------------------------
 
@@ -610,7 +659,14 @@ class VivoHomeAgent:
         if not isinstance(raw, dict):
             return {}
         result: dict[str, str] = {}
-        for entry_id, flow_id in raw.items():
+        created: dict[str, float] = {}
+        now = time.time()
+        for entry_id, item in raw.items():
+            flow_id: Any = item
+            created_at: Any = None
+            if isinstance(item, dict):
+                flow_id = item.get("flow_id")
+                created_at = item.get("created_at")
             if (
                 isinstance(entry_id, str)
                 and isinstance(flow_id, str)
@@ -618,37 +674,70 @@ class VivoHomeAgent:
                 and _FLOW_ID_RE.fullmatch(flow_id)
             ):
                 result[entry_id] = flow_id
+                # 旧格式（只存 flow_id）或字段损坏：没有可信时间戳时按「刚
+                # 创建」处理，不因升级而丢弃仍在 HA 里的活动 flow。
+                created[entry_id] = (
+                    float(created_at)
+                    if isinstance(created_at, (int, float))
+                    and not isinstance(created_at, bool)
+                    else now
+                )
+        self._active_flow_created = created
         return result
 
     def _persist_active_flows(self) -> None:
         try:
-            _atomic_write_json(self.active_flows_path, {"flows": self._active_flows}, 0o600)
+            with self._flows_lock:
+                flows = {
+                    entry_id: {
+                        "flow_id": flow_id,
+                        "created_at": self._active_flow_created.get(entry_id, time.time()),
+                    }
+                    for entry_id, flow_id in self._active_flows.items()
+                }
+                _atomic_write_json(
+                    self.active_flows_path, {"version": 2, "flows": flows}, 0o600
+                )
         except OSError:
             LOGGER.warning("写入 vivo options flow 复用状态失败（不影响本次操作）")
 
     def _set_active_flow(self, entry_id: str, flow_id: str) -> None:
-        self._active_flows[entry_id] = flow_id
-        self._persist_active_flows()
+        with self._flows_lock:
+            self._active_flows[entry_id] = flow_id
+            self._active_flow_created[entry_id] = time.time()
+            self._persist_active_flows()
 
     def _forget_flow(self, flow_id: str) -> None:
         changed = False
-        for entry_id, active in list(self._active_flows.items()):
-            if active == flow_id:
-                del self._active_flows[entry_id]
-                changed = True
-        if changed:
-            self._persist_active_flows()
+        with self._flows_lock:
+            for entry_id, active in list(self._active_flows.items()):
+                if active == flow_id:
+                    del self._active_flows[entry_id]
+                    self._active_flow_created.pop(entry_id, None)
+                    changed = True
+            if changed:
+                self._persist_active_flows()
 
     def _entry_id_for_flow(self, flow_id: str, flow: Any = None) -> str:
-        for entry_id, active in self._active_flows.items():
-            if active == flow_id:
-                return entry_id
+        with self._flows_lock:
+            for entry_id, active in self._active_flows.items():
+                if active == flow_id:
+                    return entry_id
         if isinstance(flow, dict):
             for key in ("entry_id", "handler"):
                 value = flow.get(key)
                 if isinstance(value, str) and _ENTRY_ID_RE.fullmatch(value):
                     return value
         return ""
+
+    def _flow_ttl_expired(self, entry_id: str) -> bool:
+        """当前映射是否超过复用时效。没有时间戳（手工注入/旧内存态）按未过期。"""
+
+        with self._flows_lock:
+            created_at = self._active_flow_created.get(entry_id)
+        if not isinstance(created_at, (int, float)) or isinstance(created_at, bool):
+            return False
+        return (time.time() - float(created_at)) >= OPTIONS_FLOW_TTL_SECONDS
 
     # ---- 待重启标记 -------------------------------------------------------
 
@@ -689,25 +778,59 @@ class VivoHomeAgent:
     def set_enabled(self, enabled: Any) -> dict[str, Any]:
         if not isinstance(enabled, bool):
             raise AgentError("enabled 必须是 true 或 false", 400, "invalid_enabled")
-        with self._lock:
+        try:
+            _atomic_write_json(self.settings_path, {"enabled": enabled}, 0o600)
+        except OSError as exc:
+            raise AgentError("保存 vivo 功能开关失败，请检查数据目录权限", 500, "settings_write_failed") from exc
+        if not enabled:
+            # 关闭功能时尽力取消本助手持有的 options flow，避免关闭后遗留
+            # 流程在 HA 里并发存在；取消失败/预算耗尽的保留映射，重新开启后
+            # 仍可通过 start GET 验证并复用或取消，不会另起第二份。
+            # 清理有总预算：多 entry 的 N 不再放大成 N*单步超时。
+            deadline = time.monotonic() + ENABLE_DISABLE_CLEANUP_BUDGET
+            acquired = self._lock.acquire(timeout=ENABLE_DISABLE_LOCK_WAIT)
             try:
-                _atomic_write_json(self.settings_path, {"enabled": enabled}, 0o600)
-            except OSError as exc:
-                raise AgentError("保存 vivo 功能开关失败，请检查数据目录权限", 500, "settings_write_failed") from exc
-            if not enabled:
-                # 关闭功能时尽力取消本助手持有的 options flow，避免关闭后遗留
-                # 流程在 HA 里并发存在；取消失败的保留映射，重新开启/刷新后仍可
-                # 通过 start GET 验证并复用或取消，不会另起第二份。
-                for entry_id, flow_id in list(self._active_flows.items()):
-                    try:
-                        self._delete_ha_options_flow(flow_id)
-                    except Exception:  # noqa: BLE001 - 关闭开关不能被清理副作用打回
-                        LOGGER.warning("关闭 vivo 功能时取消 options flow 失败（已保留复用记录）")
-                        continue
-                    self._active_flows.pop(entry_id, None)
-                self._persist_active_flows()
+                self._cancel_active_flows(deadline)
+            finally:
+                if acquired:
+                    self._lock.release()
         LOGGER.info("vivo智慧生活功能开关：%s", "开启" if enabled else "关闭")
         return {"ok": True, "enabled": enabled}
+
+    def _cancel_active_flows(self, deadline: float) -> None:
+        """在 deadline 内尽力取消所有活动 flow；失败的映射保留。"""
+
+        attempted: set[str] = set()
+        while True:
+            with self._flows_lock:
+                pending = [
+                    (entry_id, flow_id)
+                    for entry_id, flow_id in self._active_flows.items()
+                    if flow_id not in attempted
+                ]
+            if not pending:
+                break
+            progressed = False
+            for entry_id, flow_id in pending:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                attempted.add(flow_id)
+                progressed = True
+                try:
+                    self._delete_ha_options_flow(
+                        flow_id, timeout=min(OPTIONS_FLOW_DELETE_TIMEOUT, remaining)
+                    )
+                except Exception:  # noqa: BLE001 - 关闭开关不能被清理副作用打回
+                    LOGGER.warning("关闭 vivo 功能时取消 options flow 失败（已保留复用记录）")
+                    continue
+                with self._flows_lock:
+                    if self._active_flows.get(entry_id) == flow_id:
+                        self._active_flows.pop(entry_id, None)
+                        self._active_flow_created.pop(entry_id, None)
+            if not progressed or time.monotonic() >= deadline:
+                break
+        self._persist_active_flows()
 
     # ---- HA 事实来源（文件 + REST） --------------------------------------
 
@@ -740,7 +863,7 @@ class VivoHomeAgent:
     def _ha_version_info(self) -> tuple[str, str | None]:
         api_error: str | None = None
         try:
-            config = self.ha.request("GET", "/config", timeout=10)
+            config = self.ha.request("GET", "/config", timeout=HA_VERSION_TIMEOUT)
             if isinstance(config, dict) and config.get("version"):
                 return str(config["version"]), None
             if config is None:
@@ -757,7 +880,17 @@ class VivoHomeAgent:
         return version, api_error
 
     def _require_ha_version(self) -> None:
-        if not version_is_supported(self._read_ha_version()):
+        version, api_error = self._ha_version_info()
+        if not version:
+            # HA API 失败且磁盘也没有 .HA_VERSION：这是「通信/读取失败」，
+            # 不能谎报成「HA 版本过低」把重试入口吞掉（审计 P3）。
+            detail = api_error or "未读取到 HA 版本文件"
+            raise AgentError(
+                f"暂时无法确认 Home Assistant 版本（{detail}）；请检查 HA 是否可访问后重试",
+                502,
+                "ha_api_unavailable",
+            )
+        if not version_is_supported(version):
             raise AgentError(
                 f"当前 Home Assistant 版本低于 {MIN_HA_VERSION}，不开放此功能",
                 409,
@@ -1088,7 +1221,7 @@ class VivoHomeAgent:
                     "POST",
                     "/config/config_entries/flow",
                     {"handler": BRIDGE_DOMAIN},
-                    timeout=30,
+                    timeout=ADD_CONFIG_FLOW_POST_TIMEOUT,
                 )
             except AgentError as exc:
                 if _is_handler_missing_error(exc):
@@ -1116,7 +1249,7 @@ class VivoHomeAgent:
                         "POST",
                         f"/config/config_entries/flow/{flow_id}",
                         {"important_notes": True},
-                        timeout=30,
+                        timeout=ADD_CONFIG_FLOW_POST_TIMEOUT,
                     )
                 except AgentError as exc:
                     # 请求可能已在 HA 侧完成但响应超时；先看磁盘有没有新条目。
@@ -1187,7 +1320,7 @@ class VivoHomeAgent:
         flow_id = _require_flow_id(flow_id)
         try:
             flow = self.ha.request(
-                "GET", self._options_flow_url(flow_id), timeout=15
+                "GET", self._options_flow_url(flow_id), timeout=OPTIONS_FLOW_GET_TIMEOUT
             )
         except AgentError as exc:
             if _is_not_found_error(exc):
@@ -1202,12 +1335,16 @@ class VivoHomeAgent:
             raise AgentError("vivo 配置流程返回了无法识别的数据", 502, "options_flow_failed")
         return flow
 
-    def _delete_ha_options_flow(self, flow_id: str) -> str:
+    def _delete_ha_options_flow(self, flow_id: str, *, timeout: float | None = None) -> str:
         """DELETE 一个 options flow；返回 deleted/gone，真实失败抛 AgentError。"""
 
         flow_id = _require_flow_id(flow_id)
         try:
-            self.ha.request("DELETE", self._options_flow_url(flow_id), timeout=15)
+            self.ha.request(
+                "DELETE",
+                self._options_flow_url(flow_id),
+                timeout=OPTIONS_FLOW_DELETE_TIMEOUT if timeout is None else timeout,
+            )
         except AgentError as exc:
             if _is_not_found_error(exc):
                 return "gone"
@@ -1286,14 +1423,44 @@ class VivoHomeAgent:
 
     # ---- options/start -----------------------------------------------------
 
-    def start_options(self, entry_id: Any) -> dict[str, Any]:
+    def start_options(self, entry_id: Any, fresh: Any = False) -> dict[str, Any]:
+        """进入设备选择/扫码流程。
+
+        ``fresh=False``（默认）保持跨助手重启的串行复用：同一 entry 的活动 flow
+        仍有效且未超 TTL 时直接复用，poll/复连不会另建第二份。
+        ``fresh=True`` 用于用户显式点击「扫码绑定 / 管理同步设备 / 重新获取」：
+        在锁内先校验旧 flow（GET），必要时 DELETE 清理，再新建并返回新
+        options/default，避免长期复用旧列表与旧默认值。
+        TTL 过期的映射即使 fresh=False 也会按 fresh 重建。
+        """
+
         entry_id = _require_entry_id(entry_id)
+        if fresh is None:
+            fresh = False
+        if not isinstance(fresh, bool):
+            raise AgentError("fresh 必须是 true 或 false", 400, "invalid_fresh")
         self._require_enabled()
+        request_started = time.time()
         with self._lock:
+            # 等锁期间功能可能已被关闭；不允许再新建或返回 flow。
+            self._require_enabled()
             raw_entry = self._entry_by_id(entry_id)
             if raw_entry is None:
                 raise AgentError("未找到对应的 vivo智慧生活 集成条目，请刷新状态", 404, "entry_not_found")
-            flow_id = self._active_flows.get(entry_id)
+            with self._flows_lock:
+                flow_id = self._active_flows.get(entry_id)
+                created_at = self._active_flow_created.get(entry_id)
+            # 并发多标签页：等锁期间已有别的请求新建了「晚于本次请求发起
+            # 时刻」的 flow，它已经包含最新列表/默认值，直接复用它，不要
+            # 再删除重建（否则 N 个并发 fresh 会按 N*重建耗时线性排队）。
+            created_after_request = (
+                isinstance(created_at, (int, float))
+                and not isinstance(created_at, bool)
+                and float(created_at) >= request_started
+            )
+            if flow_id and not created_after_request and (fresh or self._flow_ttl_expired(entry_id)):
+                self._retire_active_flow(entry_id, flow_id)
+                flow_id = None
             if flow_id:
                 try:
                     current = self._get_options_flow(flow_id)
@@ -1327,8 +1494,50 @@ class VivoHomeAgent:
                             self._forget_flow(flow_id)
                             flow_id = None
             if not flow_id:
-                return self._create_options_flow(entry_id)
+                created = self._create_options_flow(entry_id)
+                if not self.is_enabled():
+                    # 关闭开关与新建并发：自清理，避免开关关闭后留下孤儿 flow。
+                    created_flow = str(created.get("flow_id") or "")
+                    if created_flow:
+                        try:
+                            self._delete_ha_options_flow(created_flow)
+                        except Exception:  # noqa: BLE001
+                            LOGGER.warning("功能关闭时清理刚创建的 options flow 失败（保留复用记录）")
+                        else:
+                            self._forget_flow(created_flow)
+                    raise AgentError(
+                        "请先在「vivo智慧生活」页签开启功能开关，再执行此操作",
+                        409,
+                        "not_enabled",
+                    )
+                return created
             return self._normalize_options_flow(current, entry_id, fallback_flow_id=flow_id)
+
+    def _retire_active_flow(self, entry_id: str, flow_id: str) -> None:
+        """显式刷新/TTL 过期：在锁内校验旧 flow，能取消就取消，再允许新建。"""
+
+        try:
+            self._get_options_flow(flow_id)
+        except AgentError as exc:
+            if not exc.terminal:
+                self._attach_flow_id(exc, flow_id)
+                raise
+            # 旧 flow 在 HA 已不存在（_get_options_flow 已对 404 清映射）。
+            with self._flows_lock:
+                if self._active_flows.get(entry_id) == flow_id:
+                    self._active_flows.pop(entry_id, None)
+                    self._active_flow_created.pop(entry_id, None)
+                    self._persist_active_flows()
+            return
+        try:
+            self._delete_ha_options_flow(flow_id)
+        except AgentError as exc:
+            raise AgentError(
+                "之前的 vivo 配置流程清理失败，请稍后重试",
+                502,
+                "options_flow_cleanup_failed",
+            ) from exc
+        self._forget_flow(flow_id)
 
     def _create_options_flow(self, entry_id: str) -> dict[str, Any]:
         try:
@@ -1336,7 +1545,7 @@ class VivoHomeAgent:
                 "POST",
                 "/config/config_entries/options/flow",
                 {"handler": entry_id},
-                timeout=60,
+                timeout=OPTIONS_FLOW_CREATE_TIMEOUT,
             )
         except AgentError as exc:
             if _is_handler_missing_error(exc):
@@ -1370,21 +1579,22 @@ class VivoHomeAgent:
     # ---- options/poll ------------------------------------------------------
 
     def poll_options(self, flow_id: Any) -> dict[str, Any]:
+        # 只读查询不拿 _lock：否则一次慢 GET 会排在 start/save 后面，把
+        # 前端 poll 预算（25s）拖爆。命中终止态时 _forget_flow 只拿短锁。
         flow_id = _require_flow_id(flow_id)
-        with self._lock:
-            try:
-                flow = self._get_options_flow(flow_id)
-            except AgentError as exc:
-                self._attach_flow_id(exc, flow_id)
-                raise
-            entry_id = self._entry_id_for_flow(flow_id, flow)
-            try:
-                return self._normalize_options_flow(flow, entry_id, fallback_flow_id=flow_id)
-            except AgentError as exc:
-                self._attach_flow_id(exc, flow_id)
-                if exc.terminal:
-                    self._forget_flow(flow_id)
-                raise
+        try:
+            flow = self._get_options_flow(flow_id)
+        except AgentError as exc:
+            self._attach_flow_id(exc, flow_id)
+            raise
+        entry_id = self._entry_id_for_flow(flow_id, flow)
+        try:
+            return self._normalize_options_flow(flow, entry_id, fallback_flow_id=flow_id)
+        except AgentError as exc:
+            self._attach_flow_id(exc, flow_id)
+            if exc.terminal:
+                self._forget_flow(flow_id)
+            raise
 
     # ---- options/save ------------------------------------------------------
 
@@ -1407,8 +1617,24 @@ class VivoHomeAgent:
                 normalized.append(value)
 
         with self._lock:
-            if self._active_flows.get(entry_id) != flow_id:
+            with self._flows_lock:
+                active_flow = self._active_flows.get(entry_id)
+            if active_flow != flow_id:
                 raise AgentError("当前没有与所选条目对应的活动配置流程，请重新发起", 409, "flow_expired")
+            if self._flow_ttl_expired(entry_id):
+                # 旧搜索/旧 options 已经超过时效：拒绝用它覆盖现在的同步列表。
+                try:
+                    self._delete_ha_options_flow(flow_id)
+                except AgentError:
+                    LOGGER.warning("清理过期的 vivo options flow 失败（已保留复用记录）")
+                else:
+                    self._forget_flow(flow_id)
+                raise AgentError(
+                    "设备选择已超过时效，请重新打开「管理同步设备」获取最新列表",
+                    409,
+                    "flow_expired",
+                    terminal=True,
+                )
             try:
                 flow = self._get_options_flow(flow_id)
                 state = self._normalize_options_flow(flow, entry_id, fallback_flow_id=flow_id)
@@ -1428,7 +1654,7 @@ class VivoHomeAgent:
                     "POST",
                     self._options_flow_url(flow_id),
                     {selection_key: normalized},
-                    timeout=30,
+                    timeout=OPTIONS_SAVE_POST_TIMEOUT,
                 )
             except AgentError as exc:
                 if _is_not_found_error(exc):
@@ -1461,13 +1687,11 @@ class VivoHomeAgent:
                     raise
             # HA 已消费该 flow；先清理复用记录，再等磁盘追上真实选择。
             self._forget_flow(flow_id)
-            selected = self._wait_for_selection(entry_id, set(normalized), self.save_sync_timeout)
-            if selected is None:
-                raise AgentError(
-                    "HA 已接受保存，但配置尚未写入磁盘；请稍后刷新状态确认，勿重复提交",
-                    504,
-                    "options_save_timeout",
-                )
+        # 磁盘等待不占 _lock：期间其它 start/fresh 可以继续，且不会把
+        # cancel/enabled 等请求拖过各自预算。
+        wait = self._wait_for_selection(entry_id, set(normalized), self.save_sync_timeout)
+        selected = wait.get("selected") or []
+        if wait.get("state") == "saved":
             return {
                 "ok": True,
                 "state": "saved",
@@ -1475,12 +1699,59 @@ class VivoHomeAgent:
                 "selected_count": len(selected),
                 "selected": selected,
             }
+        if wait.get("state") == "incomplete":
+            saved_ids = {item["entity_id"] for item in selected}
+            labels = {
+                str(option.get("value") or ""): str(option.get("label") or option.get("value") or "")
+                for option in state.get("options") or []
+            }
+            missing = [
+                {"entity_id": value, "name": labels.get(value) or value}
+                for value in normalized
+                if value not in saved_ids
+            ]
+            raise AgentError(
+                f"已保存 {len(selected)} 台设备，{len(missing)} 台未成功写入配置"
+                "（这些实体可能无法被 vivohomebridge 建模）。"
+                "请重新打开「管理同步设备…」重新选择缺失项；"
+                "重复提交同一流程不会成功",
+                409,
+                "options_save_incomplete",
+                extra={
+                    "selected": selected,
+                    "missing": missing,
+                    "selected_count": len(selected),
+                    "missing_count": len(missing),
+                    "requested_count": len(normalized),
+                },
+            )
+        raise AgentError(
+            "HA 已接受保存，但在等待时间内未能确认配置写入磁盘；"
+            "请刷新本页查看当前同步设备，勿重复提交同一流程",
+            504,
+            "options_save_timeout",
+        )
 
     def _wait_for_selection(
         self, entry_id: str, expected: set[str], timeout: float
-    ) -> list[dict[str, str]] | None:
-        deadline = time.monotonic() + max(0.0, float(timeout))
+    ) -> dict[str, Any]:
+        """等磁盘追上本次请求。
+
+        返回 ``{"state": "saved"|"incomplete"|"timeout", "selected": [...]}``。
+        - saved：磁盘集合与请求集合完全一致（保留「写后确认」语义）。
+        - incomplete：磁盘稳定为请求集合的真子集（上游有实体无法建模）。
+        - timeout：到期仍无法确认（例如磁盘还是旧集合、或集合仍在变化）。
+        """
+
+        budget = max(0.0, float(timeout))
+        deadline = time.monotonic() + budget
+        # 稳定窗口：默认取 5s；测试用很短的 timeout 时按 timeout 的一半缩短。
+        stable_needed = min(OPTIONS_SAVE_STABLE_SECONDS, budget * 0.5)
+        last_set: set[str] | None = None
+        last_selected: list[dict[str, str]] = []
+        last_changed_at: float | None = None
         while True:
+            now = time.monotonic()
             try:
                 entry = self._entry_by_id(entry_id)
             except AgentError:
@@ -1488,12 +1759,32 @@ class VivoHomeAgent:
             if entry is not None:
                 data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
                 selected = _selected_summary(data.get("config_devices"))
-                if {item["entity_id"] for item in selected} == expected:
-                    return selected
+                current = {item["entity_id"] for item in selected}
+                if current == expected:
+                    return {"state": "saved", "selected": selected}
+                if current != last_set:
+                    last_set = current
+                    last_selected = selected
+                    last_changed_at = now
+                elif (
+                    current < expected
+                    and last_changed_at is not None
+                    and now - last_changed_at >= stable_needed
+                ):
+                    # 已稳定为真子集：立即给可操作结果，不再耗满整个超时。
+                    return {"state": "incomplete", "selected": last_selected}
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return None
+                break
             time.sleep(min(max(0.01, float(OPTIONS_SAVE_POLL)), remaining))
+        if (
+            last_set is not None
+            and last_set < expected
+            and last_changed_at is not None
+            and deadline - last_changed_at >= stable_needed
+        ):
+            return {"state": "incomplete", "selected": last_selected}
+        return {"state": "timeout", "selected": last_selected}
 
     # ---- options/cancel ----------------------------------------------------
 
@@ -1558,6 +1849,32 @@ class _VivoHandler(BaseHTTPRequestHandler):
         flow_id = exc.extra.get("flow_id") if isinstance(exc.extra, dict) else None
         if isinstance(flow_id, str) and _FLOW_ID_RE.fullmatch(flow_id):
             payload["flow_id"] = flow_id
+        if isinstance(exc.extra, dict):
+            # 部分保存的可操作结果：只回传已校验的 entity_id/name 白名单，
+            # 绝不把 HA 原始响应或 entry.data 其他字段带出去。
+            for key in ("selected", "missing"):
+                items = exc.extra.get(key)
+                if not isinstance(items, list):
+                    continue
+                safe_items: list[dict[str, str]] = []
+                for item in items[:500]:
+                    if not isinstance(item, dict):
+                        continue
+                    entity_id = item.get("entity_id")
+                    name = item.get("name")
+                    if not isinstance(entity_id, str) or not entity_id:
+                        continue
+                    safe_items.append(
+                        {
+                            "entity_id": entity_id,
+                            "name": name if isinstance(name, str) and name else entity_id,
+                        }
+                    )
+                payload[key] = safe_items
+            for key in ("selected_count", "missing_count", "requested_count"):
+                value = exc.extra.get(key)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    payload[key] = value
         self._send(exc.status, payload)
 
     def do_GET(self) -> None:  # noqa: N802
@@ -1601,7 +1918,10 @@ class _VivoHandler(BaseHTTPRequestHandler):
             elif path == "/integration/add":
                 self._send(200, self.agent.add_integration(body.get("confirm")))
             elif path == "/options/start":
-                self._send(200, self.agent.start_options(body.get("entry_id")))
+                self._send(
+                    200,
+                    self.agent.start_options(body.get("entry_id"), body.get("fresh", False)),
+                )
             elif path == "/options/save":
                 self._send(
                     200,

@@ -64,11 +64,11 @@ def test_vivo_tab_is_between_apple_and_weapp_and_resources_are_loaded():
     assert 'id="vivoRoot"' in INDEX
     assert "正在加载「vivo智慧生活」" in INDEX
     # 新静态资源带版本 query；vivo-life.js 必须排在 huawei-life.js/huijian.js 之后
-    assert 'css/vivo-life.css?v=2.9.2"' in INDEX
-    assert 'js/vivo-life.js?v=2.9.2"' in INDEX
-    assert INDEX.index('js/huijian.js?v=2.9.2"') < INDEX.index('js/vivo-life.js?v=2.9.2"')
-    assert INDEX.index('js/huawei-life.js?v=2.9.2"') < INDEX.index('js/vivo-life.js?v=2.9.2"')
-    assert INDEX.index('css/huawei-life.css?v=2.9.2"') < INDEX.index('css/vivo-life.css?v=2.9.2"')
+    assert 'css/vivo-life.css?v=2.9.3"' in INDEX
+    assert 'js/vivo-life.js?v=2.9.3"' in INDEX
+    assert INDEX.index('js/huijian.js?v=2.9.3"') < INDEX.index('js/vivo-life.js?v=2.9.3"')
+    assert INDEX.index('js/huawei-life.js?v=2.9.3"') < INDEX.index('js/vivo-life.js?v=2.9.3"')
+    assert INDEX.index('css/huawei-life.css?v=2.9.3"') < INDEX.index('css/vivo-life.css?v=2.9.3"')
 
 
 def test_vivo_tab_is_wired_into_shared_switch_tab_and_refresh_hooks():
@@ -162,7 +162,7 @@ def test_vivo_calls_own_agent_and_all_contract_endpoints():
     assert "body: { confirm: true }, timeout: TIMEOUTS.install" in JS
     assert "body: { confirm: true }, timeout: TIMEOUTS.sync" in JS
     assert "body: { confirm: true }, timeout: TIMEOUTS.integrationAdd" in JS
-    assert "body: { entry_id: entry.entry_id }" in JS
+    assert "body: { entry_id: entry.entry_id, fresh: true }" in JS
     assert "body: { flow_id: flowId, entry_id: entryId, entity_ids: ids }" in JS
     assert "method: 'POST',\n                    body: { flow_id: flowId }," in JS
     assert "request('restart/ack', { method: 'POST', body: {}, timeout: TIMEOUTS.restartAck })" in JS
