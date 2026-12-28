@@ -16,13 +16,43 @@ Home Assistant 加载项：局域网内的中文语音助手服务器。本地 S
    「慧尖HA语音插件」→ 启动。（国内网络受扰时改用同源 Gitee 镜像
    `https://gitee.com/fangwenyi-dev/HJKJ`；**二选一，勿同加**——两个地址在
    Supervisor 里是两张独立的卡。）
-2. 首启自动下载默认档模型（下载面约 1 GB，占盘约 1.4 GB），管理页「模型」区看进度。
+2. 首启自动下载默认档模型（下载面约 1 GB，占盘约 1.4 GB）。打开 Ingress
+   「慧尖语音」的「模型与后端」页看进度。
 3. **重启一次 HA Core**——集成由 `boot.sh` 落盘到 `custom_components`，运行中的
    容器不换代码。
 
-之后在管理页（Ingress「慧尖语音」）配音色/语速/纠错表，在「设备配对」区复制带
-token 的端点给卫星或小程序。完整说明、硬件建议、排障与诚实限制清单见
+之后在加载项「慧尖语音」的 Web 管理界面配音色/语速/纠错表，在「设备与设置」中
+复制带 token 的端点给卫星或小程序。完整说明、硬件建议、排障与诚实限制清单见
 [`DOCS.md`](DOCS.md)（它同时是商店「说明」页的内容）。
+
+## 手机语音：HA 原生 Assist（不用手机浏览器）
+
+手机端使用 **Home Assistant Companion App 的原生 Assist**，语音识别、对话与
+语音合成都走 HA 里由 `huijian_ai` 集成创建的「**慧尖语音**」管道。麦克风由 App
+原生获取，不经过本加载项 Web 页面，因此不需要为 HA 配置 HTTPS，也不依赖手机
+浏览器的安全上下文。
+
+管道内容（集成会自动创建，若手工改过请在 HA 的 Assist 设置里核对）：
+
+| 阶段 | 实体 |
+|---|---|
+| 语音识别 | `stt.huijian_asr` |
+| 对话代理 | `conversation.huijian_agent` |
+| 语音合成 | `tts.huijian_speech` |
+
+- **Android（含一加 12）**：HA App → 设置 → 伴侣应用 → **Assist for Android** →
+  设为默认；或长按手机桌面空白 → 小组件 → Home Assistant → 添加 **Assist 小组件**，
+  选择服务器与「慧尖语音」管道，需要时打开「开始聆听」。
+- **iPhone / iPad**：在「快捷指令」新建快捷指令 → 搜索 Home Assistant →
+  选择 **Assist in app** → 选择「慧尖语音」管道，再放到主屏幕、操作按钮或控制中心。
+  iOS 18 及以上也可添加 Home Assistant 的 Assist 桌面小组件。
+- 普通开灯/场景/查询先走加载项本地规则；本地没有命中才交给大模型。要使用闲聊或
+  复杂问答，请在 Web 管理界面的「模型与后端」启用“大模型兜底”（开关即改即存）。
+
+官方说明：
+[Assist on Android](https://www.home-assistant.io/voice_control/android) ·
+[Assist on Apple devices](https://www.home-assistant.io/voice_control/apple) ·
+[iOS widgets](https://companion.home-assistant.io/docs/integrations/ios-widgets)
 
 ## 开发者须知（本目录内）
 

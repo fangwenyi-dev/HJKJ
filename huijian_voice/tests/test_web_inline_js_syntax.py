@@ -9,7 +9,7 @@
 守卫=用 node --check 逐块解析：
   ① www/*.html 与 custom_components/huijian_ai/templates/*.html 的**内联**
      <script>（带 src 的外链块除外，它们单独查）；
-  ② www/js/*.js 本地外链脚本。
+  ② www/js/*.js 本地外链脚本 + www 根目录的 JS（如有）。
 node 缺席即 skip（CI=ubuntu-latest 自带 node；本机亦有）。
 防假绿：内联块扫到少于 3 个 = 扫描面失效，判红。
 """
@@ -63,7 +63,7 @@ def test_inline_scripts_parse():
 
 @pytest.mark.skipif(NODE is None, reason="无 node，跳过前端语法守卫")
 def test_local_js_assets_parse():
-    files = sorted(WWW.glob("js/*.js"))
+    files = sorted(list(WWW.glob("js/*.js")) + list(WWW.glob("*.js")))
     assert files, "www/js 扫描面失效"
     for f in files:
         r = subprocess.run([NODE, "--check", str(f)], capture_output=True,

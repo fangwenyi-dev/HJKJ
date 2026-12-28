@@ -1,7 +1,7 @@
 (function () {
     "use strict";
 
-    // ── 5 个顶层页签把原来的 7 个区段收拢；旧区的 DOM / 事件 / API 全部保留 ──
+    // ── 5 个页签把原来的 7 个区段收拢；手机端由 CSS 固定为底部导航 ──
     var TOP_GROUPS = {
         overview: ["tab-status"],
         voice: ["tab-voice"],
@@ -9,7 +9,7 @@
         scenes: ["tab-scenes"],
         devices: ["tab-ota", "tab-pair", "tab-system"]
     };
-    var topTabs = Array.prototype.slice.call(document.querySelectorAll(".v2-top-tabs .top-tab"));
+    var topTabs = Array.prototype.slice.call(document.querySelectorAll(".v2-top-tabs .top-tab[data-v2-tab]"));
     var currentTab = "overview";
 
     function toast(message) {
@@ -24,6 +24,23 @@
     function ingressUrl(path) {
         var base = window.location.pathname.replace(/\/[^/]*$/, "/");
         return base + String(path || "").replace(/^\//, "");
+    }
+
+    function resolveInitialTab() {
+        try {
+            var q = new URLSearchParams(window.location.search || "").get("tab");
+            if (q && TOP_GROUPS[q]) return q;
+            var hash = String(window.location.hash || "").replace(/^#/, "");
+            var aliases = {
+                overview: "overview", status: "overview",
+                voice: "voice", native: "voice", mobile: "voice",
+                engine: "engine", settings: "engine", models: "engine", debug: "engine",
+                scenes: "scenes",
+                devices: "devices", ota: "devices", pair: "devices", system: "devices"
+            };
+            if (aliases[hash]) return aliases[hash];
+        } catch (error) { /* 老浏览器/异常 URL 结构：回到默认页签 */ }
+        return "overview";
     }
 
     async function fetchJson(path, options) {
@@ -51,6 +68,7 @@
     function setTopTab(name) {
         if (!TOP_GROUPS[name]) return;
         currentTab = name;
+        document.body.setAttribute("data-v2-top-tab", name);
         topTabs.forEach(function (btn) {
             var on = btn.getAttribute("data-v2-tab") === name;
             btn.setAttribute("aria-selected", on ? "true" : "false");
@@ -81,6 +99,8 @@
             }
             if (typeof window.loadOta === "function") window.loadOta();
             if (typeof window.loadEndpoints === "function") window.loadEndpoints();
+        } else if (name === "voice") {
+            // 原生 Assist 指南是静态设置页：不加载模型、不请求麦克风。
         }
     }
 
@@ -98,7 +118,21 @@
                 next.click();
             });
         });
-        setTopTab("overview");
+    }
+
+    function initGoto() {
+        document.addEventListener("click", function (event) {
+            var target = event.target && event.target.closest
+                ? event.target.closest("[data-v2-goto]") : null;
+            if (!target) return;
+            var name = target.getAttribute("data-v2-goto");
+            if (!TOP_GROUPS[name]) return;
+            event.preventDefault();
+            setTopTab(name);
+            try {
+                window.scrollTo({ top: 0, behavior: "smooth" });
+            } catch (error) { /* 老浏览器无平滑滚动：切换页签本身已成功 */ }
+        });
     }
 
     // ── 整理旧设置卡片：音乐/安全进「设备与设置」，LLM 旧字段折叠成兼容层 ──
@@ -145,6 +179,10 @@
                 if (presetHint) details.appendChild(presetHint);
                 details.appendChild(baseRow);
             }
+            // 用户最容易把“启用大模型”当成保存失败：先把总开关和多后端档案
+            // 提到页首，再在其后展示 STT/TTS/NLU。ID 与旧保存逻辑完全不动。
+            var lead = settings.querySelector(":scope > .v2-page-lead");
+            settings.insertBefore(legacyCard, lead ? lead.nextSibling : settings.firstChild);
         }
     }
 
@@ -305,7 +343,7 @@
 
         var saveBar = document.createElement("div");
         saveBar.className = "v2-engine-save";
-        saveBar.innerHTML = '<button type="button" class="v2-btn primary" id="v2EngineSave">保存设置</button><span class="v2-hint">保存当前页面上的全局开关与大模型权限（后端档案请点“保存档案”）</span>';
+        saveBar.innerHTML = '<button type="button" class="v2-btn primary" id="v2EngineSave">保存设置</button><span class="v2-hint">启用、流式等开关已即时保存；其它输入框、下拉框改完点这里保存（后端档案请点“保存档案”）</span>';
         settings.appendChild(saveBar);
 
         // 添加后端弹窗（静态预设；选完只创建草稿，真正落盘由“保存档案”完成）
@@ -945,18 +983,59 @@
         btn.dataset.v2SaveWrapped = "1";
     }
 
+    // 大模型四个全局开关改动即保存。它们的旧保存按钮被移到“设备与设置”里，
+    // 若必须找那个按钮，用户勾选“启用”后会误以为已经保存（线上曾因此长期
+    // llm.enabled=false）。POST 只带本字段，settings.update 深合并，不会碰
+    // 同一页其它尚未保存的编辑；失败时回滚勾选并明确提示。
+    var llmAutosaveQueue = Promise.resolve();
+    var LLM_AUTOSAVE_FIELDS = [
+        ["llm_enabled", "enabled", "大模型兜底"],
+        ["llm_stream", "stream", "流式回答"],
+        ["llm_scene_write", "allow_scene_write", "大模型写语音场景权限"],
+        ["llm_auto_write", "allow_automation_write", "大模型写自动化权限"]
+    ];
+
+    function initLlmAutoSave() {
+        LLM_AUTOSAVE_FIELDS.forEach(function (spec) {
+            var input = el(spec[0]);
+            if (!input || input.dataset.v2AutosaveBound === "1") return;
+            input.dataset.v2AutosaveBound = "1";
+            input.addEventListener("change", function () {
+                var desired = !!input.checked;
+                var key = spec[1];
+                var label = spec[2];
+                input.disabled = true;
+                llmAutosaveQueue = llmAutosaveQueue.then(function () {
+                    var patch = { llm: {} };
+                    patch.llm[key] = desired;
+                    return postJson("/api/settings", patch).then(function () {
+                        toast("已自动保存：" + label + (desired ? "已开启" : "已关闭"));
+                        if (typeof window.refreshStatus === "function") {
+                            try { window.refreshStatus(); } catch (error) { /* 概览刷新失败不影响已保存事实 */ }
+                        }
+                    }).catch(function (error) {
+                        input.checked = !desired;
+                        toast("自动保存失败，已恢复原状态：" + (error && error.message ? error.message : "请重试"));
+                    }).then(function () {
+                        input.disabled = false;
+                    });
+                });
+            });
+        });
+    }
+
     function init() {
         prepareLegacyDom();
         buildManager();
         wrapLegacySave();
+        initLlmAutoSave();
         initTopTabs();
+        initGoto();
         if (managerEl()) {
             renderBackendOptions();
-            // 初次只加载选项与面板，真正拉档案在进入“模型与后端”时进行。
-            setTopTab("overview");
-        } else {
-            setTopTab("overview");
         }
+        // 管理页支持 ?tab= 与 #hash 直达（例如 ?tab=engine、?tab=voice）。
+        setTopTab(resolveInitialTab());
     }
 
     if (document.readyState === "loading") {

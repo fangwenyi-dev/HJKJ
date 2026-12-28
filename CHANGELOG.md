@@ -7154,6 +7154,13 @@ config flow 在 `ensure_mqtt_connection` 之后**立即同步**检查 `hass.data
      ═══════════════════════════════════════════════════════════════════════ -->
 
 # 慧尖HA语音插件 变更日志（版本号线 1.2.x 起，现 1.7.x）
+## [1.7.10] - 2026-12-28 · 手机原生 Assist / 语音 Web 管理 App 化 / 大模型开关即改即存
+
+- **手机语音改走 HA 原生 Assist**：手机端不再由加载项网页取麦克风，改用 Home Assistant Companion App 的原生 Assist（桌面小组件，或 Android 默认数字助手 / iPhone 快捷指令）。管道为集成自动创建的「慧尖语音」：`stt.huijian_asr` → `conversation.huijian_agent` → `tts.huijian_speech`。这是一条 HA App 原生录音路径，不经过手机浏览器安全上下文，因此不需要为 HA 开启 HTTPS；旧浏览器语音入口不再出现在主导航。一加 12/Android 与 iPhone/iPad 的设置步骤、管道实体和“本地规则优先、未命中才用大模型”的说明集中到新「手机语音」页；概览新增入口卡。
+- **修复“启用大模型却像没保存”的根因**：旧「保存设置」随“安全与省电”卡被移到「设备与设置」，模型页的开关离保存按钮太远，用户勾选后找不到保存位置。现在 `llm.enabled`、`llm.stream`、`llm.allow_scene_write`、`llm.allow_automation_write` 四个全局开关改动即自动保存：只提交被改动的字段，后端按深合并落盘，不会覆盖同页其它尚未保存的编辑；成功显示提示，失败回滚勾选并明确报错。大模型总开关与「多后端档案与 ICL」移到模型页最上方，STT/TTS/NLU 在其后；模型页底部（桌面与手机）常驻「保存设置」，负责其它输入框和下拉框。
+- **Web 管理界面 App 化**：五个一级入口（概览 / 手机语音 / 模型与后端 / 场景与自动化 / 设备与设置），桌面为图标+全称的顶部胶囊页签，手机为固定底部导航（图标+短称、单行五列、50px 触控高度、适配 safe-area）。恢复手机卡片满宽与内边距，输入控件统一 16px 避免聚焦缩放；引擎页的 toast 避开常驻保存条，普通页避开底部导航；补 favicon，修复空请求的 404。旧 `assistant.html` 保留为不链接的兼容页。
+- **验证**：语音全量 **3654 passed / 9 skipped**；Edge 真实管理页 + `/api` 替身联调 **41/41**（390px 底部导航、卡片跳转、大模型开关只提交本字段、失败回滚、常驻保存条触发完整保存、桌面页签与保存条、无横向溢出、无 console/pageerror）。真实 HA（Tailscale）实测：大模型经 `conversation.huijian_agent` 返回自然回答；唯一文本 TTS 合成返回 34,785 字节 MP3，`tts.huijian_speech` 由 `unavailable` 恢复为时间戳；Assist 管道 `intent → tts` 事件走通。真实 HA 金标 `--no-tts` **26 PASS / 0 FAIL**（23 条 dry-run + 3 条真实射灯操作）。
+
 ## [1.7.9] - 2026-12-28 · 手机语音助手 + 多后端兜底链 + ICL
 
 - **手机语音助手（方案 A）**：新增独立 Ingress 页 `assistant.html`（调度台三栏桌面布局 / 固定语音坞的单列手机布局）；WebAudio 按住说话→16-bit mono WAV→`/api/voice/web/stt`，识别文本进入可编辑校对层，手动发送后才调用 `/api/voice/web/turn`；同一会话确认/取消、新会话、键盘输入、回复播报、健康状态与场景快捷指令全部走现有本地管线，不新增 STT/TTS/LLM 引擎。
