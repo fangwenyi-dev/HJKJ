@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""v1.7.10：手机语音改走 HA 原生 Assist，语音加载项 Web UI 做 App 化重构。
+"""v1.7.10 基础 / v1.7.11 起：手机语音入口与语音加载项 Web UI 回归。
 
 钉三件事：
-1. 管理页不再推广手机浏览器麦克风/PWA，而是给出「慧尖语音」Assist 管道
-   与一加 12（Android）桌面小组件 / 默认助手步骤；
+1. 管理页保留 HA 原生 Assist 指南，同时提供 HTTP 可用的网页语音入口
+   （浏览器不开放麦克风时改走系统录音机，不再传播“原生在 HTTP 一定能录”的假前提）；
 2. 大模型四个全局开关改即改即存，并在引擎页保留常驻保存条，修复旧保存
    按钮被移到「设备与设置」导致用户勾选后误以为已保存的根因；
 3. 手机端五入口变成固定底部导航，保存条固定在导航上方，内容不被遮挡。
@@ -69,10 +69,12 @@ def test_voice_page_guides_native_assist_and_the_three_entities():
     assert "长按桌面空白" in voice and "开始聆听" in voice
     assert "Assist for Android" in voice and "设为默认" in voice
     assert "iPhone / iPad" in voice and "快捷指令" in voice
-    # 原生麦克风不经过网页，所以页面不得再提供 assist.html/浏览器录音按钮。
-    assert "assistant.html" not in voice
+    # 网页语音是 HTTP 下可用入口；原生 Assist 只作备选并明示限制。
+    assert 'href="assistant.html"' in voice
+    assert "HTTP 可用" in voice and "手机系统录音机" in voice
+    assert "能否在 HTTP 下录音取决于手机系统和 HA 连接方式" in voice
+    assert "不需要 HTTPS" not in voice
     assert "getUserMedia" not in voice and "holdMic" not in voice
-    assert "不需要 HTTPS" in voice
 
 
 def test_overview_has_phone_voice_entry_and_voice_page_links_to_engine():
@@ -80,7 +82,8 @@ def test_overview_has_phone_voice_entry_and_voice_page_links_to_engine():
     overview = _section(html, "tab-status")
     voice = _section(html, "tab-voice")
     assert 'data-v2-goto="voice"' in overview
-    assert "用 HA App 直接说" in overview
+    assert 'href="assistant.html"' in overview
+    assert "手机浏览器里直接控制" in overview
     assert 'data-v2-goto="engine"' in voice
 
     js = _read("js", "v2.js")
@@ -112,14 +115,14 @@ def test_llm_toggles_autosave_immediately_and_roll_back_on_failure():
     assert "initLlmAutoSave();" in js
     assert "input.checked = !desired" in js, "自动保存失败必须回滚勾选"
     assert '已自动保存：' in js and '已恢复原状态' in js
-    assert "settings.insertBefore(legacyCard" in js, "总开关与档案应先于 STT/TTS/NLU 展示"
+    assert "settings.insertBefore(legacyCard" in js, "大模型总开关应先于 STT/TTS/NLU 展示"
 
     llm_card = html[html.index('id="llm_enabled"'):]
     llm_card = llm_card[:llm_card.index("</section>")]
     assert "立即生效并自动保存" in llm_card
     lead = html[html.index('<section id="tab-settings"'):]
     lead = lead[:lead.index("</div>")]
-    assert "改动后会" in lead and "立即自动保存" in lead
+    assert "改动即" in lead and "自动保存" in lead
     assert "常驻的「保存设置」" in lead
 
 
@@ -157,10 +160,12 @@ def test_mobile_navigation_is_fixed_bottom_five_column_with_safe_area():
     assert "input:not([type]), select, textarea { font-size: 16px; min-height: 44px; }" in media
 
 
-def test_readme_describes_native_assist_instead_of_browser_microphone():
+def test_readme_describes_web_and_native_voice_paths():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "网页语音" in readme and "系统录音机" in readme
+    assert "HTTP" in readme
     assert "HA Companion App" in readme or "Home Assistant Companion App" in readme
     assert "Assist" in readme and "慧尖语音" in readme
-    assert "手机浏览器打开加载项" not in readme, "手机端主路线已改为原生 Assist"
+    assert "手机浏览器打开加载项" not in readme, "旧浏览器直取麦克风的不实承诺不得回潮"
     assert "HTTPS 前提" not in readme
     assert "PWA" not in readme

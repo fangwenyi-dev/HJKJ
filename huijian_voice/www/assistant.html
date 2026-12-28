@@ -6,6 +6,8 @@
   - 离线可用：无 CDN、无外部字体/图片；所有资源来自本加载项。
   - 这是终端页，不是管理后台：只保留品牌、状态与“管理后台”入口，
     不包含旧管理页的七个页签。
+  - HTTPS 下用浏览器直接采集；HTTP 下浏览器不开放麦克风，页面改用系统
+    录音机（file capture）并在本地转 WAV 后上传，仍然走同一套语音管线。
   - 页面只负责采集/展示/确认；真正的会话、确认环与执行都在
     /api/voice/web/{turn,stt,tts} 背后的同一套 pipeline 中。
 -->
@@ -14,11 +16,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#071426">
-<meta name="description" content="慧尖语音加载项 · 手机语音助手：按住说话，看清目标再确认。">
-<title>手机语音助手 · 慧尖语音</title>
+<meta name="description" content="慧尖语音加载项 · 网页语音助手：HTTPS 按住说话，HTTP 用手机录音机，自动识别并发送。">
+<title>网页语音助手 · 慧尖语音</title>
 <link rel="icon" href="img/logo.png">
-<link rel="stylesheet" href="css/assistant.css?v=1.7.9">
-<script src="js/assistant.js?v=1.7.9" defer></script>
+<link rel="stylesheet" href="css/assistant.css?v=1.7.11">
+<script src="js/assistant.js?v=1.7.11" defer></script>
 </head>
 <body>
 <div class="sky" aria-hidden="true">
@@ -53,8 +55,8 @@
       <div class="brand-copy">
         <h1>慧尖语音</h1>
         <div class="brand-meta">
-          <span class="version">v1.7.9</span>
-          <span class="brand-sub">手机语音助手</span>
+          <span class="version">v1.7.11</span>
+          <span class="brand-sub">网页语音助手</span>
         </div>
       </div>
     </div>
@@ -74,7 +76,7 @@
     <div>
       <p class="kicker">手机语音，本地优先</p>
       <h2>语音助手</h2>
-      <p class="dispatch-desc">按住说话或用键盘输入。需要确认的动作会停在这里，等你看清目标再决定。</p>
+      <p class="dispatch-desc">HTTPS 下按住说话；HTTP 下点录音交给手机系统录音机。语音识别后会直接发送，需要确认的动作仍会停在这里。</p>
     </div>
   </div>
 
@@ -107,19 +109,23 @@
       <div class="task-stack" id="taskStack" role="log" aria-live="polite" aria-relevant="additions text" aria-label="会话记录" tabindex="0">
         <div class="session-empty">
           <b>开始一段语音会话</b>
-          <span>按住下方按钮说话，或点一条快捷指令。</span>
+          <span>点下方录音按钮说话，或点一条快捷指令。</span>
           <span>需要确认的动作会停在这里，等你看清目标再决定。</span>
         </div>
       </div>
 
       <div class="voice-dock" id="voiceDock">
         <div class="mobile-quick" id="mobileQuick" aria-label="快捷指令"></div>
+        <div class="recorder-fallback" id="httpRecorderNotice" role="note" hidden>
+          <b>当前是 HTTP 地址，浏览器不开放直接麦克风</b>
+          <span>已改用手机系统录音机：点下方「点一下开始录音」，录完返回后会自动识别并发送。无需 HTTPS。若录音机没有弹出，请在手机 Chrome 中直接打开此页。</span>
+        </div>
         <div class="dock-main" id="dockMain">
           <button class="hold-key" id="holdMic" type="button" aria-label="按住说话，松开结束">
             <span class="mic-bubble" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="#i-mic"></use></svg></span>
             <span class="hold-copy">
               <b id="holdLabel">按住说话</b>
-              <small id="holdSub">松开后先看识别文本</small>
+              <small id="holdSub">松开后直接识别并发送</small>
             </span>
             <span class="hold-key-hint" aria-hidden="true">最长 20 秒</span>
           </button>
@@ -136,8 +142,9 @@
           <button class="text-action" id="backToVoice" type="button">用语音</button>
         </form>
         <p class="dock-feedback" id="dockFeedback" role="status" aria-live="polite" hidden></p>
-        <p class="dock-note">原始音频只用于本次识别，不会保存。识别文本先给你确认，再发送。</p>
+        <p class="dock-note">原始音频只用于本次识别，不会保存。识别后直接发送；开窗、解锁等高风险动作仍会先请你确认。</p>
       </div>
+      <input class="sr-only" id="systemRecorderInput" type="file" accept="audio/*" capture tabindex="-1" aria-hidden="true">
     </section>
 
     <aside class="card context-rail" aria-label="确认与运行状态">
@@ -189,7 +196,7 @@
 
       <div class="context-block">
         <span class="context-label">隐私</span>
-        <p class="context-note">原始音频只用于本次识别，不会保存。只有按住按钮时才会录音，页面不会在后台监听。</p>
+        <p class="context-note">原始音频只用于本次识别，不会保存。只有按住按钮或主动打开手机录音机时才会录音，页面不会在后台监听。</p>
       </div>
 
       <div class="context-block">

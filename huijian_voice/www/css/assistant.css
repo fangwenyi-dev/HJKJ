@@ -3,7 +3,7 @@
  * 方案 A + 调度台 Dispatch。本文件自包含，不依赖管理页的 huijian.css / voice.css。
  * 视觉令牌沿用「星辰大海」：深蓝夜空、天青强调、琥珀确认、红色错误、玻璃卡片。
  * 结构：令牌/重置 → 背景 → 页头 → 通用件 → 三栏 → 任务板 → 语音坞 → 上下文 → 识别层 → 响应式。
- * 版本：1.7.9
+ * 版本：1.7.11
  */
 
 :root {
@@ -1207,6 +1207,23 @@ summary:focus-visible,
 }
 
 .dock-composer .text-action { flex: 0 0 auto; padding: 0 6px; }
+
+.recorder-fallback {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(251, 191, 36, .26);
+  border-radius: 14px;
+  background: rgba(251, 191, 36, .075);
+  color: #fde68a;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.recorder-fallback b { color: #fef3c7; font-size: 12.5px; }
+.hold-key.fallback-recorder { touch-action: manipulation; }
+.hold-key.fallback-recorder .hold-key-hint { color: var(--pale); }
 
 .dock-feedback {
   margin: 9px 2px 0;

@@ -4,6 +4,20 @@
  * 旧控制面（STT/TTS/NLU/模型/配对/OTA/调试）保持原 DOM 与函数，不在此重写。
  */
 
+/* v1.7.11 性能根因修复（实测：173 个 will-change、178 个持续动画、39 个 backdrop-filter）：
+ * 星野是纯装饰，但旧样式给每颗星都建了常驻合成层，并让 39 个卡片/导航在持续动画上做
+ * 背景模糊；HA Ingress 的手机 WebView 滚动时因此整页掉帧。语音管理页改为静态星空、
+ * 无背景滤镜、卡片不透明；信息层级交给边框与间距，不再依赖每帧重算的玻璃效果。 */
+.star-bg { contain: strict; }
+.star-bg *, .star-bg *::before, .star-bg *::after { animation: none !important; }
+.star-bg i, .star-bg .planet, .star-bg .orbit-wrap, .star-bg .meteor { will-change: auto !important; }
+.star-bg .meteor { display: none !important; }
+.brand-logo, .brand-logo::before, main > section.on { animation: none !important; }
+body, body * { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+body { background: #071426; }
+.card { background: rgba(9, 25, 44, .93); }
+#toast { background: rgba(9, 18, 34, .97); }
+
 .v2-svg-sprite { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
 .nav-ico {
     width: 19px;
@@ -32,10 +46,8 @@
     scroll-snap-type: x proximity;
     border: 1px solid var(--card-border);
     border-radius: 14px;
-    background: rgba(255, 255, 255, .055);
+    background: rgba(9, 25, 44, .96);
     box-shadow: var(--shadow);
-    -webkit-backdrop-filter: var(--glass-blur);
-    backdrop-filter: var(--glass-blur);
     scrollbar-width: none;
 }
 .v2-top-tabs::-webkit-scrollbar { display: none; }
@@ -115,7 +127,7 @@
     border-color: rgba(56, 189, 248, .24);
     background:
         radial-gradient(380px 180px at 88% 0%, rgba(56, 189, 248, .18), transparent 68%),
-        rgba(12, 33, 56, .52);
+        rgba(9, 25, 44, .94);
 }
 .v2-hero-copy { min-width: 0; }
 .v2-hero-copy h3 {
@@ -132,7 +144,39 @@
     font-size: 13px;
     line-height: 1.7;
 }
-.v2-hero-voice .v2-btn { flex: 0 0 auto; }
+.v2-hero-actions { display: flex; flex-wrap: wrap; gap: 9px; flex: 0 0 auto; }
+.v2-hero-actions .v2-btn { flex: 0 0 auto; }
+.v2-web-voice-link { flex: 0 0 auto; padding: 0 15px; gap: 6px; }
+.v2-web-voice-link .nav-ico { width: 18px; height: 18px; }
+
+/* 手机语音页的网页入口卡：HTTP 下这条通道不依赖浏览器麦克风。 */
+.v2-web-voice-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 18px 20px;
+    border-color: rgba(52, 211, 153, .25);
+    background:
+        radial-gradient(380px 180px at 90% 0%, rgba(52, 211, 153, .14), transparent 68%),
+        rgba(9, 25, 44, .94);
+}
+.v2-web-voice-copy { min-width: 0; }
+.v2-web-voice-copy h3 {
+    margin: 10px 0 0;
+    color: var(--text-primary);
+    font-size: 19px;
+    line-height: 1.35;
+    letter-spacing: -.02em;
+}
+.v2-web-voice-copy p:not(.v2-pill) {
+    max-width: 80ch;
+    margin: 7px 0 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 1.7;
+}
+.v2-web-voice-actions { display: flex; flex-wrap: wrap; gap: 9px; flex: 0 0 auto; }
 
 /* 手机原生语音：Assist 管道与步骤 */
 .v2-native-grid {
@@ -410,10 +454,33 @@ textarea.v2-input { min-height: 112px; resize: vertical; line-height: 1.65; }
 .v2-test-line { min-height: 22px; margin: 8px 0 0; color: var(--text-secondary); font-size: 12.5px; line-height: 1.65; }
 .v2-test-line.ok { color: #a7f3d0; }
 .v2-test-line.bad { color: #fca5a5; }
-.v2-icl {
+.v2-icl-details {
     margin-top: 18px;
-    padding-top: 16px;
+    padding-top: 10px;
     border-top: 1px solid rgba(255, 255, 255, .075);
+}
+.v2-icl-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 56px;
+    cursor: pointer;
+    list-style: none;
+}
+.v2-icl-summary::-webkit-details-marker { display: none; }
+.v2-icl-summary:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 3px; border-radius: 10px; }
+.v2-icl-summary b { display: block; color: var(--glow); font-size: 15px; }
+.v2-icl-summary small { display: block; margin-top: 3px; color: var(--text-secondary); font-size: 12px; }
+.v2-disclosure {
+    color: var(--primary-light);
+    font-size: 12px;
+    white-space: nowrap;
+}
+.v2-disclosure::after { content: "展开"; }
+.v2-icl-details[open] .v2-disclosure::after { content: "收起"; }
+.v2-icl {
+    padding-top: 4px;
 }
 .v2-icl-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
 .v2-icl-head h4 { margin: 0; color: var(--glow); font-size: 16px; }
@@ -565,9 +632,31 @@ body[data-v2-top-tab="engine"] #toast { bottom: 96px; }
 .v2-preset small { display: block; margin-top: 5px; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
 .v2-modal-note { margin: 14px 0 0; padding: 11px 12px; border: 1px solid rgba(56, 189, 248, .14); border-radius: 12px; background: rgba(56, 189, 248, .065); color: var(--text-secondary); font-size: 12px; line-height: 1.65; }
 
+/* v1.7.11：宽屏把卡片排成 2~3 列；窄屏仍是一列。
+ * 引擎页的 DOM 顺序：大模型总开关 → STT → TTS → NLU → 多后端档案。
+ * 三列时 NLU 与“多后端档案”(跨两列) 同排；两列时档案整行收在最后。 */
+@media (min-width: 900px) {
+    #tab-status.on, #tab-settings.on, #tab-models.on, #tab-debug.on, #tab-system.on {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+        gap: 16px;
+        align-items: start;
+    }
+    #tab-status.on > .card, #tab-settings.on > .card,
+    #tab-models.on > .card, #tab-debug.on > .card, #tab-system.on > .card {
+        margin: 0;
+    }
+    #tab-status.on > .v2-page-lead, #tab-settings.on > .v2-page-lead {
+        grid-column: 1 / -1;
+        margin-bottom: 0;
+    }
+    #tab-status.on > .v2-hero-voice { grid-column: 1 / -1; }
+    #tab-settings.on > #v2LlmManager { grid-column: span 2; }
+    #tab-models.on > #cardModelPackages { grid-column: span 2; }
+}
+
 @media (max-width: 1000px) {
     .v2-native-grid { grid-template-columns: 1fr; }
-    .v2-llm-layout { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
     /* 手机端：5 个页签固定成底部导航，触控目标 >= 44px。 */
@@ -578,6 +667,7 @@ body[data-v2-top-tab="engine"] #toast { bottom: 96px; }
     .header { padding: 4px 2px 8px; margin-bottom: 10px; }
     .brand-logo { width: 40px; height: 40px; }
     .header h1 { font-size: 17px; }
+    .v2-web-voice-link { min-height: 44px; padding: 0 11px; font-size: 12.5px; }
     .v2-top-tabs {
         position: fixed;
         left: 0;
@@ -597,8 +687,6 @@ body[data-v2-top-tab="engine"] #toast { bottom: 96px; }
         border-radius: 0;
         background: rgba(7, 20, 38, .94);
         box-shadow: 0 -10px 32px rgba(0, 0, 0, .38);
-        -webkit-backdrop-filter: blur(18px);
-        backdrop-filter: blur(18px);
         scroll-snap-type: none;
     }
     .top-tab {
@@ -624,7 +712,12 @@ body[data-v2-top-tab="engine"] #toast { bottom: 96px; }
     .v2-page-lead > p:not(.v2-kicker) { font-size: 13.5px; }
     .v2-hero-voice { flex-direction: column; align-items: stretch; gap: 14px; padding: 16px; }
     .v2-hero-voice .v2-btn { width: 100%; }
+    .v2-hero-actions { width: 100%; flex-direction: column; }
     .v2-hero-copy h3 { font-size: 19px; }
+    .v2-web-voice-card { flex-direction: column; align-items: stretch; gap: 14px; padding: 16px; }
+    .v2-web-voice-actions { width: 100%; flex-direction: column; }
+    .v2-web-voice-actions .v2-btn { width: 100%; }
+    .v2-llm-layout { grid-template-columns: 1fr; }
     .v2-native-grid { gap: 12px; }
     .v2-native-grid h3 { font-size: 18px; }
     .v2-native-pipe { margin-top: 13px; }

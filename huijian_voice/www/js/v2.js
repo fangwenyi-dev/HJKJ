@@ -288,7 +288,7 @@
         card.innerHTML = [
             '<div class="v2-llm-head">',
             '  <div><h3>多后端档案与 ICL</h3>',
-            '  <p>每套后端独立保存协议、Base URL、模型与 API Key，可分别编辑。把多套档案加入“兜底调用链”后，会按顺序自动尝试：第一顺位失败且尚未输出内容时，立刻换下一套；其它档案不会丢。大模型兜底的启用与流式开关在上一张卡片。</p></div>',
+            '  <p>每套后端独立保存协议、Base URL、模型与 API Key，可分别编辑。把多套档案加入“兜底调用链”后，会按顺序自动尝试：第一顺位失败且尚未输出内容时，立刻换下一套；其它档案不会丢。大模型兜底的启用与流式开关在「大模型兜底」卡片。</p></div>',
             '  <div class="v2-llm-head-actions">',
             '    <span class="v2-pill" id="v2LlmCount">0 套</span>',
             '    <button type="button" class="v2-btn ghost" id="v2LlmRefresh">刷新</button>',
@@ -329,17 +329,22 @@
             '    </div>',
             '  </div>',
             '</div>',
-            '<div class="v2-icl">',
-            '  <div class="v2-icl-head"><h4>ICL 示例</h4>',
+            '<details class="v2-icl-details">',
+            '  <summary class="v2-icl-summary"><span><b>ICL 示例与自定义</b><small id="v2IclSummary">高级设置</small></span><span class="v2-disclosure" aria-hidden="true"></span></summary>',
+            '  <div class="v2-icl">',
+            '  <div class="v2-icl-head">',
             '    <label class="v2-switch"><input type="checkbox" id="v2IclEnabled"><span class="v2-switch-track"></span><span>随大模型兜底请求附带</span></label>',
             '  </div>',
             '  <p class="v2-icl-intro">内置示例教模型怎样把中文口语映射到工具调用；自定义示例追加在内置示例之后。只影响大模型兜底，本地规则命中时不会附带这些示例。</p>',
             '  <div class="v2-icl-list" id="v2IclList"></div>',
             '  <label class="v2-field"><span>自定义示例（可选，纯文本）</span><textarea class="v2-input" id="v2IclText" placeholder="用户说：… → 应当如何理解 / 调用哪个工具"></textarea></label>',
             '  <div class="v2-icl-save"><button class="v2-btn primary" id="v2IclSave" type="button">保存 ICL 设置</button><button class="v2-btn ghost" id="v2LlmRefresh2" type="button">刷新</button></div>',
-            '</div>'
+            '  </div>',
+            '</details>'
         ].join("\n");
-        legacyCard.parentNode.insertBefore(card, legacyCard.nextSibling);
+        var nluCard = el("cardNlu");
+        var insertAfter = nluCard || legacyCard;
+        insertAfter.parentNode.insertBefore(card, insertAfter.nextSibling);
 
         var saveBar = document.createElement("div");
         saveBar.className = "v2-engine-save";
@@ -590,7 +595,16 @@
         updateBackendHint();
     }
 
+    function renderIclSummary() {
+        var summary = el("v2IclSummary");
+        if (!summary) return;
+        summary.textContent = manager.builtins.length
+            ? (manager.builtins.length + " 条内置示例 · 点击展开")
+            : "高级设置 · 点击展开";
+    }
+
     function renderIcl() {
+        renderIclSummary();
         var enabled = el("v2IclEnabled");
         if (enabled) enabled.checked = manager.iclEnabled !== false;
         var text = el("v2IclText");

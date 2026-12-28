@@ -10,13 +10,16 @@
  *   POST /api/voice/web/tts     {text} → WAV 二进制
  *
  * 安全/隐私约定：
- *   - 麦克风只在按住按钮时采集；松开、取消、切到后台、离开页面都会停掉并释放。
- *   - 识别结果先进入可编辑的校对层，再由用户发送；不自动发送、不后台常听。
+ *   - HTTPS 下麦克风只在按住按钮时采集；松开、取消、切到后台、离开页面都会停掉并释放。
+ *   - HTTP 下浏览器不开放麦克风：按钮改为打开系统录音机/音频选择器，选中的文件
+ *     在浏览器内解码成 16k 单声道 WAV 后上传同一 STT 端点；不绕过浏览器安全边界。
+ *   - 识别成功后直接进入同一 /api/voice/web/turn 管线；开窗/解锁等高风险动作
+ *     仍由管线确认环先问后办。不后台常听，不把音频写出内存以外的存储。
  *   - “确认/取消”只是把这两个词作为新的一轮发送，客户端不解释待确认动作。
  *   - 动态文本一律走 textContent，不拼 HTML；图标是本地内联 SVG。
  *   - 原始音频与文本只在内存中，不写入 localStorage；会话 id 只在内存中。
  *
- * 版本：1.7.9
+ * 版本：1.7.11
  */
 (function () {
   'use strict';
@@ -32,6 +35,7 @@
 
   const MAX_RECORD_MS = 20000;
   const MIN_RECORD_MS = 350;
+  const TARGET_SAMPLE_RATE = 16000;
   const TURN_TIMEOUT_MS = 60000;
   const STT_TIMEOUT_MS = 55000;
   const TTS_TIMEOUT_MS = 35000;
@@ -88,7 +92,8 @@
     healthError: '',
     quickCommands: QUICK_DEFAULTS.slice(),
     taskSeq: 0,
-    reducedMotion: false
+    reducedMotion: false,
+    httpRecorder: false
   };
 
   const voice = {
@@ -106,6 +111,13 @@
   };
 
   function noop() {}
+
+  function canUseDirectMic() {
+    if (FILE_MODE) return false;
+    if (window.isSecureContext === false) return false;
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') return false;
+    return !!(window.AudioContext || window.webkitAudioContext);
+  }
 
   /* ── 小工具 ───────────────────────────────────────────── */
   function $(selector, root) {
@@ -319,12 +331,15 @@
       holdMic: $('#holdMic'),
       holdLabel: $('#holdLabel'),
       holdSub: $('#holdSub'),
+      holdHint: $('.hold-key-hint'),
       keyboardBtn: $('#keyboardBtn'),
       composerForm: $('#composerForm'),
       composerInput: $('#composerInput'),
       composerSend: $('#composerSend'),
       backToVoice: $('#backToVoice'),
       dockFeedback: $('#dockFeedback'),
+      httpRecorderNotice: $('#httpRecorderNotice'),
+      systemRecorderInput: $('#systemRecorderInput'),
       pendingPill: $('#pendingPill'),
       pendingText: $('#pendingText'),
       pendingHint: $('#pendingHint'),
@@ -357,6 +372,7 @@
     if (!dom.appShell || !dom.taskStack || !dom.holdMic || !dom.statusText || !dom.sessionId) return;
 
     state.session = makeSessionId();
+    state.httpRecorder = !FILE_MODE && !canUseDirectMic();
     state.reducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     if (window.matchMedia) {
       try {
@@ -413,9 +429,16 @@
       });
     }
 
-    dom.holdMic.addEventListener('pointerdown', onHoldPointerDown);
-    dom.holdMic.addEventListener('keydown', onHoldKeyDown);
+    if (state.httpRecorder) {
+      dom.holdMic.addEventListener('click', openRecorderPicker);
+    } else {
+      dom.holdMic.addEventListener('pointerdown', onHoldPointerDown);
+      dom.holdMic.addEventListener('keydown', onHoldKeyDown);
+    }
     dom.holdMic.addEventListener('contextmenu', function (event) { event.preventDefault(); });
+    if (dom.systemRecorderInput) {
+      dom.systemRecorderInput.addEventListener('change', onSystemRecorderChange);
+    }
     window.addEventListener('pointerup', onWindowPointerUp);
     window.addEventListener('pointercancel', onWindowPointerCancel);
     window.addEventListener('keyup', onWindowKeyUp);
@@ -1217,6 +1240,10 @@
   function updateVoiceUI() {
     if (!dom || !dom.holdMic) return;
     const phase = voice.phase;
+    const fallback = !!state.httpRecorder;
+    if (dom.httpRecorderNotice) dom.httpRecorderNotice.hidden = !fallback;
+    dom.holdMic.classList.toggle('fallback-recorder', fallback);
+    if (dom.holdHint) dom.holdHint.textContent = fallback ? '系统录音' : '最长 20 秒';
     dom.holdMic.classList.toggle('listening', phase === 'recording');
     dom.holdMic.classList.toggle('recognizing', phase === 'uploading');
 
@@ -1229,12 +1256,16 @@
       dom.holdSub.textContent = '最长 20 秒，自动停止';
       dom.holdMic.setAttribute('aria-label', '正在听，松开结束');
     } else if (phase === 'uploading') {
-      dom.holdLabel.textContent = '正在识别…';
-      dom.holdSub.textContent = '马上给你看识别文本';
+      dom.holdLabel.textContent = fallback ? '正在识别录音…' : '正在识别…';
+      dom.holdSub.textContent = '识别后自动发送';
       dom.holdMic.setAttribute('aria-label', '正在识别，请稍候');
+    } else if (fallback) {
+      dom.holdLabel.textContent = '点一下开始录音';
+      dom.holdSub.textContent = '打开系统录音机，录完自动识别并发送';
+      dom.holdMic.setAttribute('aria-label', '打开手机录音机');
     } else {
       dom.holdLabel.textContent = '按住说话';
-      dom.holdSub.textContent = '松开后先看识别文本';
+      dom.holdSub.textContent = '松开后直接识别并发送';
       dom.holdMic.setAttribute('aria-label', '按住说话，松开结束');
     }
     updateBoardStatus();
@@ -1329,6 +1360,113 @@
     updateVoiceUI();
     syncControls();
     if (message) setFeedback(message, 'info');
+  }
+
+  function openRecorderPicker() {
+    if (!state.httpRecorder) return;
+    if (state.turnBusy || state.sheetOpen || voice.phase !== 'idle') return;
+    if (!dom.systemRecorderInput) {
+      setFeedback('当前浏览器不支持系统录音机，请用键盘输入。', 'error');
+      return;
+    }
+    stopTts();
+    setFeedback('已打开手机录音机。录完后返回本页，会自动识别并发送。', 'info');
+    try {
+      dom.systemRecorderInput.value = '';
+      dom.systemRecorderInput.click();
+    } catch (error) {
+      setFeedback('无法打开手机录音机：' + (error && error.message ? error.message : '请重试'), 'error');
+    }
+  }
+
+  function onSystemRecorderChange() {
+    const input = dom.systemRecorderInput;
+    const file = input && input.files && input.files[0];
+    if (input) input.value = '';
+    if (!file) return;                         // 取消选择：保持当前页面状态
+    if (state.turnBusy || state.sheetOpen || voice.phase !== 'idle') return;
+    handleRecordedFile(file).catch(noop);
+  }
+
+  function recordedFileErrorMessage(error) {
+    const name = error && error.name ? String(error.name) : '';
+    const message = error && error.message ? String(error.message) : '';
+    if (name === 'EncodingError' || /decode|解码|unable to decode/i.test(message)) {
+      return '系统录音格式无法解析，请换一个 WAV/M4A 文件，或直接用键盘输入。';
+    }
+    return message || '请换一个录音文件重试。';
+  }
+
+  function decodeAudioFile(file) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!Ctx || !Offline) return Promise.reject(new Error('当前浏览器不支持音频解码'));
+    return file.arrayBuffer().then(function (buffer) {
+      const decodeCtx = new Ctx();
+      return new Promise(function (resolve, reject) {
+        let settled = false;
+        function ok(value) { if (!settled) { settled = true; resolve(value); } }
+        function bad(error) { if (!settled) { settled = true; reject(error); } }
+        try {
+          const pending = decodeCtx.decodeAudioData(buffer, ok, bad);
+          if (pending && typeof pending.then === 'function') pending.then(ok, bad);
+        } catch (error) {
+          bad(error);
+        }
+      }).finally(function () {
+        try {
+          const closing = decodeCtx.close();
+          if (closing && typeof closing.catch === 'function') closing.catch(noop);
+        } catch (error) { /* 忽略 */ }
+      });
+    }).then(function (audioBuffer) {
+      if (!audioBuffer || !audioBuffer.length || !audioBuffer.duration) {
+        throw new Error('录音文件为空或无法解码');
+      }
+      if (audioBuffer.duration * 1000 < MIN_RECORD_MS) throw new Error('录音太短，请重新录一段');
+      const seconds = Math.min(audioBuffer.duration, MAX_RECORD_MS / 1000);
+      const frames = Math.max(1, Math.ceil(seconds * TARGET_SAMPLE_RATE));
+      const offline = new Offline(1, frames, TARGET_SAMPLE_RATE);
+      const source = offline.createBufferSource();
+      source.buffer = audioBuffer;
+      source.connect(offline.destination);
+      source.start(0, 0, seconds);
+      return offline.startRendering();
+    }).then(function (rendered) {
+      return encodeWav([rendered.getChannelData(0)], TARGET_SAMPLE_RATE);
+    });
+  }
+
+  async function handleRecordedFile(file) {
+    if (!file) return;
+    if (!file.size) {
+      setFeedback('录音文件为空，请重新录一段。', 'error');
+      return;
+    }
+    if (file.size > 24 * 1024 * 1024) {
+      setFeedback('录音文件过大（最多 24MB），请录短一些或换一个文件。', 'warn');
+      return;
+    }
+    const epoch = state.epoch;
+    const controller = new AbortController();
+    voice.phase = 'uploading';
+    voice.uploadController = controller;
+    updateVoiceUI();
+    syncControls();
+    setFeedback('正在处理手机录音…', 'info');
+    try {
+      const wavBlob = await decodeAudioFile(file);
+      if (epoch !== state.epoch || voice.uploadController !== controller) return;
+      await uploadRecording(wavBlob, epoch, controller);
+    } catch (error) {
+      if (epoch !== state.epoch || voice.uploadController !== controller) return;
+      if (voice.uploadController === controller) voice.uploadController = null;
+      if (voice.phase === 'uploading') voice.phase = 'idle';
+      updateVoiceUI();
+      syncControls();
+      if (error && error.code === 'aborted') return;
+      setFeedback('录音处理失败：' + recordedFileErrorMessage(error), 'error');
+    }
   }
 
   function startPress(source, meta) {
@@ -1603,7 +1741,9 @@
         );
         return;
       }
-      showRecognition(text);
+      // 麦克风页面以“说完即控”为目标：识别成功就进入同一轮管线。
+      // 高风险动作的确认环在服务端/任务卡里，不靠客户端这里的校对层。
+      if (!submitTurn(text, { origin: 'voice' })) showRecognition(text);
     } catch (error) {
       if (epoch !== state.epoch || voice.uploadController !== controller) return;
       voice.uploadController = null;
