@@ -105,7 +105,7 @@
     "default_provider": true,
     "sample_rate": 44100,
     "tarball": "vits-melo-tts-zh_en.tar.bz2",
-    "sha256": "e58351ed7149f290a54534538badd4077cdbe6fddc964b24d0bee870415d1514",
+    "sha256": "826530766943389dad1512371db97997f51676922039268178105d79b5db8217",
     "top_dir": "vits-melo-tts-zh_en",
     "required_files": ["model.onnx", "tokens.txt", "lexicon.txt", "dict/jieba.dict.utf8"],
     "voices_count": 1,
