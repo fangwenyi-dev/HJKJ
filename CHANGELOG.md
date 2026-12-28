@@ -3,6 +3,14 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.9.2] - 2026-12-28 · Web 媒体区自适应 xiaomi_home / xiaomi_miot（待机 unknown + 未分房真实媒体）
+
+- **根因一（状态语义差异）**：`xiaomi_miot` 的媒体实体在播放属性缺失/不可映射时会回退缓存状态，仍无值且实体可用时回退 `idle`；`xiaomi_home` 的 `FeatureState.state` 严格按 `playing-state` 枚举映射，当前值不在映射表时返回 `None` → HA 状态 `unknown`。Web 2.9.1 的 `_ha_online()` 把 `unknown` 与 `unavailable` 一样判成离线，导致已在 HA 的“小米小爱音箱Play 增强版”卡片显示“不可用”、控制被禁用。线上 `/ha_overview` 实测该实体 `online:false, media_state:"unknown", room:"办公室"`；`xiaomi_home` 的 `volume_set` 与 `media_pause` 均返回 200（可控），`media_stop` 返回 500 `MIoTClientError: 执行错误, 无效的ID`（该集成单动作映射问题；Web 媒体卡不调用 media_stop）。
+- **根因二（媒体合并误丢）**：`_ha_merge_media()` 在所有入口都没有房间时只保留慧尖硬件，真实 `xiaomi_home` / `xiaomi_miot` 主实体若未分房会被整个丢弃；现场小米音箱正是在 HA 中但无 `area_id`，Web 只剩旧的展厅 HomePod 两张映射。用户把它归到办公室后，又因根因一继续显示不可用。
+- **修复**：新增 `_ha_media_online(state, platforms)`，仅对 `xiaomi_home` / `xiaomi_miot` 的待机 `unknown` 放行，Apple TV / Music Assistant 等仍沿用 `_ha_online`，不把真正离线设备误显示在线；`_ha_merge_media()` 的未分房分支改为保留有真实集成入口（非 `music_assistant`）的媒体及慧尖硬件，只隐藏未分房的 Music Assistant 重复/虚拟入口。媒体控制命令本身未改；Web 仍用 `media_play_pause` / 音量 / 上下曲等已支持动作。
+- **兼容与边界**：`xiaomi_home` 与 `xiaomi_miot` 两套平台共用同一在线判定与未分房保留规则；不改变开窗器控制核心，也不改其他媒体集成的 `unknown` 语义。旧 `media_player.zhan_ting` / `media_player.zhan_ting_zhan_ting` 等 HomePod 历史映射不在本次代码修复范围；HomePod 上线后 Apple TV 已生成新的可用实体 `media_player.zhan_ting_ban_gong_shi`。
+- **验证**：相关定向 **65 passed**（`test_v230_ha_overview.py` 新增 xiaomi_home/xiaomi_miot 待机 unknown、未分房真实媒体保留/MA 重复隐藏测试）；完整网关 **2707 passed / 17 failed**（17 条仍为既有 Windows/Git Bash 环境基线，无新增）；真实 HA 金标 `--no-tts` **PASS 26 / FAIL 0**；`ruff`、`compileall`、`node --check`、`git diff --check` 通过。版本统一 `2.9.2`，静态资源 query 同步更新。
+
 ## [2.9.1] - 2026-12-26 · 修复涂鸦补丁同步“点过按钮仍未生效”（确认门槛/写后自验）
 
 - **现场根因**：v2.8.2 给内置 Tuya 快照加入 `tuya_openapi.py` 的 OpenAPI 响应日志脱敏后，同版本内容指纹（SHA-256）真实发生变化；页面准确提示“内置 v1.1.2 与已安装 v1.1.2 不同”。但该页面的「同步内置补丁…」入口只打开确认弹窗，**未在弹窗里点「确认同步」不会发 `POST /api/tuya/bridge/sync`**。线上 add-on 日志核对显示：12 月 26 日没有该 POST，最后一次是 12 月 25 日 09:26（早于补丁加入），已安装的 `tuya_openapi.py` 也仍是旧内容。所以不是同步后指纹漂移，而是同步请求根本没有提交。

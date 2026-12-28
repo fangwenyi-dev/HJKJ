@@ -74,6 +74,10 @@ _HA_EXCLUDED_PLATFORMS = frozenset({
     "sun",
     "mobile_app",
 })
+# 小米的两套 HA 集成对音箱待机/无播放状态的上报不同：xiaomi_home 会把
+# playing-state 映射不到的值报成 unknown，xiaomi_miot 在属性缺失时通常回退
+# idle。两者都可能是“待机但命令仍可执行”，媒体在线判断必须同时兼容。
+_HA_XIAOMI_MEDIA_PLATFORMS = frozenset({"xiaomi_home", "xiaomi_miot"})
 _HA_ENV_SENSOR_CLASSES = frozenset({
     "temperature", "humidity", "illuminance", "co2", "pm25", "pm10",
     "pressure", "volatile_organic_compounds",
@@ -357,6 +361,26 @@ def _ha_online(state) -> bool:
     return state is not None and getattr(state, "state", None) not in (
         "unavailable", "unknown",
     )
+
+
+def _ha_media_online(state, platforms=None) -> bool:
+    """媒体实体是否应开放控制。
+
+    ``unknown`` 对多数媒体集成代表“当前没有可读的播放状态”，不等于
+    ``unavailable``。但 Apple TV 等集成在设备离线时也会报 unknown，所以不能
+    全局放宽；只对已实测“待机 unknown、volume_set/media_pause 仍可执行”的
+    小米媒体实体放行（xiaomi_home 与 xiaomi_miot 两套集成都兼容），其余仍
+    沿用 _ha_online。
+    """
+    if state is None:
+        return False
+    state_raw = getattr(state, "state", None)
+    if state_raw in ("unavailable", "unknown"):
+        platform_set = {str(item) for item in (platforms or ())}
+        return state_raw == "unknown" and bool(
+            platform_set & _HA_XIAOMI_MEDIA_PLATFORMS
+        )
+    return True
 
 
 def _ha_entity_domain(entity) -> str:
@@ -724,7 +748,7 @@ def _ha_device_payload(hass, device, entities, kind, area_registry):
             return None
         state = _ha_state_of(hass, entity.entity_id)
         attrs = _ha_attrs(state)
-        online = _ha_online(state)
+        online = _ha_media_online(state, platforms)
         state_raw = str(getattr(state, "state", "") or "")
         playing = bool(online and state_raw == "playing")
 
@@ -1207,11 +1231,27 @@ def _ha_merge_media(media):
                 items = sorted(by_room[room], key=_ha_media_rank)
                 chosen_media.append(items[0])
         else:
-            # 全部未分配时只保留慧尖硬件；不能只看排序第一名，否则同名
-            # 非慧尖在线播放器会把离线的 HUIJIAN-EB60 挤掉。
+            # 全部未分配时：保留至少有一个真实集成入口（非 music_assistant）
+            # 的物理媒体，以及慧尖硬件；只由 Music Assistant 暴露的未分配
+            # 播放器（Web/YW-Studio/重复入口等）仍隐藏。主实体可能是
+            # xiaomi_home 等非 MA 平台，之前会被整个丢掉，导致已经在 HA 的
+            # 音箱在 Web 媒体区不可见。同名同时有慧尖硬件时仍优先慧尖，
+            # 不能只看排序第一名，否则离线的 HUIJIAN-EB60 会被在线非慧尖挤掉。
+            unassigned = by_room.get("", [])
+            real_items = [
+                item for item in unassigned
+                if item.get("manufacturer") == "huijian"
+                or any(
+                    str(platform) != "music_assistant"
+                    for platform in (item.get("_platforms") or set())
+                )
+            ]
+            huijian_items = [
+                item for item in real_items
+                if item.get("manufacturer") == "huijian"
+            ]
             items = sorted(
-                (item for item in by_room.get("", [])
-                 if item.get("manufacturer") == "huijian"),
+                huijian_items if huijian_items else real_items,
                 key=_ha_media_rank,
             )
             if items:

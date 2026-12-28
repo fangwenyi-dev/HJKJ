@@ -335,6 +335,46 @@ def test_media_merge_keeps_same_name_in_different_rooms():
     assert len(huijian) == 1 and huijian[0]["manufacturer"] == "huijian"
 
 
+def test_unassigned_real_xiaomi_media_is_kept_and_ma_duplicate_dropped():
+    """现场根因：xiaomi_home/miot 的实体真实存在但没有归房间，不能被整个丢掉。
+
+    同一台小米音箱的 Music Assistant 播放控制入口是重复/能力子集，未分配
+    时仍应隐藏，避免露出两个不可控的重复卡。
+    """
+    def payload(name, platform, manufacturer="小米", online=False, title=False):
+        return {
+            "name": name, "room": "", "online": online,
+            "manufacturer": manufacturer, "_has_title": title,
+            "_platforms": {platform},
+        }
+
+    for platform in ("xiaomi_home", "xiaomi_miot"):
+        merged = api_mod._ha_merge_media([
+            payload("小米小爱音箱Play 增强版  音箱", platform),
+            payload("小米小爱音箱Play 增强版 播放控制", "music_assistant"),
+            payload("Web (Edge on Windows)", "music_assistant", "Google Inc."),
+        ])
+        assert len(merged) == 1
+        assert merged[0]["name"] == "小米小爱音箱Play 增强版  音箱"
+        assert merged[0]["_platforms"] == {platform}
+
+
+def test_media_online_treats_xiaomi_home_and_miot_standby_unknown_as_controllable():
+    """unknown 不等于离线；两套小米集成都兼容，但 Apple TV 等仍不能放宽。"""
+    unknown = SimpleNamespace(state="unknown")
+    unavailable = SimpleNamespace(state="unavailable")
+    idle = SimpleNamespace(state="idle")
+
+    assert ho_mod._ha_media_online(unknown, ["xiaomi_home"]) is True
+    assert ho_mod._ha_media_online(unknown, ["xiaomi_miot"]) is True
+    assert ho_mod._ha_media_online(unknown, ["apple_tv"]) is False
+    assert ho_mod._ha_media_online(unknown, ["music_assistant"]) is False
+    assert ho_mod._ha_media_online(unavailable, ["xiaomi_home"]) is False
+    assert ho_mod._ha_media_online(unavailable, ["xiaomi_miot"]) is False
+    assert ho_mod._ha_media_online(idle, ["apple_tv"]) is True
+    assert ho_mod._ha_media_online(None, ["xiaomi_home"]) is False
+
+
 def test_input_button_room_can_fall_back_to_entity_area():
     """快捷按钮没有目标实体；若实体被显式挂区，房间归属可走实体区域。"""
     entity = SimpleNamespace(area_id="area_office")
