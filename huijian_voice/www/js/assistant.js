@@ -19,7 +19,7 @@
  *   - 动态文本一律走 textContent，不拼 HTML；图标是本地内联 SVG。
  *   - 原始音频与文本只在内存中，不写入 localStorage；会话 id 只在内存中。
  *
- * 版本：1.7.11
+ * 版本：1.7.12
  */
 (function () {
   'use strict';

@@ -27,7 +27,10 @@ def test_engine_uses_responsive_two_three_column_card_grid():
                     "cardModelPackages", "cardModelOps"):
         assert f'id="{card_id}"' in html, card_id
     assert "@media (min-width: 900px)" in css
-    assert "grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));" in css
+    assert "grid-template-columns: repeat(2, minmax(0, 1fr));" in css
+    assert "@media (min-width: 1100px)" in css
+    assert "grid-template-columns: repeat(3, minmax(0, 1fr));" in css
+    assert ".page { max-width: 1800px; padding: 18px 30px 48px; }" in css
     assert "#tab-settings.on > #v2LlmManager { grid-column: span 2; }" in css
     assert "#tab-models.on > #cardModelPackages { grid-column: span 2; }" in css
     assert "#tab-status.on > .v2-hero-voice { grid-column: 1 / -1; }" in css
@@ -63,24 +66,24 @@ def test_performance_mode_removes_star_layers_animations_and_backdrop_filters():
         ".star-bg .meteor { display: none !important; }",
         ".brand-logo, .brand-logo::before, main > section.on { animation: none !important; }",
         "body, body * { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }",
-        ".card { background: rgba(9, 25, 44, .93); }",
+        ".card {\n    background: linear-gradient(160deg, rgba(12, 33, 56, .94), rgba(10, 26, 48, .92));",
     ):
         assert rule in css, f"缺少性能根因覆盖：{rule}"
     # 静态星野可以保留，但所有会创建常驻层的动画/模糊必须被覆盖。
     assert ".star-bg { contain: strict; }" in css
 
 
-def test_header_overview_and_voice_tab_link_to_web_voice():
+def test_header_overview_and_voice_tab_keep_both_voice_paths():
     html = _read("index.html")
     assert 'id="webVoiceHeaderLink"' in html
     assert 'id="webVoiceHeroLink"' in html
     assert 'id="webVoiceTabLink"' in html
     assert html.count('href="assistant.html"') >= 3
-    assert "网页语音 · HTTP 兼容" in html
-    assert "不依赖浏览器麦克风权限" in html
-    # 原生 Assist 的提示不能继续承诺 HTTP 一定能录音。
+    assert "手机语音 · 原生录音" in html
+    assert "手机原生录音器" in html
+    # 当前官方 Android App 已用原生录音器；网页麦克风在 HTTP 下仍受限，两者要区分。
     assert "所以当前 HTTP 的 HA 地址也能用" not in html
-    assert "不需要 HTTPS" not in html
+    assert "不需要 HTTPS" in html
 
 
 def test_web_voice_has_system_recorder_http_fallback_and_no_https_requirement():

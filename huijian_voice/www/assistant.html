@@ -19,8 +19,9 @@
 <meta name="description" content="慧尖语音加载项 · 网页语音助手：HTTPS 按住说话，HTTP 用手机录音机，自动识别并发送。">
 <title>网页语音助手 · 慧尖语音</title>
 <link rel="icon" href="img/logo.png">
-<link rel="stylesheet" href="css/assistant.css?v=1.7.11">
-<script src="js/assistant.js?v=1.7.11" defer></script>
+<link rel="stylesheet" href="css/assistant.css?v=1.7.12">
+<script src="js/native-assist.js?v=1.7.12" defer></script>
+<script src="js/assistant.js?v=1.7.12" defer></script>
 </head>
 <body>
 <div class="sky" aria-hidden="true">
@@ -55,12 +56,19 @@
       <div class="brand-copy">
         <h1>慧尖语音</h1>
         <div class="brand-meta">
-          <span class="version">v1.7.11</span>
+          <span class="version">v1.7.12</span>
           <span class="brand-sub">网页语音助手</span>
         </div>
       </div>
     </div>
     <div class="topbar-actions">
+      <a class="btn primary small native-assist-btn" id="nativeAssistLink" data-native-assist
+         href="homeassistant://navigate/?conversation=1" target="_top" hidden
+         aria-label="打开 Home Assistant 原生 Assist" title="打开原生 Assist（需要官方 Home Assistant App）">
+        <svg class="icon sm" aria-hidden="true"><use href="#i-mic"></use></svg>
+        <span class="native-assist-long">打开原生 Assist</span>
+        <span class="native-assist-short">原生</span>
+      </a>
       <span class="status-chip" id="statusChip" data-state="idle" role="status" aria-live="polite" title="运行状态来自 /api/health">
         <span class="dot" aria-hidden="true"></span>
         <span id="statusText">连接中…</span>
@@ -74,7 +82,7 @@
 
   <div class="section-head dispatch-head">
     <div>
-      <p class="kicker">手机语音，本地优先</p>
+      <p class="kicker">网页语音 · 本地优先</p>
       <h2>语音助手</h2>
       <p class="dispatch-desc">HTTPS 下按住说话；HTTP 下点录音交给手机系统录音机。语音识别后会直接发送，需要确认的动作仍会停在这里。</p>
     </div>

@@ -73,6 +73,11 @@
             var on = btn.getAttribute("data-v2-tab") === name;
             btn.setAttribute("aria-selected", on ? "true" : "false");
             btn.tabIndex = on ? 0 : -1;
+            if (on && btn.scrollIntoView) {
+                try {
+                    btn.scrollIntoView({ block: "nearest", inline: "center" });
+                } catch (error) { /* 老浏览器不支持 options：当前页签仍已选中 */ }
+            }
         });
         var visible = TOP_GROUPS[name] || [];
         Array.prototype.forEach.call(document.querySelectorAll("main > section"), function (section) {

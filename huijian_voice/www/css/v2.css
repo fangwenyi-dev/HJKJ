@@ -1,6 +1,6 @@
 /* 慧尖HA语音插件 · 管理页 v2 补充层
- * 与 LoRa 网关同源的页签、手机原生 Assist 指南与多后端档案编辑器。
- * 桌面：顶部胶囊页签；手机：固定底部导航（App 习惯）。
+ * 与 LoRa 网关同源：方形品牌 Logo + 顶部横向页签 + 自然滚动卡片流。
+ * 不同尺寸屏幕只改变列数与间距，不把导航挪到底部。
  * 旧控制面（STT/TTS/NLU/模型/配对/OTA/调试）保持原 DOM 与函数，不在此重写。
  */
 
@@ -15,8 +15,80 @@
 .brand-logo, .brand-logo::before, main > section.on { animation: none !important; }
 body, body * { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 body { background: #071426; }
-.card { background: rgba(9, 25, 44, .93); }
+.page { max-width: 1800px; padding: 18px 30px 48px; }
+.card {
+    background: linear-gradient(160deg, rgba(12, 33, 56, .94), rgba(10, 26, 48, .92));
+    border: 1px solid rgba(255, 255, 255, .11);
+    border-radius: 20px;
+    box-shadow: var(--shadow);
+}
 #toast { background: rgba(9, 18, 34, .97); }
+
+/* LoRa 网关同款粘性顶栏。星空/内容从下面滚过，顶栏用不透明渐变遮住。 */
+.header {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    padding: 10px 4px 12px;
+    margin: -2px -4px 14px;
+    background: linear-gradient(180deg, rgba(7, 20, 38, .98), rgba(7, 20, 38, .88) 76%, rgba(7, 20, 38, 0));
+    flex-wrap: nowrap;
+}
+.brand-text { flex-direction: row; align-items: center; gap: 9px; flex-wrap: wrap; }
+.header h1 { font-size: 20px; letter-spacing: -.03em; }
+.header .ver {
+    font-size: 10.5px;
+    padding: 2px 8px;
+    background: rgba(56, 189, 248, .10);
+    border-color: rgba(56, 189, 248, .20);
+    color: var(--primary-light);
+}
+.brand-logo {
+    width: 42px;
+    height: 42px;
+    border-radius: 13px;
+    background: rgba(255, 255, 255, .10);
+    border: 1px solid rgba(255, 255, 255, .16);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18), 0 6px 18px rgba(0, 0, 0, .24);
+}
+.brand-logo::before { content: none; }
+.brand-logo img { border-radius: 9px; }
+.v2-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+}
+.v2-web-voice-link {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 0 14px;
+    border: 1px solid rgba(255, 255, 255, .11);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, .065);
+    color: var(--primary-light);
+    font-size: 12.5px;
+    font-weight: 650;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: background .18s, color .18s;
+}
+.v2-web-voice-link:hover { background: rgba(255, 255, 255, .11); color: var(--text-primary); }
+.v2-web-voice-link:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 3px; }
+.v2-web-voice-link .nav-ico { width: 17px; height: 17px; }
+.v2-native-assist-link {
+    background: rgba(56, 189, 248, .15);
+    border-color: rgba(56, 189, 248, .32);
+    color: var(--glow);
+}
+.v2-native-assist-link:hover { background: rgba(56, 189, 248, .24); color: #e0f2fe; }
+/* hidden 必须在 display:inline-flex 的组件规则之后仍然生效。 */
+[data-native-assist][hidden],
+[data-native-assist-note][hidden] { display: none !important; }
 
 .v2-svg-sprite { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
 .nav-ico {
@@ -37,16 +109,16 @@ body { background: #071426; }
     gap: 4px;
     width: fit-content;
     max-width: 100%;
-    margin: 0 0 16px;
+    margin: 0 0 12px;
     padding: 5px;
     overflow-x: auto;
     overflow-y: hidden;
     overscroll-behavior-x: contain;
     -webkit-overflow-scrolling: touch;
     scroll-snap-type: x proximity;
-    border: 1px solid var(--card-border);
+    border: 1px solid rgba(255, 255, 255, .11);
     border-radius: 14px;
-    background: rgba(9, 25, 44, .96);
+    background: rgba(10, 26, 48, .90);
     box-shadow: var(--shadow);
     scrollbar-width: none;
 }
@@ -65,7 +137,7 @@ body { background: #071426; }
     color: var(--text-secondary);
     font: inherit;
     font-size: 13px;
-    font-weight: 650;
+    font-weight: 600;
     text-decoration: none;
     white-space: nowrap;
     scroll-snap-align: start;
@@ -88,13 +160,13 @@ body { background: #071426; }
     color: var(--text-primary);
     letter-spacing: -.035em;
 }
-.v2-page-lead h2 { font-size: clamp(24px, 2.4vw, 32px); line-height: 1.2; font-weight: 720; }
+.v2-page-lead h2 { font-size: clamp(22px, 2.1vw, 28px); line-height: 1.2; font-weight: 720; }
 .v2-page-lead > p:not(.v2-kicker) {
     max-width: 72ch;
-    margin: 8px 0 0;
+    margin: 7px 0 0;
     color: var(--text-secondary);
-    font-size: 14px;
-    line-height: 1.75;
+    font-size: 13px;
+    line-height: 1.7;
 }
 .v2-page-lead > .v2-save-lead {
     max-width: none;
@@ -116,6 +188,47 @@ body { background: #071426; }
     letter-spacing: .02em;
 }
 .v2-hint { margin: 8px 0 0; color: var(--text-secondary); font-size: 13px; line-height: 1.75; }
+.card > h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--glow);
+    font-size: 13px;
+    letter-spacing: .01em;
+}
+.card > h3::before {
+    content: '';
+    flex: 0 0 auto;
+    width: 3px;
+    height: 12px;
+    border-radius: 2px;
+    background: linear-gradient(180deg, var(--glow), var(--primary));
+}
+/* 状态条改造成 LoRa 概览卡的小瓦片；窄屏自动两列，宽屏随卡片宽度加列。 */
+#statusGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 7px;
+}
+#statusGrid .stat-row {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 4px;
+    min-height: 60px;
+    padding: 9px 10px;
+    border: 1px solid rgba(255, 255, 255, .06);
+    border-radius: 13px;
+    background: rgba(255, 255, 255, .035);
+}
+#statusGrid .stat-label { font-size: 11px; color: var(--text-secondary); }
+#statusGrid .stat-val {
+    margin-left: 0;
+    justify-content: flex-start;
+    font-size: 12px;
+    font-weight: 650;
+    line-height: 1.45;
+}
 
 /* 概览页：手机原生语音入口 */
 .v2-hero-voice {
@@ -123,31 +236,29 @@ body { background: #071426; }
     align-items: center;
     justify-content: space-between;
     gap: 18px;
-    padding: 18px 20px;
-    border-color: rgba(56, 189, 248, .24);
+    padding: 16px 18px;
+    border-color: rgba(56, 189, 248, .16);
     background:
-        radial-gradient(380px 180px at 88% 0%, rgba(56, 189, 248, .18), transparent 68%),
-        rgba(9, 25, 44, .94);
+        radial-gradient(420px 190px at 94% 0%, rgba(56, 189, 248, .12), transparent 66%),
+        linear-gradient(160deg, rgba(12, 33, 56, .95), rgba(10, 26, 48, .92));
 }
 .v2-hero-copy { min-width: 0; }
 .v2-hero-copy h3 {
     margin: 0;
     color: var(--text-primary);
-    font-size: 20px;
-    line-height: 1.35;
-    letter-spacing: -.02em;
+    font-size: 22px;
+    line-height: 1.25;
+    letter-spacing: -.03em;
 }
 .v2-hero-copy p:not(.v2-kicker) {
     max-width: 78ch;
-    margin: 7px 0 0;
+    margin: 6px 0 0;
     color: var(--text-secondary);
     font-size: 13px;
-    line-height: 1.7;
+    line-height: 1.65;
 }
 .v2-hero-actions { display: flex; flex-wrap: wrap; gap: 9px; flex: 0 0 auto; }
-.v2-hero-actions .v2-btn { flex: 0 0 auto; }
-.v2-web-voice-link { flex: 0 0 auto; padding: 0 15px; gap: 6px; }
-.v2-web-voice-link .nav-ico { width: 18px; height: 18px; }
+.v2-hero-actions .v2-btn { flex: 0 0 auto; min-height: 44px; padding: 0 14px; border-radius: 11px; }
 
 /* 手机语音页的网页入口卡：HTTP 下这条通道不依赖浏览器麦克风。 */
 .v2-web-voice-card {
@@ -161,6 +272,7 @@ body { background: #071426; }
         radial-gradient(380px 180px at 90% 0%, rgba(52, 211, 153, .14), transparent 68%),
         rgba(9, 25, 44, .94);
 }
+.v2-native-grid + .v2-web-voice-card { margin-top: 12px; }
 .v2-web-voice-copy { min-width: 0; }
 .v2-web-voice-copy h3 {
     margin: 10px 0 0;
@@ -232,6 +344,9 @@ body { background: #071426; }
     overflow-wrap: anywhere;
 }
 .v2-native-ready .v2-btn { margin-top: 11px; }
+.v2-native-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 11px; }
+.v2-native-actions .v2-btn { margin-top: 0; }
+.v2-native-launch-hint { margin-top: 8px; }
 .v2-step-list { display: grid; gap: 15px; margin: 15px 0 13px; padding: 0; list-style: none; }
 .v2-step-list li { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; align-items: start; }
 .v2-step-list b { display: block; color: var(--text-primary); font-size: 13.5px; line-height: 1.45; }
@@ -559,7 +674,7 @@ textarea.v2-input { min-height: 112px; resize: vertical; line-height: 1.65; }
     left: 50%;
     bottom: 18px;
     z-index: 60;
-    width: min(760px, calc(100% - 28px));
+    width: min(1080px, calc(100% - 28px));
     margin: 0;
     padding: 12px 14px;
     transform: translateX(-50%);
@@ -638,7 +753,7 @@ body[data-v2-top-tab="engine"] #toast { bottom: 96px; }
 @media (min-width: 900px) {
     #tab-status.on, #tab-settings.on, #tab-models.on, #tab-debug.on, #tab-system.on {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 16px;
         align-items: start;
     }
@@ -654,79 +769,57 @@ body[data-v2-top-tab="engine"] #toast { bottom: 96px; }
     #tab-settings.on > #v2LlmManager { grid-column: span 2; }
     #tab-models.on > #cardModelPackages { grid-column: span 2; }
 }
+@media (min-width: 1100px) {
+    #tab-status.on, #tab-settings.on, #tab-models.on, #tab-debug.on, #tab-system.on {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
 
 @media (max-width: 1000px) {
     .v2-native-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
-    /* 手机端：5 个页签固定成底部导航，触控目标 >= 44px。 */
-    .page { padding: 10px 12px calc(90px + env(safe-area-inset-bottom, 0px)); }
+    /* 手机：LoRa 同款顶部横向页签与自然滚动；不固定底部导航。 */
+    .page { padding: 10px 13px calc(34px + env(safe-area-inset-bottom, 0px)); }
     body[data-v2-top-tab="engine"] .page {
-        padding-bottom: calc(164px + env(safe-area-inset-bottom, 0px));
+        padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
     }
-    .header { padding: 4px 2px 8px; margin-bottom: 10px; }
-    .brand-logo { width: 40px; height: 40px; }
-    .header h1 { font-size: 17px; }
-    .v2-web-voice-link { min-height: 44px; padding: 0 11px; font-size: 12.5px; }
-    .v2-top-tabs {
-        position: fixed;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        z-index: 70;
-        display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
-        gap: 2px;
-        width: 100%;
-        max-width: none;
-        margin: 0;
-        padding: 5px 8px calc(5px + env(safe-area-inset-bottom, 0px));
-        overflow: visible;
-        border: 0;
-        border-top: 1px solid rgba(125, 211, 252, .16);
-        border-radius: 0;
-        background: rgba(7, 20, 38, .94);
-        box-shadow: 0 -10px 32px rgba(0, 0, 0, .38);
-        scroll-snap-type: none;
-    }
-    .top-tab {
-        width: 100%;
-        min-width: 0;
-        min-height: 50px;
-        flex-direction: column;
-        gap: 2px;
-        padding: 5px 2px;
-        border-radius: 12px;
-        font-size: 11px;
-        line-height: 1.2;
-    }
-    .top-tab[aria-selected="true"] { box-shadow: none; }
-    .nav-ico { width: 21px; height: 21px; }
-    .tab-label-full { display: none; }
-    .tab-label-short { display: inline; }
+    .header { padding: 6px 2px 10px; margin: 0 -2px 12px; }
+    .brand-logo { width: 38px; height: 38px; border-radius: 12px; }
+    .header h1 { font-size: 19px; }
+    .v2-web-voice-link { width: 44px; min-height: 44px; padding: 0; font-size: 12px; }
+    .v2-web-voice-link > span { display: none; }
+    .v2-top-tabs { width: 100%; max-width: 100%; margin-bottom: 12px; }
+    .top-tab { min-height: 44px; padding: 0 14px; font-size: 12.5px; }
 
-    /* 手机卡片铺满内容区，恢复内边距（旧 640px 规则曾把卡片封成 360px/2px）。 */
-    .card { max-width: none; width: auto; margin: 0 0 12px; padding: 16px; border-radius: 18px; }
-    .card h3 { font-size: 14.5px; margin-bottom: 12px; }
-    .v2-page-lead h2 { font-size: 26px; }
-    .v2-page-lead > p:not(.v2-kicker) { font-size: 13.5px; }
-    .v2-hero-voice { flex-direction: column; align-items: stretch; gap: 14px; padding: 16px; }
-    .v2-hero-voice .v2-btn { width: 100%; }
-    .v2-hero-actions { width: 100%; flex-direction: column; }
+    .v2-page-lead { margin: 4px 0 12px; }
+    .v2-page-lead h2 { font-size: 21px; }
+    .v2-page-lead > p:not(.v2-kicker) { font-size: 12.5px; line-height: 1.65; }
+    .v2-page-lead > p:not(.v2-kicker):not(.v2-save-lead) { display: none; }
+    .v2-kicker { margin-bottom: 3px; font-size: 11px; }
+    .v2-page-lead > .v2-save-lead { margin-top: 9px; padding: 8px 10px; font-size: 12px; line-height: 1.55; }
+
+    /* 手机卡片铺满内容区，保留 LoRa 的 20px 面板圆角与 14px 内边距。 */
+    .card { max-width: none; width: auto; margin: 0 0 10px; padding: 14px; border-radius: 20px; }
+    .card > h3 { margin-bottom: 10px; gap: 7px; font-size: 13px; }
+    .v2-hero-voice { flex-direction: column; align-items: stretch; gap: 12px; padding: 14px; }
     .v2-hero-copy h3 { font-size: 19px; }
-    .v2-web-voice-card { flex-direction: column; align-items: stretch; gap: 14px; padding: 16px; }
-    .v2-web-voice-actions { width: 100%; flex-direction: column; }
-    .v2-web-voice-actions .v2-btn { width: 100%; }
+    .v2-hero-actions { width: 100%; flex-direction: row; flex-wrap: wrap; }
+    .v2-hero-actions .v2-btn { flex: 1 1 0; width: auto; min-height: 44px; padding: 0 10px; font-size: 12.5px; }
+    .v2-web-voice-card { flex-direction: column; align-items: stretch; gap: 12px; padding: 14px; }
+    .v2-web-voice-copy h3 { margin-top: 8px; font-size: 18px; }
+    .v2-web-voice-actions { width: 100%; flex-direction: row; }
+    .v2-web-voice-actions .v2-btn { width: auto; min-width: 160px; }
     .v2-llm-layout { grid-template-columns: 1fr; }
-    .v2-native-grid { gap: 12px; }
+    .v2-native-grid { gap: 10px; }
     .v2-native-grid h3 { font-size: 18px; }
     .v2-native-pipe { margin-top: 13px; }
 
-    /* App 习惯：输入字号 16px 防 iOS 聚焦缩放；按钮触控高度 >= 44px。 */
+    /* 触屏：输入字号 16px 防 iOS 聚焦缩放；所有操作入口触控高度 >= 44px。 */
     input[type="text"], input[type="password"], input[type="number"], input[type="url"],
     input:not([type]), select, textarea { font-size: 16px; min-height: 44px; }
     textarea { min-height: 96px; }
-    .act, .btn { min-height: 44px; }
+    .act, .btn, .v2-btn { min-height: 44px; }
     .v2-autosave-note { font-size: 12.5px; line-height: 1.7; }
     .v2-llm-head { flex-direction: column; }
     .v2-llm-head-actions { justify-content: flex-start; }
@@ -743,21 +836,21 @@ body[data-v2-top-tab="engine"] #toast { bottom: 96px; }
     .v2-editor-actions .v2-btn { flex: 1 1 140px; }
     .v2-editor-actions .v2-spacer { display: none; }
 
-    /* 保存条固定在底部导航上方；手机上只保留整行按钮，避免遮挡正文。 */
+    /* 保存条固定在视口底部；手机上只保留整行按钮，不再让出底部导航高度。 */
     .v2-engine-save {
-        bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+        bottom: calc(12px + env(safe-area-inset-bottom, 0px));
         width: calc(100% - 20px);
-        padding: 9px;
+        padding: 8px;
         border-radius: 16px;
         box-shadow: 0 12px 38px rgba(0, 0, 0, .55);
     }
     .v2-engine-save .v2-hint { display: none; }
-    .v2-engine-save .v2-btn { width: 100%; min-height: 48px; font-size: 15px; }
+    .v2-engine-save .v2-btn { width: 100%; min-height: 46px; font-size: 14.5px; }
 
-    /* Toast 必须避开底部导航和保存条。 */
-    #toast { bottom: calc(78px + env(safe-area-inset-bottom, 0px)); max-width: calc(100vw - 28px); }
+    /* Toast 避开固定保存条。 */
+    #toast { bottom: calc(20px + env(safe-area-inset-bottom, 0px)); max-width: calc(100vw - 28px); }
     body[data-v2-top-tab="engine"] #toast {
-        bottom: calc(144px + env(safe-area-inset-bottom, 0px));
+        bottom: calc(84px + env(safe-area-inset-bottom, 0px));
     }
 }
 @media (max-width: 420px) {

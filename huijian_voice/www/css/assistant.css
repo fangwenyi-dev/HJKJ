@@ -3,7 +3,7 @@
  * 方案 A + 调度台 Dispatch。本文件自包含，不依赖管理页的 huijian.css / voice.css。
  * 视觉令牌沿用「星辰大海」：深蓝夜空、天青强调、琥珀确认、红色错误、玻璃卡片。
  * 结构：令牌/重置 → 背景 → 页头 → 通用件 → 三栏 → 任务板 → 语音坞 → 上下文 → 识别层 → 响应式。
- * 版本：1.7.11
+ * 版本：1.7.12
  */
 
 :root {
@@ -1702,4 +1702,271 @@ summary:focus-visible,
   .spinner { animation: none !important; }
   .status-chip[data-state="idle"] .dot { animation: none !important; }
   .hold-key.listening .mic-bubble { animation: none !important; }
+}
+
+/* =====================================================================
+ * LoRa 网关同源外壳（v1.7.12 候选）
+ * 方 Logo、标题/版本同行、圆形管理按钮、粘性顶栏、暗色渐变卡片；
+ * 不同尺寸只改列数/间距；手机端自然滚动，不再把页面锁成满屏空任务板。
+ * ===================================================================== */
+*,
+*::before,
+*::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+.card {
+  background: linear-gradient(160deg, rgba(12, 33, 56, .94), rgba(10, 26, 48, .92));
+  border: 1px solid rgba(255, 255, 255, .11);
+  border-radius: 22px;
+  box-shadow: var(--shadow);
+}
+
+.shell { width: min(1740px, calc(100% - 60px)); }
+
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  padding: 12px 2px 14px;
+  margin: -10px -4px 16px;
+  background: linear-gradient(180deg, rgba(7, 20, 38, .98), rgba(7, 20, 38, .88) 76%, rgba(7, 20, 38, 0));
+  flex-wrap: nowrap;
+}
+
+.brand-copy {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.brand-meta { margin-top: 0; }
+.brand-sub { display: none; }
+
+.brand-logo {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, .10);
+  border: 1px solid rgba(255, 255, 255, .16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18), 0 6px 18px rgba(0, 0, 0, .24);
+}
+
+.brand-copy h1 {
+  font-size: 20px;
+  letter-spacing: -.03em;
+}
+
+.version {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  background: rgba(56, 189, 248, .10);
+  border-color: rgba(56, 189, 248, .20);
+}
+
+.topbar-actions .manage-link {
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, .11);
+  background: rgba(255, 255, 255, .065);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.topbar-actions .manage-link:hover {
+  background: rgba(255, 255, 255, .11);
+  border-color: rgba(255, 255, 255, .18);
+  color: var(--text);
+}
+
+.manage-label { display: none; }
+
+.section-head.dispatch-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  margin: 0 0 14px;
+  padding: 16px 18px;
+  border: 1px solid rgba(255, 255, 255, .11);
+  border-radius: 22px;
+  background:
+    radial-gradient(420px 190px at 88% 0%, rgba(56, 189, 248, .12), transparent 66%),
+    linear-gradient(160deg, rgba(12, 33, 56, .94), rgba(10, 26, 48, .92));
+}
+
+.dispatch-head h2 {
+  font-size: 24px;
+  letter-spacing: -.035em;
+}
+
+.dispatch-desc {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.dispatch-grid { gap: 14px; }
+
+.quick-rail,
+.context-rail { top: 84px; }
+
+.task-board {
+  background: linear-gradient(160deg, rgba(12, 33, 56, .94), rgba(10, 26, 48, .92));
+}
+
+.hold-key {
+  border-color: rgba(56, 189, 248, .26);
+  background: linear-gradient(160deg, rgba(12, 33, 56, .92), rgba(10, 26, 48, .90));
+  box-shadow: none;
+}
+
+.hold-key:hover {
+  border-color: rgba(125, 211, 252, .43);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, .22);
+}
+
+.hold-key.listening {
+  border-color: rgba(125, 211, 252, .72);
+  background:
+    radial-gradient(220px 150px at 20% 50%, rgba(56, 189, 248, .22), transparent 70%),
+    linear-gradient(155deg, rgba(12, 33, 56, .95), rgba(10, 26, 48, .90));
+}
+
+@media (max-width: 1120px) and (min-width: 961px) {
+  .context-rail {
+    display: flex;
+    flex-direction: column;
+    grid-column: 1 / -1;
+    position: static;
+    top: auto;
+  }
+}
+
+@media (max-width: 960px) {
+  html {
+    height: auto;
+    min-height: 100%;
+  }
+
+  body {
+    height: auto;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .shell {
+    display: block;
+    width: 100%;
+    max-width: none;
+    height: auto;
+    min-height: 0;
+    margin: 0;
+    padding:
+      max(8px, env(safe-area-inset-top))
+      max(12px, env(safe-area-inset-right))
+      calc(30px + env(safe-area-inset-bottom))
+      max(12px, env(safe-area-inset-left));
+  }
+
+  .topbar {
+    position: sticky;
+    min-height: 44px;
+    margin: 0 -2px 12px;
+    padding: 6px 2px 10px;
+  }
+
+  .brand-logo {
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+  }
+
+  .brand-copy h1 { font-size: 19px; }
+  .version { height: 22px; padding: 0 8px; font-size: 11px; }
+
+  .section-head.dispatch-head {
+    margin: 0 0 12px;
+    padding: 14px;
+    border-radius: 20px;
+  }
+
+  .dispatch-head h2 { font-size: 21px; }
+  .dispatch-head .dispatch-desc { font-size: 12.5px; line-height: 1.6; }
+
+  .dispatch-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .quick-rail { display: none; }
+
+  .context-rail {
+    display: flex;
+    flex-direction: column;
+    position: static;
+    top: auto;
+    padding: 14px;
+    border-radius: 20px;
+  }
+
+  .task-board {
+    flex: 0 0 auto;
+    width: 100%;
+    height: auto;
+    max-height: none;
+    min-height: 0;
+    overflow: visible;
+    padding: 14px;
+    border-radius: 20px;
+  }
+
+  .task-stack {
+    flex: 0 0 auto;
+    min-height: 180px;
+    max-height: min(46vh, 420px);
+    padding: 12px 2px 6px 0;
+  }
+
+  .session-empty { padding: 22px 8px 16px; }
+  .voice-dock { margin-top: 0; padding-top: 10px; }
+}
+
+@media (max-width: 640px) {
+  .status-chip { display: none; }
+
+  .topbar-actions { gap: 6px; }
+  .topbar-actions .manage-link { width: 44px; height: 44px; }
+}
+
+/* 从网页直接打开官方 App 原生 Assist：把入口放在固定顶栏里，手机端收成“原生”胶囊。 */
+.native-assist-btn {
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.native-assist-short { display: none; }
+
+@media (max-width: 420px) {
+  .native-assist-btn {
+    width: auto;
+    min-height: 44px;
+    padding: 0 12px;
+    border-radius: 999px;
+  }
+
+  .native-assist-btn .icon { display: none; }
+  .native-assist-long { display: none; }
+  .native-assist-short { display: inline; }
 }

@@ -40,20 +40,21 @@ def test_head_drops_deleted_pwa_manifest_and_apple_icon_references():
     assert not (WWW / "manifest.json").exists()
 
 
-def test_five_app_tabs_use_icons_and_voice_is_first_class():
+def test_five_lora_text_tabs_and_voice_is_first_class():
     html = _read("index.html")
     nav = _nav(html)
     assert nav.count('role="tab"') == 5
     assert 'role="tablist"' in nav
-    assert 'href="./"' not in nav, "语音控制首页链接已废除，手机语音改走原生 Assist"
+    assert 'href="./"' not in nav, "管理页只保留这五个内部入口"
     assert re.findall(r'data-v2-tab="([^"]+)"', nav) == [
         "overview", "voice", "engine", "scenes", "devices",
     ]
-    for icon in ("v2i-home", "v2i-mic", "v2i-chip", "v2i-bolt", "v2i-sliders"):
-        assert f'id="{icon}"' in html
-        assert f'href="#{icon}"' in nav
-    assert nav.count('class="tab-label-full"') == 5
-    assert nav.count('class="tab-label-short"') == 5
+    # LoRa 同款：纯文字页签，不在页签里塞图标/短标签第二套字。
+    assert 'class="nav-ico"' not in nav
+    assert 'tab-label-short' not in nav
+    assert re.findall(r'>([^<>]+)</button>', nav) == [
+        "概览", "手机语音", "模型与后端", "场景与自动化", "设备与设置",
+    ]
     assert '<section id="tab-voice"' in html
 
 
@@ -69,11 +70,11 @@ def test_voice_page_guides_native_assist_and_the_three_entities():
     assert "长按桌面空白" in voice and "开始聆听" in voice
     assert "Assist for Android" in voice and "设为默认" in voice
     assert "iPhone / iPad" in voice and "快捷指令" in voice
-    # 网页语音是 HTTP 下可用入口；原生 Assist 只作备选并明示限制。
+    # 官方 Android 原生 Assist 使用原生录音器（HTTP 可用）；网页语音保留为备选。
     assert 'href="assistant.html"' in voice
     assert "HTTP 可用" in voice and "手机系统录音机" in voice
-    assert "能否在 HTTP 下录音取决于手机系统和 HA 连接方式" in voice
-    assert "不需要 HTTPS" not in voice
+    assert "不需要 HTTPS" in voice and "手机原生录音器" in voice
+    assert "HA 仪表盘或手机浏览器里的麦克风属于网页录音" in voice
     assert "getUserMedia" not in voice and "holdMic" not in voice
 
 
@@ -83,7 +84,7 @@ def test_overview_has_phone_voice_entry_and_voice_page_links_to_engine():
     voice = _section(html, "tab-voice")
     assert 'data-v2-goto="voice"' in overview
     assert 'href="assistant.html"' in overview
-    assert "手机浏览器里直接控制" in overview
+    assert "用 HA App 直接说" in overview and "手机原生录音器" in overview
     assert 'data-v2-goto="engine"' in voice
 
     js = _read("js", "v2.js")
@@ -137,27 +138,62 @@ def test_engine_save_bar_is_fixed_and_always_visible_on_engine_tab():
     assert 'id="v2EngineSave"' in js
 
 
-def test_mobile_navigation_is_fixed_bottom_five_column_with_safe_area():
+def test_lora_header_top_tabs_and_responsive_card_spacing():
     css = _read("css", "v2.css")
+    html = _read("index.html")
+    assert "position: sticky;" in css[css.index(".header {"):css.index("}", css.index(".header {"))]
+    assert '<a class="v2-web-voice-link" id="webVoiceHeaderLink"' in html
+    tabs = css[css.index(".v2-top-tabs {"):css.index("}", css.index(".v2-top-tabs {"))]
+    assert "overflow-x: auto;" in tabs
+    assert "@media (max-width: 760px)" in css
     media = css[css.index("@media (max-width: 760px)"):]
-    block = media[:media.index(".top-tab {", media.index(".v2-top-tabs {"))]
-    assert "position: fixed;" in block
-    assert "grid-template-columns: repeat(5, minmax(0, 1fr));" in block
-    assert "env(safe-area-inset-bottom, 0px)" in block
-    assert "overflow: visible;" in block
-    assert ".top-tab {" in media
-    tab = media[media.index(".top-tab {"):media.index("}", media.index(".top-tab {"))]
-    assert "min-height: 50px;" in tab
-    assert "flex-direction: column;" in tab
-    assert ".tab-label-full { display: none; }" in media
-    assert ".tab-label-short { display: inline; }" in media
-    # 旧 640px 规则会封死卡片宽度；本版必须恢复满宽与内边距。
-    assert ".card { max-width: none; width: auto; margin: 0 0 12px; padding: 16px;" in media
-    # 引擎页 toast 避开保存条；普通页 toast 避开底部导航。
+    assert "position: fixed;" not in media, "LoRa 风格不把主导航固定到底部"
+    assert "grid-template-columns: repeat(5, minmax(0, 1fr));" not in media
+    assert ".v2-top-tabs { width: 100%; max-width: 100%; margin-bottom: 12px; }" in media
+    assert ".top-tab { min-height: 44px; padding: 0 14px; font-size: 12.5px; }" in media
+    # 手机顶部原生语音快捷按钮收成 44px 圆形图标（LoRa 同款顶栏）。
+    assert ".v2-web-voice-link { width: 44px; min-height: 44px; padding: 0;" in media
+    assert ".v2-web-voice-link > span { display: none; }" in media
+    assert "env(safe-area-inset-bottom, 0px)" in media
+    # 手机卡片满宽 + LoRa 的 20px 圆角/14px 内边距；不再被底部导航占位。
+    assert ".card { max-width: none; width: auto; margin: 0 0 10px; padding: 14px; border-radius: 20px; }" in media
+    assert ".page { padding: 10px 13px calc(34px + env(safe-area-inset-bottom, 0px)); }" in media
+    assert ".v2-page-lead h2 { font-size: 21px; }" in media
+    assert ".v2-page-lead > p:not(.v2-kicker):not(.v2-save-lead) { display: none; }" in media
+    # 服务状态行 → 可自动换列的 LoRa 状态瓦片。
+    assert "#statusGrid {" in css
+    assert "grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));" in css
+    # 只有保存条固定在底部；toast 避让条。
+    assert ".v2-engine-save {" in css
+    assert "position: fixed;" in css[css.index(".v2-engine-save {"):css.index("}", css.index(".v2-engine-save {"))]
     assert 'body[data-v2-top-tab="engine"] #toast {' in media
-    assert "bottom: calc(144px + env(safe-area-inset-bottom, 0px));" in media
-    assert "#toast { bottom: calc(78px + env(safe-area-inset-bottom, 0px));" in media
+    assert "bottom: calc(84px + env(safe-area-inset-bottom, 0px));" in media
+    assert "#toast { bottom: calc(20px + env(safe-area-inset-bottom, 0px));" in media
     assert "input:not([type]), select, textarea { font-size: 16px; min-height: 44px; }" in media
+
+
+def test_lora_style_assistant_mobile_flow():
+    css = _read("css", "assistant.css")
+    lora = css[css.index("LoRa 网关同源外壳"):]
+    assert ".shell { width: min(1740px, calc(100% - 60px)); }" in lora
+    topbar = lora[lora.index(".topbar {"):lora.index("}", lora.index(".topbar {"))]
+    assert "position: sticky;" in topbar
+    assert ".topbar-actions .manage-link {" in lora
+    assert ".manage-label { display: none; }" in lora
+    hero = lora[lora.index(".section-head.dispatch-head {"):lora.index("}", lora.index(".section-head.dispatch-head {"))]
+    assert "display: flex;" in hero
+
+    media = lora[lora.index("@media (max-width: 960px)"):]
+    assert "height: auto;" in media and "overflow-y: auto;" in media
+    assert ".dispatch-grid {" in media and "flex-direction: column;" in media
+    task = media[media.index(".task-board {"):media.index("}", media.index(".task-board {"))]
+    assert "flex: 0 0 auto;" in task
+    assert "max-height: none;" in task
+    assert ".context-rail {" in media and "position: static;" in media
+    assert ".quick-rail { display: none; }" in media
+    stack = media[media.index(".task-stack {"):media.index("}", media.index(".task-stack {"))]
+    assert "max-height: min(46vh, 420px);" in stack
+    assert ".status-chip { display: none; }" in lora
 
 
 def test_readme_describes_web_and_native_voice_paths():

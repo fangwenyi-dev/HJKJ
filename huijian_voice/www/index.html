@@ -17,9 +17,9 @@
 <meta name="theme-color" content="#071426">
 <title>慧尖语音 · 管理后台</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/huijian.css?v=1.7.11">
-<link rel="stylesheet" href="css/voice.css?v=1.7.11">
-<link rel="stylesheet" href="css/v2.css?v=1.7.11">
+<link rel="stylesheet" href="css/huijian.css?v=1.7.12">
+<link rel="stylesheet" href="css/voice.css?v=1.7.12">
+<link rel="stylesheet" href="css/v2.css?v=1.7.12">
 </head>
 <body>
 <!-- 「星辰大海」背景层（与网关加载项同一设计标准/同一固定种子＝同一片天）：
@@ -42,6 +42,7 @@
   <symbol id="v2i-chip" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></symbol>
   <symbol id="v2i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
   <symbol id="v2i-sliders" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></symbol>
+  <symbol id="v2i-assist" viewBox="0 0 24 24"><path d="M4 13v-1a8 8 0 0 1 16 0v1"/><rect x="2" y="13" width="4" height="7" rx="2"/><rect x="18" y="13" width="4" height="7" rx="2"/><path d="M20 20a3 3 0 0 1-3 3h-2"/></symbol>
 </svg>
 <header class="header">
   <div class="brand">
@@ -51,32 +52,25 @@
       <span class="ver">v<span id="ver">–</span> · <span id="haver">检测中</span></span>
     </div>
   </div>
-  <a class="v2-btn primary v2-web-voice-link" id="webVoiceHeaderLink" href="assistant.html" aria-label="打开网页语音控制" title="打开网页语音（HTTP 可用）">
-    <svg class="nav-ico" aria-hidden="true"><use href="#v2i-mic"></use></svg>
-    <span>网页语音</span>
-  </a>
+  <div class="v2-header-actions">
+    <a class="v2-web-voice-link v2-native-assist-link" id="nativeAssistHeaderLink" data-native-assist
+       href="homeassistant://navigate/?conversation=1" target="_top" hidden
+       aria-label="打开 Home Assistant 原生 Assist" title="打开原生 Assist（需要官方 Home Assistant App）">
+      <svg class="nav-ico" aria-hidden="true"><use href="#v2i-assist"></use></svg>
+      <span>原生 Assist</span>
+    </a>
+    <a class="v2-web-voice-link" id="webVoiceHeaderLink" href="assistant.html" aria-label="打开网页语音控制" title="打开网页语音（HTTP 可用）">
+      <svg class="nav-ico" aria-hidden="true"><use href="#v2i-mic"></use></svg>
+      <span>网页语音</span>
+    </a>
+  </div>
 </header>
 <nav class="top-tabs v2-top-tabs" role="tablist" aria-label="语音加载项主导航">
-  <button class="top-tab" type="button" role="tab" data-v2-tab="overview" aria-selected="true">
-    <svg class="nav-ico" aria-hidden="true"><use href="#v2i-home"></use></svg>
-    <span class="tab-label-full">概览</span><span class="tab-label-short">概览</span>
-  </button>
-  <button class="top-tab" type="button" role="tab" data-v2-tab="voice" aria-selected="false">
-    <svg class="nav-ico" aria-hidden="true"><use href="#v2i-mic"></use></svg>
-    <span class="tab-label-full">手机语音</span><span class="tab-label-short">语音</span>
-  </button>
-  <button class="top-tab" type="button" role="tab" data-v2-tab="engine" aria-selected="false">
-    <svg class="nav-ico" aria-hidden="true"><use href="#v2i-chip"></use></svg>
-    <span class="tab-label-full">模型与后端</span><span class="tab-label-short">模型</span>
-  </button>
-  <button class="top-tab" type="button" role="tab" data-v2-tab="scenes" aria-selected="false">
-    <svg class="nav-ico" aria-hidden="true"><use href="#v2i-bolt"></use></svg>
-    <span class="tab-label-full">场景与自动化</span><span class="tab-label-short">场景</span>
-  </button>
-  <button class="top-tab" type="button" role="tab" data-v2-tab="devices" aria-selected="false">
-    <svg class="nav-ico" aria-hidden="true"><use href="#v2i-sliders"></use></svg>
-    <span class="tab-label-full">设备与设置</span><span class="tab-label-short">设置</span>
-  </button>
+  <button class="top-tab" type="button" role="tab" data-v2-tab="overview" aria-selected="true">概览</button>
+  <button class="top-tab" type="button" role="tab" data-v2-tab="voice" aria-selected="false">手机语音</button>
+  <button class="top-tab" type="button" role="tab" data-v2-tab="engine" aria-selected="false">模型与后端</button>
+  <button class="top-tab" type="button" role="tab" data-v2-tab="scenes" aria-selected="false">场景与自动化</button>
+  <button class="top-tab" type="button" role="tab" data-v2-tab="devices" aria-selected="false">设备与设置</button>
 </nav>
 <nav class="hj-nav" hidden>
   <button data-tab="status" class="on">状态</button>
@@ -98,13 +92,13 @@
   </div>
   <div class="card v2-hero-voice">
     <div class="v2-hero-copy">
-      <p class="v2-kicker">网页语音 · HTTP 兼容</p>
-      <h3>手机浏览器里直接控制，不用等 HTTPS</h3>
-      <p>HTTPS 下按住说话；普通 HTTP 地址也能用：页面会打开手机系统录音机（或音频文件选择），录完自动识别并发送。不依赖浏览器麦克风权限。</p>
+      <p class="v2-kicker">手机语音 · 原生录音</p>
+      <h3>一加 12：用 HA App 直接说</h3>
+      <p>官方 Home Assistant Companion App 的原生 Assist 使用手机原生录音器，不经过浏览器，普通 HTTP 地址也能用。把「慧尖语音」设为桌面 Assist 小组件或系统默认助手即可。</p>
     </div>
     <div class="v2-hero-actions">
-      <a class="v2-btn primary" href="assistant.html" id="webVoiceHeroLink">打开网页语音</a>
-      <button type="button" class="v2-btn ghost" data-v2-goto="voice">HA App / 原生设置</button>
+      <button type="button" class="v2-btn primary" data-v2-goto="voice">查看原生设置</button>
+      <a class="v2-btn ghost" href="assistant.html" id="webVoiceHeroLink">网页语音（备选）</a>
     </div>
   </div>
   <div class="card"><h3>服务</h3>
@@ -121,29 +115,19 @@
   </div>
 </section>
 
-<!-- ══ 手机语音入口：网页优先，HA 原生 Assist 备选 ══ -->
+<!-- ══ 手机语音入口：官方 Android 原生 Assist 优先，网页语音备选 ══ -->
 <section id="tab-voice" class="v2-native-voice">
   <div class="v2-page-lead">
     <p class="v2-kicker">手机语音入口</p>
-    <h2>网页语音 / HA 原生 Assist</h2>
-    <p>当前是 HTTP 地址时，请直接用「网页语音」：浏览器不开放直接麦克风，页面会改走手机系统录音机，录完自动识别发送。Home Assistant Companion App 的原生 Assist 作为备选；能否在 HTTP 下录音取决于手机系统和 HA 连接方式。</p>
+    <h2>手机原生 Assist</h2>
+    <p>官方 Home Assistant Companion App 的原生 Assist 使用手机原生录音器，不经过浏览器，不需要 HTTPS；在 App 里选择「慧尖语音」管道并设为桌面小组件或默认助手即可。无法使用原生入口时，下面的网页语音仍作为备选（HTTP 下自动改走系统录音机）。</p>
   </div>
-  <article class="card v2-web-voice-card" id="webVoiceCard">
-    <div class="v2-web-voice-copy">
-      <span class="v2-pill ok">HTTP 可用</span>
-      <h3>在浏览器里直接说话</h3>
-      <p>打开网页语音 → 点「开始录音」→ 手机系统录音机录完返回 → 自动识别并发送。HTTPS 环境仍支持按住说话；无需先给 HA 配置 HTTPS。</p>
-    </div>
-    <div class="v2-web-voice-actions">
-      <a class="v2-btn primary" href="assistant.html" id="webVoiceTabLink">打开网页语音</a>
-    </div>
-  </article>
   <div class="v2-native-grid">
     <article class="card v2-native-ready">
       <div class="v2-native-head">
-        <span class="v2-pill">备选原生路线</span>
+        <span class="v2-pill ok">推荐 · 原生录音</span>
         <h3>「慧尖语音」Assist 管道</h3>
-        <p>由 huijian_ai 集成装配。手机 App 在支持的环境下用系统原生麦克风录音，先交给语音识别，再交给对话代理，最后用语音合成播报。若你有多个管道，请在手机 App 的 Assist 里选中「慧尖语音」。</p>
+        <p>由 huijian_ai 集成装配。官方 Home Assistant Companion App 的 Assist 使用手机原生录音器直接采集，先交给语音识别，再交给对话代理，最后用语音合成播报；不经过手机浏览器，普通 HTTP 地址也可用。若你有多个管道，请在手机 App 的 Assist 里选中「慧尖语音」。</p>
       </div>
       <div class="v2-native-pipe">
         <div><span>1</span><b>语音识别</b><code>stt.huijian_asr</code></div>
@@ -151,17 +135,22 @@
         <div><span>3</span><b>语音合成</b><code>tts.huijian_speech</code></div>
       </div>
       <p class="hint">本地能理解的开关、场景和查询仍先走本机规则；只有本地没有命中时才进入已启用的大模型。要闲聊或问复杂问题，请在「模型与后端」启用“大模型兜底”。</p>
-      <button class="v2-btn ghost" type="button" data-v2-goto="engine">去模型与后端</button>
+      <div class="v2-native-actions">
+        <a class="v2-btn primary" id="nativeAssistTabLink" data-native-assist
+           href="homeassistant://navigate/?conversation=1" target="_top" hidden>打开原生 Assist</a>
+        <button class="v2-btn ghost" type="button" data-v2-goto="engine">去模型与后端</button>
+      </div>
+      <p class="hint v2-native-launch-hint" data-native-assist-note hidden>在 Home Assistant App 内会直接调用原生 Assist；在手机浏览器中会尝试唤起官方 App。网页不能代替系统里的“默认助手”设置。</p>
     </article>
     <article class="card v2-native-steps">
       <p class="v2-kicker">一加 12 · Android</p>
       <h3>把 Assist 放到桌面</h3>
       <ol class="v2-step-list">
-        <li><span>1</span><div><b>打开 Home Assistant App</b><p>登录同一个 HA，并确认能正常控制设备。</p></div></li>
+        <li><span>1</span><div><b>更新并打开 Home Assistant App</b><p>使用最新版官方 Companion App，登录同一个 HA，允许麦克风权限并确认能正常控制设备。</p></div></li>
         <li><span>2</span><div><b>添加桌面小组件</b><p>长按桌面空白 → 小组件 → Home Assistant → 选 Assist 小组件放到桌面；选择服务器和管道「慧尖语音」，如需要直接开始说话，打开「开始聆听」。</p></div></li>
         <li><span>3</span><div><b>可选：设为系统默认助手</b><p>HA App → 设置 → 伴侣应用 → Assist for Android → 设为默认。之后长按电源键或主页手势即可唤起说话。</p></div></li>
       </ol>
-      <p class="hint">注意：部分 Android 手机在 HA 只有 HTTP 地址时，HA App 的 Assist 语音输入也会失败。如果你的一加 12 仍不能录音，请直接使用上面的「网页语音」。</p>
+      <p class="hint">原生 Assist 小组件 / 默认助手使用 App 的原生录音器，不需要 HTTPS。注意：HA 仪表盘或手机浏览器里的麦克风属于网页录音，HTTP 下仍受浏览器限制；请用 App 的原生入口（或本节下方的网页语音备选）。</p>
     </article>
     <aside class="card v2-native-ios">
       <p class="v2-kicker">iPhone / iPad</p>
@@ -170,6 +159,16 @@
       <p class="hint">iOS 18 及以上也可以添加 Home Assistant 的 Assist 桌面小组件，并选择该管道。</p>
     </aside>
   </div>
+  <article class="card v2-web-voice-card" id="webVoiceCard">
+    <div class="v2-web-voice-copy">
+      <span class="v2-pill">备选 · HTTP 可用</span>
+      <h3>网页语音（备选）</h3>
+      <p>打开网页语音 → 点「开始录音」→ 手机系统录音机录完返回 → 自动识别并发送。HTTPS 环境仍支持按住说话；无需先给 HA 配置 HTTPS。</p>
+    </div>
+    <div class="v2-web-voice-actions">
+      <a class="v2-btn ghost" href="assistant.html" id="webVoiceTabLink">打开网页语音</a>
+    </div>
+  </article>
 </section>
 
 <!-- ══ 设置 ══ -->
@@ -442,7 +441,7 @@
 
 <script>
 "use strict";
-const CURRENT_VERSION = "1.7.11";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
+const CURRENT_VERSION = "1.7.12";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
 // 音色表 = kokoro-multi-lang-v1_1 官方 103 sid 全表（k2-fsa docs sid 表实证；
 // 标注=对用户上传试听样本的 CAM++ 声纹溯源榜：v1_1 不含晓晓/云扬，
 // sid18=zf_026 女声最似晓晓(0.454 全场最近)，sid81=zm_055 最似云扬）
@@ -1364,7 +1363,8 @@ $("#regenBtn").onclick = async ()=>{
   try { await post("/api/token/regenerate",{}); toast("已重置"); loadEndpoints(); } catch(e){ toast(e.message); }
 };
 </script>
-<script src="js/starsky.js?v=1.7.11"></script>
-<script src="js/v2.js?v=1.7.11"></script>
+<script src="js/starsky.js?v=1.7.12"></script>
+<script src="js/native-assist.js?v=1.7.12"></script>
+<script src="js/v2.js?v=1.7.12"></script>
 </body>
 </html>
