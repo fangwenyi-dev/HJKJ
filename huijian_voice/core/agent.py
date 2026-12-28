@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import contextvars
 import json
 import logging
 import re
@@ -20,6 +21,15 @@ import aiohttp
 
 from . import const
 from . import capability
+from .llm_backends import (
+    build_request,
+    feed_stream_event,
+    finalize_stream,
+    new_stream_state,
+    normalize_backend,
+    parse_response,
+    profile_base,
+)
 
 from .nlu.schema import ADDRESSABLE_ATTRIBUTES
 
@@ -28,6 +38,11 @@ logger = logging.getLogger("huijian.agent")
 # 流式句读（P2-15）：与 _sentences 同一终止符集，增量切句用
 _SENT_END = re.compile(r"[。！？；!?;\n]")
 _ROUND_END = object()          # 单轮句子队列的收束哨兵
+# 当前轮次实际使用的方案。answer() 在每次尝试前写入（ContextVar，不落实例
+# 属性，避免并发会话串方案）；直接调用 _chat/_one_round 的旧测试没有设置时
+# 自然退回 settings.llm_profile()。
+_CURRENT_LLM_PROFILE: contextvars.ContextVar = contextvars.ContextVar(
+    "huijian_llm_profile", default=None)
 
 _TARGET_SCHEMA = {
     "type": "array",
@@ -187,6 +202,66 @@ SYSTEM_PROMPT = (
     "打开/上锁（TurnDeviceOn 对锁）不受此限。"
 )
 
+# v1.7.9 ICL 少样本（纯文本追加在 SYSTEM_PROMPT 之后；SYSTEM_PROMPT 本体不动，
+# 既有测试逐字钉它）。示例只教工具调用的形态/边界，设备真名以「当前设备清单」
+# 为准；是否附带由 llm.icl_enabled 控制（默认开），用户自定义示例始终排在内置
+# 示例之后。协议适配层（Anthropic/Responses）会把 system 消息移到
+# system/instructions，因此这里仍然只维护一条 system 消息即可。
+# 结构化导出给 admin UI（只读内置示例）：每项固定 {"user", "expected"}，
+# expected 是「应当这样理解/调用哪个工具」的纯文本，不含任何凭据或真实端点；
+# 实际 system prompt 由下面的 ICL_BUILTIN_TEXT 统一渲染，避免 UI 与 prompt 漂移。
+ICL_BUILTIN_EXAMPLES: list[dict] = [
+    {
+        "user": "打开客厅射灯",
+        "expected": ('调用 TurnDeviceOn：{"target":[{"area":"客厅","devices":['
+                     '{"name":"射灯","domains":["light"]}]}]}'),
+    },
+    {
+        "user": "把客厅除了灯带以外的灯都关掉，只留床头灯",
+        "expected": ('调用 TurnDeviceOff：{"target":[{"area":"客厅","devices":['
+                     '{"name":"吸顶灯","domains":["light"]},'
+                     '{"name":"筒灯","domains":["light"]},'
+                     '{"name":"射灯","domains":["light"]}]}]}'
+                     "（排除某个设备/房间时，target 只列出要动作的设备或区域——"
+                     "schema 没有 exclude 字段；不要把被排除的设备写进 target，"
+                     "也不要猜设备清单里没有的设备）"),
+    },
+    {
+        "user": "当我说晚安就关闭客厅的灯和卧室的空调",
+        "expected": ('调用 HassCreateVoiceScene：{"trigger_phrase":"晚安","actions":['
+                     '{"intent":"TurnDeviceOff","params":{"target":['
+                     '{"area":"客厅","devices":[{"name":"吸顶灯","domains":["light"]}]}]}},'
+                     '{"intent":"TurnDeviceOff","params":{"target":['
+                     '{"area":"卧室","devices":[{"name":"空调","domains":["climate"]}]}]}}]}'),
+    },
+    {
+        "user": "当客厅温度超过28度就打开空调",
+        "expected": ('调用 HassCreateAutomation：{"trigger":{"entity_id":"客厅温度","above":28},'
+                     '"actions":[{"intent":"TurnDeviceOn","params":{"target":['
+                     '{"area":"客厅","devices":[{"name":"空调","domains":["climate"]}]}]}}]}'),
+    },
+]
+
+
+def _render_icl_builtin() -> str:
+    """把内置示例列表渲染成 system prompt 文本（与 admin UI 共用同一份数据）。"""
+    out = [
+        "【ICL 少样本示例（仅作工具调用形态的参考，不是预设指令）】",
+        "以下示例说明常见语音请求如何映射到工具调用。示例里的房间名、设备名和数值只是示意，"
+        "实际必须使用「当前设备清单」中存在的房间/设备，并严格遵守工具 schema 与全部系统规则；"
+        "只能调用已提供的工具，仍受门锁/开窗器等规则和权限白名单约束。"
+        "没有对应设备或工具时如实告知，不要编造设备或执行结果。",
+    ]
+    for i, ex in enumerate(ICL_BUILTIN_EXAMPLES, 1):
+        out.append("")
+        out.append(f"例 {i}")
+        out.append(f"用户：{ex['user']}")
+        out.append(f"助手：{ex['expected']}")
+    return "\n".join(out)
+
+
+ICL_BUILTIN_TEXT = _render_icl_builtin()
+
 
 # v1.0.41 安全（审查 S2 第一层）：LLM 回吐的工具名不可信——模型可被话术/friendly_names
 # 诱导吐出含 `../` 的名字，而下游 legacy 回落把名字裸拼进 URL 路径（yarl 归一化
@@ -199,16 +274,78 @@ _TOOL_NAMES = frozenset(
 
 
 class Agent:
+    # 老测试/嵌入方常见「只有 get() 的假 settings」——缺省值与 settings.DEFAULTS
+    # 的 llm 方案字段一致；真 Settings 走 llm_profile()，不会用到这里。
+    _PROFILE_DEFAULTS = {
+        "backend": "openai_chat", "base_url": "", "api_key": "", "model": "",
+        "temperature": 0.3, "stream": True, "timeout_s": 0.0, "max_tokens": 0,
+    }
+
     def __init__(self, settings, ha, executor):
         self.settings = settings
         self.ha = ha
         self.executor = executor
         self._session: Optional[aiohttp.ClientSession] = None
         self._no_stream = False        # 平台不认 SSE 一次即 latch（本实例不再试）
+        self._no_stream_profiles: set = set()   # 真 Settings 下按档案分别记忆
+
+    def _llm_profile(self) -> dict:
+        """当前生效的 LLM 方案。
+
+        真 Settings 走 llm_profile()（active 方案副本）；旧测试/嵌入方的简化
+        settings 只有 get()，回退到扁平 llm.* 现场拼一份，字段语义与 v1.7.9
+        之前的单套配置等价。
+        """
+        getter = getattr(self.settings, "llm_profile", None)
+        if callable(getter):
+            try:
+                profile = getter()
+            except Exception:  # noqa: BLE001 —— 配置读取异常不得炸请求路径
+                logger.exception("[LLM] 读取 llm_profile() 失败，回退扁平 llm.*")
+                profile = None
+            if isinstance(profile, dict) and profile:
+                return profile
+        return {key: self.settings.get(f"llm.{key}", default)
+                for key, default in self._PROFILE_DEFAULTS.items()}
+
+    def _llm_profiles(self) -> list[dict]:
+        """本回合按顺序尝试的方案：真 Settings 走 llm_chain()；旧假件单套。"""
+        getter = getattr(self.settings, "llm_chain", None)
+        if callable(getter):
+            try:
+                chain = getter()
+            except Exception:  # noqa: BLE001 —— 链读取失败退回 active，不让语音哑口
+                logger.exception("[LLM] 读取 llm_chain() 失败，回退当前方案")
+                chain = None
+            if isinstance(chain, list):
+                profiles = [p for p in chain if isinstance(p, dict) and p]
+                if profiles:
+                    return profiles
+        profile = self._llm_profile()
+        return [profile] if isinstance(profile, dict) and profile else []
+
+    def _current_profile(self) -> dict:
+        """本轮正在尝试的方案；未进入 answer() 的旧调用退回当前 active。"""
+        profile = _CURRENT_LLM_PROFILE.get()
+        return profile if isinstance(profile, dict) and profile else self._llm_profile()
+
+    @staticmethod
+    def _profile_usable(profile: dict) -> bool:
+        """方案是否具备最少请求条件（通用兼容通道必须显式 Base URL）。"""
+        try:
+            return bool(profile_base(profile))
+        except Exception:  # noqa: BLE001 —— 坏档案只能算不可用，不能让自检崩
+            return False
+
+    def _backend(self) -> str:
+        return normalize_backend(self._current_profile().get("backend"))
 
     @property
     def enabled(self) -> bool:
-        return bool(self.settings.get("llm.enabled") and self.settings.get("llm.base_url"))
+        if not self.settings.get("llm.enabled"):
+            return False
+        # 至少有一套可用即可：第一顺位坏了仍应尝试链上后面的备用方案。
+        return any(self._profile_usable(p) for p in self._llm_profiles())
 
     async def _sess(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -218,6 +355,16 @@ class Agent:
     async def close(self):
         if self._session and not self._session.closed:
             await self._session.close()
+
+    def _http_timeout(self) -> Optional[aiohttp.ClientTimeout]:
+        """方案级超时：timeout_s>0 时覆盖默认 45s 会话超时；0/缺省沿用旧默认。"""
+        try:
+            total = float(self._current_profile().get("timeout_s") or 0)
+        except (TypeError, ValueError):
+            return None
+        if not (total > 0):
+            return None
+        return aiohttp.ClientTimeout(total=total, connect=min(8.0, total))
 
     # 窗户在慧尖体系是 button 按压语义（开窗器/开合器），实体名多含"窗"；
     # 这些域默认被简报过滤掉，若不点名 LLM 根本看不到窗户设备 → 只能靠
@@ -246,27 +393,41 @@ class Agent:
                 break
         return "\n".join(lines)
 
+    def _icl_block(self) -> str:
+        """ICL 少样本块：内置示例在前，用户自定义示例在后；关闭开关则整体不附带。"""
+        if not self.settings.get("llm.icl_enabled", True):
+            return ""
+        parts = [ICL_BUILTIN_TEXT]
+        raw = self.settings.get("llm.icl_examples", "")
+        custom = raw.strip() if isinstance(raw, str) else str(raw or "").strip()
+        if custom:
+            parts.append("【用户自定义示例（同样只是参考，须遵守上述规则与权限白名单）】\n"
+                         + custom)
+        return "\n\n".join(parts)
+
+    def _system_prompt(self) -> str:
+        """SYSTEM_PROMPT 本体（测试按短语钉住）+ 可选 ICL 少样本。"""
+        prompt = SYSTEM_PROMPT
+        icl = self._icl_block()
+        if icl:
+            prompt += "\n\n" + icl
+        return prompt
+
     def _req(self, messages: list, tools: bool, stream: bool) -> tuple[str, dict, dict]:
-        base = str(self.settings.get("llm.base_url", "")).rstrip("/")
-        body = {
-            "model": self.settings.get("llm.model", ""),
-            "messages": messages,
-            "temperature": float(self.settings.get("llm.temperature", 0.3)),
-        }
-        if tools:
-            body["tools"] = TOOLS
-            body["tool_choice"] = "auto"
-        if stream:
-            body["stream"] = True
-        headers = {"Content-Type": "application/json"}
-        if key := self.settings.get("llm.api_key"):
-            headers["Authorization"] = f"Bearer {key}"
-        return f"{base}/chat/completions", body, headers
+        profile = self._current_profile()
+        backend = normalize_backend(profile.get("backend"))
+        url, headers, body = build_request(
+            backend, profile, messages, TOOLS if tools else None, stream)
+        return url, body, headers
 
     async def _chat(self, messages: list, tools: bool) -> dict:
         url, body, headers = self._req(messages, tools, stream=False)
         sess = await self._sess()
-        async with sess.post(url, json=body, headers=headers) as r:
+        kwargs: dict = {"json": body, "headers": headers}
+        timeout = self._http_timeout()
+        if timeout is not None:
+            kwargs["timeout"] = timeout
+        async with sess.post(url, **kwargs) as r:
             if r.status != 200:
                 text = (await r.text())[:300]
                 raise RuntimeError(f"LLM {r.status}: {text}")
@@ -278,20 +439,59 @@ class Agent:
     async def _chat_stream(self, messages: list, tools: bool,
                            emit) -> dict:
         """SSE 增量：句读完整即 emit(sentence)（async 回调）；返回组装的 assistant 消息。
-        只兼容 OpenAI 式 `data:{choices:[{delta:{content|tool_calls}}]}` 事件流。"""
+
+        协议差异统一交给 core.llm_backends（OpenAI Chat/Ollama/llama.cpp 同一
+        `choices[].delta` 形；Anthropic 是 content_block_*；Responses 是
+        response.* 事件）。这里只负责 HTTP、UTF-8 增量解码、SSE 行切分，以及
+        沿用旧版的 OpenAI 句读节流（新协议同样按句 emit）。
+        """
+        backend = self._backend()
         url, body, headers = self._req(messages, tools, stream=True)
         sess = await self._sess()
-        content = ""
-        calls: dict[int, dict] = {}
+        state = new_stream_state(backend)
         buf = ""
-        flushed = 0                          # content 中已 emit 的字符数
+        flushed = 0                          # state["content"] 中已 emit 的字符数
         done = False
         # V-3（2026-12-19 审计）：SSE 字节块不保证切在 UTF-8 码点边界。
         # 旧形每块独立 decode("utf-8","ignore") 会把跨块的汉字残字节各自丢掉
         # （正文与 tool_calls.arguments 里的中文都会静默缺字，JSON 仍合法）。
         # 现用增量解码器跨块持有残字节，EOF 时 final=True 冲尽。
         decoder = codecs.getincrementaldecoder("utf-8")("ignore")
-        async with sess.post(url, json=body, headers=headers) as r:
+
+        async def _emit_complete_sentences() -> None:
+            nonlocal flushed
+            content = state.get("content") or ""
+            while True:
+                m = _SENT_END.search(content, flushed)
+                if not m:
+                    break
+                seg = content[flushed:m.end()].strip()
+                flushed = m.end()
+                if seg:
+                    await emit(seg)
+
+        async def _handle_data(payload: str) -> bool:
+            """处理一条 data 负载；返回是否应结束读取。"""
+            nonlocal done
+            if payload == "[DONE]":
+                done = True
+                return True
+            try:
+                ev = json.loads(payload)
+            except json.JSONDecodeError:
+                return False
+            feed_stream_event(state, ev)          # 协议错误由上层兜底
+            await _emit_complete_sentences()
+            if state.get("done"):                 # anthropic/Responses 的收束事件
+                done = True
+                return True
+            return False
+
+        kwargs: dict = {"json": body, "headers": headers}
+        timeout = self._http_timeout()
+        if timeout is not None:
+            kwargs["timeout"] = timeout
+        async with sess.post(url, **kwargs) as r:
             ctype = r.headers.get("Content-Type", "")
             if r.status != 200:
                 raise Agent.StreamUnsupported(f"HTTP {r.status}")
@@ -308,53 +508,62 @@ class Agent:
                     line = line.strip()
                     if not line.startswith("data:"):
                         continue
-                    payload = line[5:].strip()
-                    if payload == "[DONE]":
-                        done = True
+                    if await _handle_data(line[5:].strip()):
                         break
-                    try:
-                        ev = json.loads(payload)
-                    except json.JSONDecodeError:
-                        continue
-                    ch = (ev.get("choices") or [{}])[0]
-                    delta = ch.get("delta") or {}
-                    if delta.get("content"):
-                        content += delta["content"]
-                        # 增量句切：到达终止标点即 emit（半句留在 buffer 等下轮）
-                        while True:
-                            m = _SENT_END.search(content, flushed)
-                            if not m:
-                                break
-                            seg = content[flushed:m.end()].strip()
-                            flushed = m.end()
-                            if seg:
-                                await emit(seg)
-                    for tc in delta.get("tool_calls") or []:
-                        idx = int(tc.get("index") or 0)
-                        slot = calls.setdefault(idx, {"id": "", "type": "function",
-                                                      "function": {"name": "", "arguments": ""}})
-                        if tc.get("id"):
-                            slot["id"] = tc["id"]
-                        fn = tc.get("function") or {}
-                        if fn.get("name"):
-                            slot["function"]["name"] += fn["name"]
-                        if fn.get("arguments"):
-                            slot["function"]["arguments"] += fn["arguments"]
+        if not done:
+            # EOF 时最后一行可能没有换行符（旧形会整行丢掉）；补处理一次。
+            line = buf.strip()
+            if line.startswith("data:"):
+                await _handle_data(line[5:].strip())
+        content = state.get("content") or ""
         tail = content[flushed:].strip()
         if tail:
             await emit(tail)
-        return {"role": "assistant",
-                "content": content or None,
-                **({"tool_calls": [calls[k] for k in sorted(calls)]} if calls else {})}
+        msg = finalize_stream(state)
+        if not content:
+            # Responses 可能只在 response.completed 里给完整文本（没有 delta）。
+            for sent in _sentences(str(msg.get("content") or "").strip()):
+                await emit(sent)
+        return msg
 
-    async def _one_round(self, messages: list, tools: bool, q: "asyncio.Queue") -> tuple[dict, bool]:
+    @staticmethod
+    def _assistant_message(backend: str, payload) -> dict:
+        """把 _chat 的原始响应归一成内部 assistant 消息。
+
+        兼容旧测试直接 monkeypatch _chat 返回整包 / 或返回已归一 assistant
+        消息的两种形态；Anthropic 原始响应的 type=message 不会被误判。
+        """
+        if (isinstance(payload, dict) and payload.get("role") == "assistant"
+                and isinstance(payload.get("content"), (str, type(None)))
+                and "choices" not in payload and "output" not in payload
+                and payload.get("type") != "message"):
+            return payload
+        return parse_response(backend, payload)
+
+    async def _one_round(self, messages: list, tools: bool, q: "asyncio.Queue",
+                         profile: Optional[dict] = None) -> tuple[dict, bool]:
         """单轮对话（流式优先）。文本句随到随入 q；返回 (assistant 消息, 是否已流式送出)。
-        StreamUnsupported 只可能在首事件前抛（q 尚空），整轮安全改走非流式并永久 latch。"""
+        StreamUnsupported 只可能在首事件前抛（q 尚空），整轮安全改走非流式并永久 latch。
+        profile 由 answer() 的兜底链传入；不传时使用当前 active（旧调用/测试形）。"""
+        token = None
+        if profile is not None:
+            token = _CURRENT_LLM_PROFILE.set(profile)
         streamed = False
         try:
-            if not self.settings.get("llm.stream", True) or self._no_stream:
+            backend = self._backend()
+            # 流式开关是方案级字段（旧单套 llm.stream 仍镜像 active 的值）；
+            # 回退到另一套时按那一套自己的 stream 配置走。
+            current = self._current_profile()
+            want_stream = current.get(
+                "stream", self.settings.get("llm.stream", True))
+            # 旧测试/假 settings 的扁平方案没有 id：沿用实例级 latch（旧行为）。
+            # 真 Settings 的方案有 id：一家平台不支持 SSE 不株连备用方案。
+            latch_key = str(current.get("id") or "")
+            no_stream = (latch_key in self._no_stream_profiles
+                         if latch_key else self._no_stream)
+            if not want_stream or no_stream:
                 resp = await self._chat(messages, tools=tools)
-                msg = (resp.get("choices") or [{}])[0].get("message", {})
+                msg = self._assistant_message(backend, resp)
             else:
                 async def _emit(s: str) -> None:
                     await q.put(s)
@@ -364,35 +573,77 @@ class Agent:
                 except Agent.StreamUnsupported as e:
                     logger.warning("[LLM] 平台不支持流式(%s) → 本实例回退整包", str(e)[:80])
                     self._no_stream = True
+                    if latch_key:
+                        self._no_stream_profiles.add(latch_key)
                     resp = await self._chat(messages, tools=tools)
-                    msg = (resp.get("choices") or [{}])[0].get("message", {})
+                    msg = self._assistant_message(backend, resp)
             return msg, streamed
         finally:
+            if token is not None:
+                _CURRENT_LLM_PROFILE.reset(token)
             await q.put(_ROUND_END)
 
     async def answer(self, text: str, history: list[dict]) -> AsyncIterator[str]:
         """流式产出最终口播文本（按句 yield）。失败抛异常由 pipeline 兜底。
         体验批 P2-15：SSE 真流式——最终答案句读一合成即 yield，长答案感知延迟大降。"""
-        messages = [{"role": "system", "content": SYSTEM_PROMPT + "\n\n当前设备清单：\n" + await self._device_brief()}]
+        messages = [{"role": "system", "content": self._system_prompt()
+                     + "\n\n当前设备清单：\n" + await self._device_brief()}]
         # v1.1.20：0/负值都按"不带上下文"处理（旧式 history[-0*2:] == history[0:]
         # 反而把**全量**历史喂给 LLM，负值更会变成"丢最前 N 条"）
         _n = max(0, int(self.settings.get("llm.history_rounds", 10) or 0))
         messages += history[-_n * 2:] if _n else []
         messages.append({"role": "user", "content": text})
         max_rounds = int(self.settings.get("llm.max_tool_rounds", 3))
+        profiles = self._llm_profiles()
+        if not profiles:
+            raise RuntimeError("LLM 未配置可用的后端方案")
         for _ in range(max_rounds + 1):
-            q: asyncio.Queue = asyncio.Queue()
-            task = asyncio.create_task(self._one_round(messages, max_rounds > 0, q))
-            try:
-                while True:
-                    item = await q.get()
-                    if item is _ROUND_END:
-                        break
-                    yield item
-                msg, streamed = await task
-            except BaseException:
-                task.cancel()
-                raise
+            msg = None
+            streamed = False
+            chosen_idx = -1
+            # v1.7.9 回退链：按当前兜底顺序逐套尝试。只在「本轮尚未吐出任何
+            # 句子」时才换下一套（换套后整段重答，不会把两家的半截话拼在
+            # 一起）；已开始播报后的中途失败仍交 pipeline 如实兜底。
+            for attempt, profile in enumerate(profiles):
+                q: asyncio.Queue = asyncio.Queue()
+                task = asyncio.create_task(
+                    self._one_round(messages, max_rounds > 0, q, profile=profile))
+                emitted = False
+                try:
+                    while True:
+                        item = await q.get()
+                        if item is _ROUND_END:
+                            break
+                        emitted = True
+                        yield item
+                    msg, streamed = await task
+                    chosen_idx = attempt
+                    break
+                except BaseException as exc:
+                    if not task.done():
+                        task.cancel()
+                        try:
+                            await task
+                        except BaseException:
+                            pass
+                    if (isinstance(exc, Exception) and not emitted
+                            and attempt + 1 < len(profiles)):
+                        label = str(profile.get("name") or profile.get("id")
+                                    or (attempt + 1))
+                        err = str(exc)
+                        secret = str(profile.get("api_key") or "")
+                        if secret:
+                            err = err.replace(secret, "****")
+                        logger.warning("[LLM] 方案「%s」调用失败（%s），回退下一顺位",
+                                       label, err[:160])
+                        continue
+                    raise
+            if msg is None:                 # 防御：profiles 非空时不应到这里
+                raise RuntimeError("LLM 兜底链没有得到任何回复")
+            if chosen_idx > 0:
+                # 本轮已经证明备用可用：后续工具轮先走它，别每轮再撞坏掉的首位。
+                profiles = ([profiles[chosen_idx]] + profiles[:chosen_idx]
+                            + profiles[chosen_idx + 1:])
             calls = msg.get("tool_calls") or []
             if not calls:
                 final = (msg.get("content") or "").strip()

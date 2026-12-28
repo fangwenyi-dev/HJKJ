@@ -29,7 +29,9 @@ _TTS_TEST_TIMEOUT_S = 30.0
 
 
 def make_admin_app(ctx) -> web.Application:
-    app = web.Application()
+    # 手机语音的 WAV 上传可到 30s/4MB（nginx 已是 4m）；aiohttp 默认 1MiB 会
+    # 在进入 STT 适配前就 413。管理面仍在回环/Ingress 侧，不改变监听范围。
+    app = web.Application(client_max_size=4 << 20)
     app[CTX_KEY] = ctx
     app.router.add_get("/api/health", _health)
     app.router.add_get("/api/settings", _get_settings)
@@ -43,6 +45,8 @@ def make_admin_app(ctx) -> web.Application:
     app.router.add_post("/api/tts/test", _tts_test)
     app.router.add_get("/api/scenes", _scenes)
     app.router.add_get("/api/automations", _automations)
+    app.router.add_get("/api/llm/options", _llm_options)
+    app.router.add_post("/api/llm/probe", _llm_probe)
     # v1.0.34 场景/自动化页内生命周期（不引流去 HA 集成页）
     app.router.add_post("/api/scenes/delete", _scene_delete)
     app.router.add_post("/api/scenes/rename", _scene_rename)
@@ -57,6 +61,8 @@ def make_admin_app(ctx) -> web.Application:
     ota_api.setup(app, ctx)
     from . import media_players_api       # 播放器候选列表（设置-音乐 下拉选端点，同惯例）
     media_players_api.setup(app, ctx)
+    from . import web_terminal_api        # 手机 Web 语音终端（方案 A：加载项自有 Ingress）
+    web_terminal_api.setup(app, ctx)
     return app
 
 
@@ -198,6 +204,75 @@ async def _post_settings(request):
     ctx.settings.update(patch)   # 热应用回调在 main 注册（TTS 音色/阈值/卸载策略等）
     return web.json_response({"ok": True,
                               "settings": _sanitize_nonfinite(ctx.settings.masked())})
+
+
+async def _llm_options(request):
+    """后端预设与只读 ICL 示例的展示元数据。不含任何密钥或运行参数。"""
+    from . import llm_backends
+    from .agent import ICL_BUILTIN_EXAMPLES
+    backends = []
+    for bid in llm_backends.BACKENDS:
+        backends.append({
+            "id": bid,
+            "label": llm_backends.backend_label(bid),
+            "default_base_url": llm_backends.default_base_url(bid),
+            "requires_base_url": llm_backends.requires_base_url(bid),
+        })
+    return web.json_response({
+        "ok": True,
+        "backends": backends,
+        "icl_builtin": ICL_BUILTIN_EXAMPLES,
+    })
+
+
+async def _llm_probe(request):
+    """测试一套语言模型后端的连通性；不启用工具、不执行任何设备动作。"""
+    ctx = request.app[CTX_KEY]
+    from . import llm_backends
+    body = await _json_body(request)
+    raw = body.get("profile") if isinstance(body, dict) and isinstance(body.get("profile"), dict) else body
+    if not isinstance(raw, dict):
+        return web.json_response({"ok": False, "message": "profile 必须是 JSON 对象"}, status=400)
+    profile = dict(raw)
+    pid = str(profile.get("id") or "")
+    stored = {}
+    try:
+        for p in (ctx.settings.data.get("llm", {}).get("profiles") or []):
+            if isinstance(p, dict) and str(p.get("id") or "") == pid and pid:
+                stored = p
+                break
+    except Exception:  # noqa: BLE001 观测面失败不改变探测参数
+        stored = {}
+    key = profile.get("api_key")
+    if stored and (key is None or key == "" or (isinstance(key, str) and key.startswith("****"))):
+        profile["api_key"] = stored.get("api_key", "")
+    if not profile.get("backend") and stored:
+        profile["backend"] = stored.get("backend", "")
+    try:
+        backend = llm_backends.normalize_backend(profile.get("backend"))
+    except Exception:  # noqa: BLE001
+        backend = llm_backends.BACKEND_OPENAI_CHAT
+    profile["backend"] = backend
+    if stored:
+        for f in ("base_url", "model"):
+            if not profile.get(f) and stored.get(f):
+                profile[f] = stored[f]
+    base = llm_backends.profile_base(profile)
+    if not base:
+        return web.json_response({"ok": False, "message": "Base URL 必填"}, status=400)
+    if not str(base).lower().startswith(("http://", "https://")):
+        return web.json_response({"ok": False, "message": "Base URL 必须以 http:// 或 https:// 开头"}, status=400)
+    try:
+        result = await asyncio.wait_for(llm_backends.probe(profile), timeout=65.0)
+    except asyncio.TimeoutError:
+        return web.json_response({"ok": False, "message": "连接测试超时"}, status=504)
+    except Exception as e:  # noqa: BLE001 远端错误与网络错误对界面同一类反馈
+        msg = str(e)
+        secret = str(profile.get("api_key") or "")
+        if secret:
+            msg = msg.replace(secret, "****")
+        return web.json_response({"ok": False, "message": msg[:300]}, status=502)
+    return web.json_response({"ok": True, **result})
 
 
 async def _models(request):

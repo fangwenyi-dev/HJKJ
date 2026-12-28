@@ -16,8 +16,9 @@
      v1.0.42 的 #1d1750「过紫」与更早 #030712「过黑」均已作废，勿回潮 -->
 <meta name="theme-color" content="#071426">
 <title>慧尖HA语音插件</title>
-<link rel="stylesheet" href="css/huijian.css?v=1.7.8">
-<link rel="stylesheet" href="css/voice.css?v=1.7.8">
+<link rel="stylesheet" href="css/huijian.css?v=1.7.9">
+<link rel="stylesheet" href="css/voice.css?v=1.7.9">
+<link rel="stylesheet" href="css/v2.css?v=1.7.9">
 </head>
 <body>
 <!-- 「星辰大海」背景层（与网关加载项同一设计标准/同一固定种子＝同一片天）：
@@ -42,7 +43,14 @@
     </div>
   </div>
 </header>
-<nav class="hj-nav">
+<div class="top-tabs v2-top-tabs" role="tablist" aria-label="语音加载项主导航">
+  <button class="top-tab" type="button" role="tab" data-v2-tab="overview" aria-selected="true">概览</button>
+  <button class="top-tab" type="button" role="tab" data-v2-tab="voice" aria-selected="false">语音助手</button>
+  <button class="top-tab" type="button" role="tab" data-v2-tab="engine" aria-selected="false">模型与后端</button>
+  <button class="top-tab" type="button" role="tab" data-v2-tab="scenes" aria-selected="false">场景与自动化</button>
+  <button class="top-tab" type="button" role="tab" data-v2-tab="devices" aria-selected="false">设备与设置</button>
+</div>
+<nav class="hj-nav" hidden>
   <button data-tab="status" class="on">状态</button>
   <button data-tab="settings">设置</button>
   <button data-tab="models">模型</button>
@@ -53,8 +61,40 @@
 </nav>
 <main>
 
+<section id="tab-voice" class="v2-voice-home">
+  <div class="v2-page-lead">
+    <p class="v2-kicker">手机语音</p>
+    <h2>手机也能直接和家里说话</h2>
+    <p>语音入口在语音加载项自己的页面里；按住说话、识别文本可改，需要确认的动作会先停下来等你点头。</p>
+  </div>
+  <div class="v2-voice-home-grid">
+    <article class="v2-voice-cta">
+      <div class="v2-wave" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+      </div>
+      <p class="v2-kicker">语音助手</p>
+      <h3>按住说话，先看识别文本</h3>
+      <p>默认走本机识别与本机播报，复用现有语音管线、场景和确认策略。原始音频只用于本次识别，不保存。</p>
+      <div class="v2-cta-actions">
+        <a class="v2-btn primary" id="v2OpenAssistant" href="assistant.html" target="_blank" rel="noopener">打开手机语音</a>
+      </div>
+      <p class="v2-hint">如果内嵌页面的麦克风权限被限制，请在新窗口打开。键盘输入始终可用。</p>
+    </article>
+    <aside class="v2-voice-facts" aria-label="手机语音能力说明">
+      <div class="v2-fact"><b>不新增一套引擎</b><span>识别、合成、理解与执行都复用语音加载项现有实现。</span></div>
+      <div class="v2-fact"><b>键盘永远可用</b><span>麦克风权限不可用时，用手机键盘听写或直接打字。</span></div>
+      <div class="v2-fact"><b>需要确认的回合会停下</b><span>识别文本、目标与确认都由当前语音管线决定；不会绕过既有风险确认。</span></div>
+    </aside>
+  </div>
+</section>
+
 <!-- ══ 状态 ══ -->
 <section id="tab-status" class="on">
+  <div class="v2-page-lead">
+    <p class="v2-kicker">运行概览</p>
+    <h2>本地优先，云端兜底</h2>
+    <p>语音识别、合成与意图理解各自运行；常用控制先走本机规则，只有需要时才交给已配置的语言模型。</p>
+  </div>
   <div class="card"><h3>服务</h3>
     <div class="grid" id="statusGrid">
       <div class="stat-row"><span class="stat-label">服务</span><span class="stat-val"><span class="pill warn">加载中…</span></span></div>
@@ -71,6 +111,11 @@
 
 <!-- ══ 设置 ══ -->
 <section id="tab-settings">
+  <div class="v2-page-lead">
+    <p class="v2-kicker">引擎</p>
+    <h2>模型与后端</h2>
+    <p>语音识别与合成可换供应商，语言模型支持多套后端档案，并可排成按顺序自动回退的兜底调用链。本地快速路径始终先走；大模型兜底只在本地未命中时调用。</p>
+  </div>
   <div class="card"><h3>语音识别（STT）</h3>
     <div class="hj-row">
       <div><label class="hj-field">引擎</label>
@@ -220,6 +265,11 @@
 
 <!-- ══ 设备/固件（OTA 方案 Phase 2：台账+固件仓+近场链接兜底，2026-09-23）══ -->
 <section id="tab-ota">
+  <div class="v2-page-lead">
+    <p class="v2-kicker">接入与边界</p>
+    <h2>设备与设置</h2>
+    <p>设备接入、固件、配对与安全设置集中在这里；手机语音不会改变卫星和小程序现有的接入方式。</p>
+  </div>
   <div class="card"><h3>卫星台账</h3>
     <table id="otaDevTable"><thead><tr><th>设备</th><th>区域</th><th>在线</th><th>固件版本</th><th></th><th>连续对话</th><th></th></tr></thead><tbody></tbody></table>
     <div id="otaDevNote" class="hint"></div>
@@ -237,6 +287,11 @@
 
 <!-- ══ 场景（语音场景与自动化·独立页）══ -->
 <section id="tab-scenes">
+  <div class="v2-page-lead">
+    <p class="v2-kicker">语音承接</p>
+    <h2>场景与自动化</h2>
+    <p>语音创建的场景与自动化在这里查看、测试和管理。</p>
+  </div>
   <div class="card"><h3>语音场景（来自慧尖 AI 集成）</h3>
     <div id="sceneList" class="hint">–</div>
     <div id="sceneMsg" class="hint"></div>
@@ -322,7 +377,7 @@
 
 <script>
 "use strict";
-const CURRENT_VERSION = "1.7.8";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
+const CURRENT_VERSION = "1.7.9";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
 // 音色表 = kokoro-multi-lang-v1_1 官方 103 sid 全表（k2-fsa docs sid 表实证；
 // 标注=对用户上传试听样本的 CAM++ 声纹溯源榜：v1_1 不含晓晓/云扬，
 // sid18=zf_026 女声最似晓晓(0.454 全场最近)，sid81=zm_055 最似云扬）
@@ -1244,6 +1299,7 @@ $("#regenBtn").onclick = async ()=>{
   try { await post("/api/token/regenerate",{}); toast("已重置"); loadEndpoints(); } catch(e){ toast(e.message); }
 };
 </script>
-<script src="js/starsky.js?v=1.7.8"></script>
+<script src="js/starsky.js?v=1.7.9"></script>
+<script src="js/v2.js?v=1.7.9"></script>
 </body>
 </html>

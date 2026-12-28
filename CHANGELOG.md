@@ -7154,6 +7154,16 @@ config flow 在 `ensure_mqtt_connection` 之后**立即同步**检查 `hass.data
      ═══════════════════════════════════════════════════════════════════════ -->
 
 # 慧尖HA语音插件 变更日志（版本号线 1.2.x 起，现 1.7.x）
+## [1.7.9] - 2026-12-28 · 手机语音助手 + 多后端兜底链 + ICL
+
+- **手机语音助手（方案 A）**：新增独立 Ingress 页 `assistant.html`（调度台三栏桌面布局 / 固定语音坞的单列手机布局）；WebAudio 按住说话→16-bit mono WAV→`/api/voice/web/stt`，识别文本进入可编辑校对层，手动发送后才调用 `/api/voice/web/turn`；同一会话确认/取消、新会话、键盘输入、回复播报、健康状态与场景快捷指令全部走现有本地管线，不新增 STT/TTS/LLM 引擎。
+- **Web 语音终端 API**：`POST /api/voice/web/{turn,stt,tts}` 仅挂 admin app（沿用 Ingress 边界）；turn 限 2000 字、55s 处理上限、每会话互斥且全局 8 在飞；STT 限 4MiB/30s、支持 WAV/PCM16 并转 16k 单声道，音频不落盘；TTS 限 500 字并把 PCM 封成 WAV；错误统一 JSON 且不泄露异常/密钥。
+- **多后端与自动回退链**：新增 OpenAI Chat、Ollama、llama.cpp server、OpenAI Responses、Anthropic Messages 五类适配层；`llm.profiles` 可并存，`llm.chain` 持久化调用顺序；请求失败且本轮尚未输出文本时自动尝试下一顺位（流式已开始后不换模型重答，避免重复播报）；工具调用轮间回退不重复执行工具；每套方案的 timeout_s/stream 独立生效；旧单套 `llm.*` 与旧“保存设置”路径继续兼容，切换当前方案不会丢失其它档案与 Key。
+- **管理台**：五个顶层页签收拢原七区段；新增「语音助手」入口页；「模型与后端」增加当前兜底调用链、加入/移出、上移/下移、第一顺位、档案顺位状态与只读/自定义 ICL 示例；旧 LLM 单套字段折叠保留；密钥回显脱敏、脱敏值不会覆盖真 Key。
+- **ICL**：内置 4 条（设备控制/排除/场景创建/自动化创建）由 `ICL_BUILTIN_EXAMPLES` 单源生成；`llm.icl_enabled` 默认开，关闭同时省略内置与自定义示例，自定义示例排在内置之后；不改变 `SYSTEM_PROMPT` 本体。
+- **验证**：语音全量 **3646 passed / 9 skipped**（本机配 opus.dll）；真实 HA 金标 `--no-tts` **PASS 26 / FAIL 0**（23 条 dry-run + 3 条真实 light 域写入）；Edge 真实管理应用/真实 `/api/voice/web/*` 联调覆盖文本回合、同会话确认、WAV 上传识别、编辑后发送、TTS、调用链增删/排序/持久化、密钥保留与旧保存兼容（ASR/TTS/pipeline 为内存替身，麦克风为 Edge 模拟设备），桌面与 390px 无 console/pageerror、无横向溢出。
+- **边界**：未做真实 iPhone/Android 麦克风权限与 HA Ingress 实机验证；五种 LLM 协议用请求/响应与流式事件桩测试，未用真实厂商账号逐一在线探测；真实 HA 金标关闭播报。未改网关 Web、小程序与固件。
+
 ## [1.7.8] - 2026-12-19 · 复核修复批：配网 uuid 隔离 / LLM 轮次身份 / SSE UTF-8 / 状态与配置事务
 
 - **配网 uuid 与业务键隔离**：待处理 uuid/已投递配网数据移入 `hass.data[DOMAIN]`

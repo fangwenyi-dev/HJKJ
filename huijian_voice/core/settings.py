@@ -84,15 +84,27 @@ DEFAULTS: dict[str, Any] = {
     },
     "llm": {
         "enabled": False,                      # v4.1 定案默认关；4C8G 无可用本地 LLM
+        # v1.7.9 多方案：profiles 列表是唯一事实源，下面的扁平字段是**当前生效方案**
+        # （active）的镜像——旧单套配置/旧客户端读 llm.base_url 等仍逐字节兼容。
+        "active": "",
+        # 兜底调用链：按顺序的 profile id；active 恒为 chain[0]。不在链上的
+        # 档案仍保存（可编辑/测试），但大模型请求不会尝试它们。
+        "chain": [],
+        "profiles": [],
+        "backend": "openai_chat",              # openai_chat|ollama|llama_cpp|openai_responses|anthropic
         "base_url": "",                        # OpenAI 兼容（百炼/火山方舟[慧尖SFT模板]/LAN ollama）
         "api_key": "",
         "model": "",
         "temperature": 0.3,
+        "timeout_s": 0.0,                      # 0=Agent 默认 45s；本地 CPU 模型可调大（上限 300）
+        "max_tokens": 0,                       # 0=后端默认；Anthropic Messages 必填，兜底 1024
         "history_rounds": 10,
         "max_tool_rounds": 3,
         "allow_scene_write": True,             # LLM 写语音场景（本地句已零 LLM 覆盖，LLM 是兜底）
         "allow_automation_write": False,       # v2 定案：LLM 写自动化默认关（本地句可直接建）
         "stream": True,                        # 体验批 P2-15：SSE 流式（平台不认自动回退整包）
+        "icl_enabled": True,                   # v1.7.9：内置 ICL 少样本示例（教通用模型工具形态）
+        "icl_examples": "",                    # 用户自定义示例（纯文本，追加在内置示例后）
     },
     "dialog": {
         "fallback_text": const.FALLBACK_TEXT,
@@ -135,6 +147,17 @@ DEFAULTS: dict[str, Any] = {
     },
 }
 
+# LLM 方案（profile）字段：扁平 llm.* 镜像只覆盖这一组；其余 llm.* 为全局行为项。
+_LLM_PROFILE_FIELDS = (
+    "backend", "base_url", "api_key", "model", "temperature", "stream",
+    "timeout_s", "max_tokens",
+)
+_LLM_PROFILE_DEFAULTS = {
+    "backend": "openai_chat", "base_url": "", "api_key": "", "model": "",
+    "temperature": 0.3, "stream": True, "timeout_s": 0.0, "max_tokens": 0,
+}
+_LLM_MAX_PROFILES = 12
+
 
 def _deep_merge(base: dict, override: dict) -> dict:
     out = copy.deepcopy(base)
@@ -176,6 +199,7 @@ class Settings:
                 pass
             self._data = copy.deepcopy(DEFAULTS)
         changed = self._repair_nodes()
+        changed = self._normalize_llm_profiles() or changed
         changed = self._ensure_secrets() or changed
         self._apply_env_overrides()
         if changed:
@@ -247,10 +271,221 @@ class Settings:
         if (v := os.environ.get("HUIJIAN_STT_PROVIDER")):
             self._env_overrides["stt.provider"] = v
 
+    # ── LLM 多方案（v1.7.9）───────────────────────────────────────
+    @staticmethod
+    def _coerce_llm_profile(raw: dict, idx: int) -> dict:
+        """把一份方案收敛成固定键/类型（未知值不抛，回落到可用默认）。"""
+        def s(key: str, default: str = "") -> str:
+            v = raw.get(key, default)
+            if v is None:
+                return ""
+            return v if isinstance(v, str) else str(v)
+
+        pid = s("id").strip() or f"p{idx + 1}"
+        out = {
+            "id": pid[:64],
+            "name": (s("name").strip() or f"方案 {idx + 1}")[:60],
+            "backend": s("backend").strip()[:40] or "openai_chat",
+            "base_url": s("base_url").strip()[:500],
+            "api_key": s("api_key"),
+            "model": s("model").strip()[:200],
+        }
+        try:
+            t = float(raw.get("temperature", 0.3))
+            if not math.isfinite(t):
+                t = 0.3
+        except (TypeError, ValueError):
+            t = 0.3
+        out["temperature"] = max(0.0, min(2.0, t))
+        st = raw.get("stream", True)
+        out["stream"] = st if isinstance(st, bool) else True
+        try:
+            to = float(raw.get("timeout_s", 0) or 0)
+            if not math.isfinite(to):
+                to = 0.0
+        except (TypeError, ValueError):
+            to = 0.0
+        out["timeout_s"] = max(0.0, min(300.0, to))
+        try:
+            mt = int(raw.get("max_tokens", 0) or 0)
+        except (TypeError, ValueError):
+            mt = 0
+        out["max_tokens"] = max(0, min(8192, mt))
+        return out
+
+    def _active_llm_profile(self) -> Optional[dict]:
+        llm = self._data.get("llm")
+        if not isinstance(llm, dict):
+            return None
+        profs = llm.get("profiles")
+        if not isinstance(profs, list) or not profs:
+            return None
+        act = llm.get("active")
+        for p in profs:
+            if isinstance(p, dict) and p.get("id") == act:
+                return p
+        first = profs[0]
+        return first if isinstance(first, dict) else None
+
+    def llm_profile(self) -> dict:
+        """当前生效的 LLM 方案（副本）；Agent / 测试连接统一从这里取。"""
+        prof = self._active_llm_profile()
+        return copy.deepcopy(prof) if isinstance(prof, dict) else {}
+
+    def llm_chain(self) -> list[dict]:
+        """当前兜底调用链：按 chain 顺序返回方案副本。
+
+        链缺失/全无效时退回 active 单套（兼容 v1.7.9 之前只存扁平字段或只有
+        active 的存量配置）；不让空链把大模型直接变成不可用。
+        """
+        llm = self._data.get("llm")
+        if not isinstance(llm, dict):
+            return []
+        profiles = {
+            p["id"]: p for p in (llm.get("profiles") or [])
+            if isinstance(p, dict) and isinstance(p.get("id"), str)
+        }
+        out: list[dict] = []
+        raw = llm.get("chain")
+        if isinstance(raw, list):
+            seen = set()
+            for pid in raw:
+                if not isinstance(pid, str):
+                    continue
+                pid = pid.strip()
+                if pid in seen or pid not in profiles:
+                    continue
+                seen.add(pid)
+                out.append(copy.deepcopy(profiles[pid]))
+        if not out:
+            prof = self._active_llm_profile()
+            if isinstance(prof, dict):
+                out = [copy.deepcopy(prof)]
+        return out
+
+    def _normalize_llm_profiles(self) -> bool:
+        """保证 profiles 非空、id 唯一、active 有效，并把 active 镜像到扁平 llm.*。"""
+        llm = self._data.get("llm")
+        if not isinstance(llm, dict):
+            return False
+        before = json.dumps(llm, sort_keys=True, ensure_ascii=False, default=str)
+        raw = llm.get("profiles")
+        profiles: list[dict] = []
+        if isinstance(raw, list):
+            seen = set()
+            for i, item in enumerate(raw):
+                if not isinstance(item, dict):
+                    continue
+                prof = self._coerce_llm_profile(item, i)
+                if prof["id"] in seen:
+                    continue
+                seen.add(prof["id"])
+                profiles.append(prof)
+                if len(profiles) >= _LLM_MAX_PROFILES:
+                    break
+        if not profiles:
+            legacy = {f: llm.get(f, _LLM_PROFILE_DEFAULTS[f]) for f in _LLM_PROFILE_FIELDS}
+            profiles = [self._coerce_llm_profile({
+                "id": "default", "name": "默认方案", **legacy}, 0)]
+        ids = {p["id"] for p in profiles}
+        chain: list[str] = []
+        raw_chain = llm.get("chain")
+        if isinstance(raw_chain, list):
+            seen_chain = set()
+            for pid in raw_chain:
+                if not isinstance(pid, str):
+                    continue
+                pid = pid.strip()
+                if pid in ids and pid not in seen_chain:
+                    seen_chain.add(pid)
+                    chain.append(pid)
+        active = str(llm.get("active") or "").strip()
+        if not chain:
+            # 旧配置没有链：只把当前 active 作为唯一顺位，不擅自启用其它档案。
+            chain = [active] if active in ids else [profiles[0]["id"]]
+        # active 是链首的旧接口别名；以 chain 顺序为准覆盖 active。
+        active = chain[0]
+        llm["profiles"] = profiles
+        llm["chain"] = chain
+        llm["active"] = active
+        act = next(p for p in profiles if p["id"] == active)
+        for f in _LLM_PROFILE_FIELDS:
+            llm[f] = act[f]
+        after = json.dumps(llm, sort_keys=True, ensure_ascii=False, default=str)
+        return before != after
+
+    def _preserve_llm_profile_secrets(self, patch: dict) -> None:
+        """profiles 是列表（整表替换）——更新前按 id 回填未改动的 api_key。
+
+        语义：缺省/**** = 保留旧值；空串 = 显式清除；其他非空串 = 写入新值。
+        不做这一步，UI 回传脱敏后的 profile 列表会把所有已存 Key 洗成 "****"。
+        """
+        lp = patch.get("llm")
+        if not isinstance(lp, dict):
+            return
+        raw = lp.get("profiles")
+        if not isinstance(raw, list):
+            return
+        existing: dict = {}
+        old_llm = self._data.get("llm")
+        if isinstance(old_llm, dict):
+            for p in old_llm.get("profiles") or []:
+                if isinstance(p, dict) and p.get("id"):
+                    existing[str(p["id"])] = p
+        out = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            item = copy.deepcopy(item)
+            pid = str(item.get("id") or "").strip()
+            old = existing.get(pid)
+            key = item.get("api_key")
+            masked = isinstance(key, str) and key.startswith("****")
+            if old is not None and (key is None or masked):
+                if "api_key" in old:
+                    item["api_key"] = old["api_key"]
+                else:
+                    item.pop("api_key", None)
+            elif masked:
+                item.pop("api_key", None)
+            out.append(item)
+        lp["profiles"] = out
+
+    def _apply_flat_llm_patch(self, lp: dict) -> None:
+        """旧单套客户端（或测试）只写扁平 llm.base_url 等时，同步进 active 方案。"""
+        llm = self._data.get("llm")
+        if not isinstance(llm, dict):
+            return
+        profs = llm.get("profiles")
+        if not isinstance(profs, list) or not profs:
+            return
+        tgt = None
+        for p in profs:
+            if isinstance(p, dict) and p.get("id") == llm.get("active"):
+                tgt = p
+                break
+        if tgt is None and isinstance(profs[0], dict):
+            tgt = profs[0]
+        if not isinstance(tgt, dict):
+            return
+        for f in _LLM_PROFILE_FIELDS:
+            if f not in lp:
+                continue
+            if f == "api_key" and not isinstance(lp.get("api_key"), str):
+                continue
+            if f in llm:
+                tgt[f] = llm[f]
+
     # ── 读写 ────────────────────────────────────────────────────
     def get(self, dotted: str, default: Any = None) -> Any:
         if dotted in self._env_overrides:            # v1.0.40：options 覆盖层（不落盘）
             return self._env_overrides[dotted]
+        if dotted.startswith("llm."):
+            parts = dotted.split(".")
+            if len(parts) == 2 and parts[1] in _LLM_PROFILE_FIELDS:
+                prof = self._active_llm_profile()
+                if isinstance(prof, dict) and parts[1] in prof:
+                    return prof[parts[1]]
         cur: Any = self._data
         for part in dotted.split("."):
             if not isinstance(cur, dict) or part not in cur:
@@ -288,8 +523,21 @@ class Settings:
             # _repair_nodes 已递归兜底，这里再挡一切手工塞进来的怪值（S9 同款思路）。
             if isinstance(c, dict) and c.get("api_key"):
                 c["api_key"] = "****"
-        if d["llm"].get("api_key"):
-            d["llm"]["api_key"] = "****"
+        llm = d.get("llm")
+        if not isinstance(llm, dict):
+            llm = {}
+            d["llm"] = llm
+        prof = self._active_llm_profile()
+        if isinstance(prof, dict):
+            for f in _LLM_PROFILE_FIELDS:
+                llm[f] = copy.deepcopy(prof.get(f, _LLM_PROFILE_DEFAULTS[f]))
+            llm["profiles"] = [copy.deepcopy(p) for p in llm.get("profiles") or []
+                               if isinstance(p, dict)]
+        if llm.get("api_key"):
+            llm["api_key"] = "****"
+        for p in llm.get("profiles") or []:
+            if isinstance(p, dict) and p.get("api_key"):
+                p["api_key"] = "****"
         # v1.1.27 项5：klar.token 是**真凭据**（nlu/klar_client.py:104/124 以
         # x-klar-token 上行远端 klar 引擎）——旧 masked() 漏了它，GET /api/settings
         # 原文回显到浏览器/前端日志。本仓纪律：只留长度+首字节（不落任何可逆片段）。
@@ -330,6 +578,37 @@ class Settings:
                 patch = {k: v for k, v in patch.items() if k not in dirty}
             self._scrub_masked(patch)
             self._drop_nonfinite(patch)
+            # v1.7.9：profiles 是列表，先校验形状（非 list 的脏值不得把整表冲成空）；
+            # 再按 id 回填脱敏/缺省的 api_key，然后合并、把扁平字段写回 active、归一化。
+            llm_patch = None
+            if isinstance(patch.get("llm"), dict):
+                llm_patch = patch["llm"]
+                if "profiles" in llm_patch and not isinstance(llm_patch.get("profiles"), list):
+                    patch = dict(patch)
+                    llm_patch = {k: v for k, v in llm_patch.items() if k != "profiles"}
+                    patch["llm"] = llm_patch
+                # v1.7.9 回退链兼容：旧客户端只写 active（没有 chain）时，把该
+                # 方案挪到链首，既有顺位依次后移；不会顺带把未上链档案加入。
+                if "active" in llm_patch and "chain" not in llm_patch:
+                    old_llm = self._data.get("llm")
+                    if not isinstance(old_llm, dict):
+                        old_llm = {}
+                    old_chain = old_llm.get("chain")
+                    if not isinstance(old_chain, list) or not old_chain:
+                        old_chain = [old_llm.get("active")] if isinstance(old_llm.get("active"), str) else []
+                    new_active = llm_patch.get("active")
+                    if isinstance(new_active, str) and new_active.strip():
+                        new_active = new_active.strip()
+                        candidates = [new_active]
+                        for pid in old_chain:
+                            pid = pid.strip() if isinstance(pid, str) else ""
+                            if pid and pid != new_active and pid not in candidates:
+                                candidates.append(pid)
+                        llm_patch = dict(llm_patch)
+                        llm_patch["chain"] = candidates
+                        patch = dict(patch)
+                        patch["llm"] = llm_patch
+                self._preserve_llm_profile_secrets(patch)
             # V-9（2026-12-19 审计）：副本上合并 + 落盘成功后才提交内存。旧形先
             # 替换 self._data 再写盘：磁盘满/只读/权限失败时 REST 返回 500 而内存
             # 已是新配置（listeners 未通知），热路径读到未保存值、重启后回退。
@@ -337,6 +616,10 @@ class Settings:
             self._data = _deep_merge(self._data, patch)
             try:
                 self._repair_nodes()      # v1.0.40：patch 也可能把节点写成非 dict
+                if (isinstance(llm_patch, dict)
+                        and not isinstance(llm_patch.get("profiles"), list)):
+                    self._apply_flat_llm_patch(llm_patch)
+                self._normalize_llm_profiles()
                 self._ensure_secrets()
                 self._write_locked()
             except Exception:
