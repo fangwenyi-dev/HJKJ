@@ -376,21 +376,24 @@ def test_llm_autosave_guards_reload_and_syncs_checkbox_from_response():
         "loadSettings 必须在请求前后检查自动保存在途状态，丢弃旧 GET 快照"
 
 
-def test_settings_tabs_only_load_once_and_engine_reuses_single_get():
+def test_settings_tabs_only_load_once_and_backend_reuses_single_get():
     js = _js()
     assert "var settingsLoaded = false;" in js
     assert "var alreadyActive = currentTab === name;" in js
     assert "if (alreadyActive) return;" in js
     assert "function loadSettingsOnce()" in js
-    assert "function ensureEngineLoaded()" in js
-    engine = js[js.index('} else if (name === "engine") {'):js.index('} else if (name === "scenes") {')]
-    assert "ensureEngineLoaded();" in engine
-    assert "refreshManager();" not in engine, "进入引擎页不得再单独 fetch 一次 /api/settings"
+    assert "function ensureBackendLoaded()" in js
+    backend = js[js.index('} else if (name === "backend") {'):js.index('} else if (name === "scenes") {')]
+    assert "ensureBackendLoaded();" in backend
+    assert "refreshManager();" not in backend, "进入后端页不得再单独 fetch 一次 /api/settings"
     assert "refreshManager(settings);" in js
+    models = js[js.index('} else if (name === "models") {'):js.index('} else if (name === "backend") {')]
+    assert "loadSettingsOnce()" in models and "loadModels()" in models
+    assert "loadSettingsOnce()" in js[js.index("function ensureBackendLoaded()"):]
     devices = js[js.index('} else if (name === "devices") {'):js.index('} else if (name === "voice") {')]
     assert "loadSettingsOnce()" in devices and "window.loadSettings()" not in devices
     assert "var rev0 = manager.settingsRev;" in js
-    # loadSettings 必须把同一份快照返回给 ensureEngineLoaded 复用，否则仍会二次 GET。
+    # loadSettings 必须把同一份快照返回给 ensureBackendLoaded 复用，否则仍会二次 GET。
     load_settings = _js_function(_html(), "loadSettings")
     assert "S = _settings;" in load_settings
     assert "return S;" in load_settings

@@ -1057,6 +1057,26 @@ _TTS_SPEED_DEFAULT = 1.25            # settings.py 出货默认（用户拍板 2
 _CONFIRM_ANN_MAX_EXTRA = 30.0        # 播报补偿封顶（防超长提示把 TTL 拉到离谱）
 _VOCAB_SYNC_S = 30.0                 # P2-17 动态词表节流
 
+# v1.7.17：裸空调开关句的本地快速澄清。fast_path 的「空调缺区域」守卫必须
+# 继续返回 None（防跨房间误开，数据集有钉子）；但直接落到 LLM 会让最常见的
+# 「打开空调」变成 10–20s 的远程往返。这里只接住**整句就是开关+裸空调**的
+# 形态，在 LLM 之前用一句本地话术问清房间，零执行、零外呼、不放宽守卫。
+_BARE_AC_ZH_RE = re.compile(
+    r"^(?:请|麻烦|帮我|请帮我)?(?:"
+    r"(?:打开|开启|启动|关闭|关掉|停止|停|开|关)(?:一下|下)?(?:空调|空調|冷气|暖气|ac)"
+    r"|(?:把|将)?(?:空调|空調|冷气|暖气|ac)(?:打开|开启|启动|关闭|关掉|停止|停|开|关)(?:一下|下)?"
+    r")(?:吧|啊|呀|了)?$",
+    re.IGNORECASE,
+)
+_BARE_AC_EN_RE = re.compile(
+    r"^(?:please\s+)?(?:"
+    r"(?:turn\s+(?:on|off)|switch\s+(?:on|off)|(?:power\s+)?(?:on|off))"
+    r"\s+(?:the\s+)?(?:ac|air\s*conditioner)"
+    r"|(?:turn|switch)\s+(?:the\s+)?(?:ac|air\s*conditioner)\s+(?:on|off)"
+    r")(?:\s+please)?$",
+    re.IGNORECASE,
+)
+
 # P2-13 风险意图：解锁（含 D7 反转形态 TurnDeviceOff×锁）与删除族。
 # v1.1.27：同族锁动作一并入闸——上锁同样是不可逆的门禁动作（此前只认 HassUnlock，
 # 「锁上大门」无确认环直拔门锁）。HassTurnOn×lock 仍不在闸内（D7 语义下那是"上锁"
@@ -1672,6 +1692,13 @@ class Pipeline:
         if ans:
             self._remember_turn(origin, text, ans)   # 查询轮也进 LLM 历史，防跨轮失忆
             return Reply(ans, "query", True, [f"query:{text}"])
+        # ⑤c 裸空调开关的本地澄清：守卫放行到 LLM 前，先用可用空调清单问清
+        # 房间。fast_path 的缺区域 MISS 保持原样（安全红线不在这里放宽），
+        # 只是不再把一句 5 字口令交给远程模型。仅接整句裸空调开关，带任何
+        # 区域/型号限定或其他句式都不命中。
+        bare_ac = self._bare_ac_clarify(text)
+        if bare_ac is not None:
+            return bare_ac
         # ⑥ LLM
         if self.agent and self.agent.enabled:
             llm = await self._llm(text, origin, on_sentence)
@@ -1898,6 +1925,77 @@ class Pipeline:
         reply = Reply("".join(parts), "llm", streamed=streamed)
         self._remember_turn(origin, text, reply.text)
         return reply
+
+    def _bare_ac_clarify(self, text: str) -> Optional[Reply]:
+        """把「打开/关闭裸空调」挡在 LLM 之前，用本机清单快速问清房间。
+
+        数据依据（2026-12-29 实测）：STT 1.62s、TTS 0.24s，而裸空调句落到
+        远程 LLM 的漏斗是均值 9.6s / 最高 19.9s；用户最常见的开关句因此
+        体感极慢。本函数只做**本地澄清**：不产计划、不调用 executor、不改
+        fast_path 的「空调缺区域」MISS 语义；带区域/型号的句子由既有车道
+        正常处理，不会走到这里。拿不到空调清单时也如实本地回答，绝不外呼。
+        """
+        raw = _strip_punct(text or "")
+        if not raw or not (_BARE_AC_ZH_RE.match(raw) or _BARE_AC_EN_RE.match(raw)):
+            return None
+        available: list[tuple[str, str]] = []
+        all_ents: list[tuple[str, str]] = []
+        try:
+            states = getattr(self.ha, "_states", None) or {}
+            for eid, ent in states.items():
+                if not str(eid).startswith("climate."):
+                    continue
+                attrs = (ent or {}).get("attributes") or {}
+                fn = re.sub(r"\s+", " ", str(attrs.get("friendly_name") or eid)).strip()
+                state = str((ent or {}).get("state") or "").strip().lower()
+                all_ents.append((eid, fn))
+                if state not in ("unavailable", "unknown"):
+                    available.append((eid, fn))
+        except Exception:  # noqa: BLE001 —— 清单故障只能降级话术，不得外呼
+            available, all_ents = [], []
+        if not all_ents:
+            say = "没有找到可控制的空调设备，请先在 Home Assistant 里确认空调实体。"
+        elif not available:
+            say = "空调设备当前都不可用，请先在 Home Assistant 里检查空调实体。"
+        else:
+            # 优先用 HA 区域名（"办公室"）而不是集成生成的实体友好名
+            # （"办公室空调  空调"/"办公室 All Thermostats"）：真实家庭同时
+            # 存在实际空调与 dashboard 聚合实体，按区域去重后不会把聚合体
+            # 当成另一台可选空调；没有区域映射时才退回友好名。
+            areas = getattr(self.ha, "_areas", None) or {}
+            eareas = getattr(self.ha, "_entity_area", None) or {}
+            labels: list[str] = []
+            for eid, fn in available:
+                label = ""
+                try:
+                    aid = eareas.get(eid)
+                    label = str(areas.get(aid) or "").strip() if aid else ""
+                except Exception:  # noqa: BLE001 —— 地图故障回落设备名
+                    label = ""
+                if not label:
+                    label = fn
+                if label and label not in labels:
+                    labels.append(label)
+            if not labels:
+                labels = [fn for _eid, fn in available]
+            first = labels[0] if labels else "办公室"
+            example = first if "空调" in first else first + "空调"
+            if len(available) == 1 and len(labels) == 1:
+                say = (f"家里只有一台空调，在「{first}」。"
+                       f"请说「打开{example}」或「关闭{example}」。")
+            elif len(labels) == 1:
+                say = (f"家里的 {len(available)} 台空调都在「{first}」。"
+                       f"请说清是哪一台，比如「打开{example}」。")
+            else:
+                shown = "、".join(labels[:5])
+                if len(labels) > 5:
+                    say = (f"家里有 {len(labels)} 个区域可控制空调（{shown} 等）。"
+                           f"请带房间名再说一次，比如「打开{example}」。")
+                else:
+                    say = (f"家里可选的空调：{shown}。"
+                           f"请说要哪一间，比如「打开{example}」。")
+        return Reply(say, "clarify", ok=False,
+                     trace=["裸空调缺区域:本地清单澄清(跳过LLM)"])
 
     # ── 语音创建（v1.0.30 零 LLM，060401 收编优化）────────────────
     # 旧架构这两句式的解析归 LLM function calling（custom_llm_api 时代）；

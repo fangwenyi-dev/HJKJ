@@ -17,9 +17,9 @@
 <meta name="theme-color" content="#071426">
 <title>慧尖语音 · 管理后台</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/huijian.css?v=1.7.16">
-<link rel="stylesheet" href="css/voice.css?v=1.7.16">
-<link rel="stylesheet" href="css/v2.css?v=1.7.16">
+<link rel="stylesheet" href="css/huijian.css?v=1.7.17">
+<link rel="stylesheet" href="css/voice.css?v=1.7.17">
+<link rel="stylesheet" href="css/v2.css?v=1.7.17">
 </head>
 <body>
 <!-- 「星辰大海」背景层（与网关加载项同一设计标准/同一固定种子＝同一片天）：
@@ -68,7 +68,8 @@
 <nav class="top-tabs v2-top-tabs" role="tablist" aria-label="语音加载项主导航">
   <button class="top-tab" type="button" role="tab" data-v2-tab="overview" aria-selected="true">概览</button>
   <button class="top-tab" type="button" role="tab" data-v2-tab="voice" aria-selected="false">手机语音</button>
-  <button class="top-tab" type="button" role="tab" data-v2-tab="engine" aria-selected="false">模型与后端</button>
+  <button class="top-tab" type="button" role="tab" data-v2-tab="models" aria-selected="false">语音模型</button>
+  <button class="top-tab" type="button" role="tab" data-v2-tab="backend" aria-selected="false">大模型后端</button>
   <button class="top-tab" type="button" role="tab" data-v2-tab="scenes" aria-selected="false">场景与自动化</button>
   <button class="top-tab" type="button" role="tab" data-v2-tab="devices" aria-selected="false">设备与设置</button>
 </nav>
@@ -110,7 +111,7 @@
     <div class="hint">端口：WS :8000（小智协议三通道）· 管理 :8002（仅本机）· Ingress :8001</div>
   </div>
   <div class="card"><h3>模型就绪度</h3><div id="modelPills" class="grid">–</div>
-    <div class="hint">未就绪时到「模型」页手动触发下载，或将解包目录投放到 /data/models/import/。</div>
+    <div class="hint">未就绪时到「语音模型」页手动触发下载，或将解包目录投放到 /data/models/import/。</div>
   </div>
   <div class="card"><h3>最近识别（点「调试」页做干跑；此处为统计）</h3>
     <div class="hint" id="rtip">运行时长、会话数见上方服务卡片。</div>
@@ -140,7 +141,7 @@
       <div class="v2-native-actions">
         <a class="v2-btn primary" id="nativeAssistTabLink" data-native-assist
            href="homeassistant://navigate/?conversation=1" target="_top" hidden>打开 HA 语音助手</a>
-        <button class="v2-btn ghost" type="button" data-v2-goto="engine">去模型与后端</button>
+        <button class="v2-btn ghost" type="button" data-v2-goto="models">去语音模型</button>
       </div>
       <p class="hint v2-native-launch-hint" data-native-assist-note hidden>在 Home Assistant 页面内会直接打开自带的语音助手；官方 App 内会唤起原生 Assist。网页版麦克风需要 HTTPS；HTTP 下请使用官方 App 或键盘输入。</p>
     </article>
@@ -176,10 +177,10 @@
 <!-- ══ 设置 ══ -->
 <section id="tab-settings">
   <div class="v2-page-lead">
-    <p class="v2-kicker">引擎</p>
-    <h2>模型与后端</h2>
-    <p>语音识别、语音合成与本地理解可切换引擎；大模型只在本地规则未命中时兜底。</p>
-    <p class="v2-save-lead">大模型开关改动即<strong>自动保存</strong>；其它字段点底部常驻的「保存设置」。</p>
+    <p class="v2-kicker">本地引擎</p>
+    <h2>语音模型</h2>
+    <p>语音识别、语音合成与本地理解都在本页；模型包下载、热操作和调试也在这里。大模型兜底与多后端档案已移到「大模型后端」页。</p>
+    <p class="v2-save-lead">本页字段改完点底部常驻的「保存设置」；模型包在下方下载。</p>
   </div>
   <div class="card" id="cardStt"><h3>语音识别（STT）</h3>
     <div class="hj-row">
@@ -207,7 +208,7 @@
       <div class="hint" id="stt_cloud_rate_hint">0＝按后端模型表自动带率（只容 8k 的电话档模型自动降到 8000，其余保持 16000 不转）；填非 0 值＝显式覆盖。此处只改**送出去的音频率**（真重采样），不会把该值当字段发给端点——百炼/OpenAI 兼容的 `/audio/transcriptions` 没有这个参数。</div>
       <label class="hj-field">API Key（显示为 **** 即未变更；输入新值才覆盖）</label><input id="stt_cloud_key" type="password">
     </div>
-    <div class="hint">默认引擎本地优先；云端失败自动回落本地（日志可见）。本地模型切换保存后自动生效（未装的模型自动下载，约 1 分钟内换绑，进行中的会话不受影响；进度见「模型」页）。</div>
+    <div class="hint">默认引擎本地优先；云端失败自动回落本地（日志可见）。本地模型切换保存后自动生效（未装的模型自动下载，约 1 分钟内换绑，进行中的会话不受影响；进度见「语音模型」页）。</div>
   </div>
 
   <div class="card" id="cardTts"><h3>语音合成（TTS）</h3>
@@ -282,6 +283,28 @@
     <div class="hj-row"><div><label><input id="music_wait" type="checkbox" style="width:auto"> 点歌后提示"可能要等一小会儿"<span class="label-detail">（慧尖卫星整曲下载形态的首音预期管理；第三方秒开音箱可关）</span></label></div></div>
   </div>
 
+  <div class="card" id="cardSecurity"><h3>安全与省电</h3>
+    <div class="hj-row">
+      <div><label><input id="req_token" type="checkbox" style="width:auto"> 设备连接强制校验 token<span class="label-detail">（默认关=局域网免配直连）</span></label></div>
+      <div style="flex:0 1 180px"><label class="hj-field">空闲 N 分钟卸载模型（0=常驻）</label><input id="unload" type="number" min="0"></div>
+    </div>
+    <div id="unloadEnvHint" class="hint" style="display:none;color:#e6a23c;margin-top:6px"></div>
+    <label class="hj-field">兜底话术（未理解时播报）</label><input id="fallback">
+    <div class="hint" style="margin-top:10px">
+      <button class="act" id="saveBtn">保存设置</button>
+      <span id="saveMsg" class="mut"></span>
+    </div>
+  </div>
+</section>
+
+<!-- ══ 大模型后端（LLM 档案与 ICL；与本地语音模型拆成独立页签）══ -->
+<section id="tab-backend">
+  <div class="v2-page-lead">
+    <p class="v2-kicker">云端兜底</p>
+    <h2>大模型后端</h2>
+    <p>只负责本地理解未命中时的语言模型兜底。这里配置启用开关、多后端档案、调用链与 ICL；本地语音模型在「语音模型」页。</p>
+    <p class="v2-save-lead">大模型开关改动即<strong>自动保存</strong>；旧版单套字段改完点底部常驻的「保存设置」，多后端档案请点「保存档案」。</p>
+  </div>
   <div class="card" id="cardLlmLegacy"><h3>大模型兜底（LLM，默认关闭）</h3>
     <div class="hj-row">
       <div><label><input id="llm_enabled" type="checkbox" style="width:auto" data-v2-autosave="llm"> 启用<span class="label-detail">（只做兜底：本地理解命中就不经过大模型；场景/自动化本地句无需大模型）</span></label></div>
@@ -300,19 +323,6 @@
     </div>
     <div class="hint">启用后可通过受控工具面下发设备指令（场景/自动化写默认禁）。</div>
     <div class="v2-autosave-note">以上四个开关勾选或取消后<strong>立即生效并自动保存</strong>；失败会恢复原状态并提示。其它输入框改完请点页面底部的「保存设置」。</div>
-  </div>
-
-  <div class="card" id="cardSecurity"><h3>安全与省电</h3>
-    <div class="hj-row">
-      <div><label><input id="req_token" type="checkbox" style="width:auto"> 设备连接强制校验 token<span class="label-detail">（默认关=局域网免配直连）</span></label></div>
-      <div style="flex:0 1 180px"><label class="hj-field">空闲 N 分钟卸载模型（0=常驻）</label><input id="unload" type="number" min="0"></div>
-    </div>
-    <div id="unloadEnvHint" class="hint" style="display:none;color:#e6a23c;margin-top:6px"></div>
-    <label class="hj-field">兜底话术（未理解时播报）</label><input id="fallback">
-    <div class="hint" style="margin-top:10px">
-      <button class="act" id="saveBtn">保存设置</button>
-      <span id="saveMsg" class="mut"></span>
-    </div>
   </div>
 </section>
 
@@ -443,7 +453,7 @@
 
 <script>
 "use strict";
-const CURRENT_VERSION = "1.7.16";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
+const CURRENT_VERSION = "1.7.17";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
 // 音色表 = kokoro-multi-lang-v1_1 官方 103 sid 全表（k2-fsa docs sid 表实证；
 // 标注=对用户上传试听样本的 CAM++ 声纹溯源榜：v1_1 不含晓晓/云扬，
 // sid18=zf_026 女声最似晓晓(0.454 全场最近)，sid81=zm_055 最似云扬）
@@ -1449,8 +1459,8 @@ $("#regenBtn").onclick = async ()=>{
   try { await post("/api/token/regenerate",{}); toast("已重置"); loadEndpoints(); } catch(e){ toast(e.message); }
 };
 </script>
-<script src="js/starsky.js?v=1.7.16"></script>
-<script src="js/native-assist.js?v=1.7.16"></script>
-<script src="js/v2.js?v=1.7.16"></script>
+<script src="js/starsky.js?v=1.7.17"></script>
+<script src="js/native-assist.js?v=1.7.17"></script>
+<script src="js/v2.js?v=1.7.17"></script>
 </body>
 </html>

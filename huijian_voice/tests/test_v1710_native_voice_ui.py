@@ -7,7 +7,7 @@
    HA 自带/原生 Assist 或键盘，不做录音文件回退）；
 2. 大模型四个全局开关改即改即存，并在引擎页保留常驻保存条，修复旧保存
    按钮被移到「设备与设置」导致用户勾选后误以为已保存的根因；
-3. 手机端五入口变成固定底部导航，保存条固定在导航上方，内容不被遮挡。
+3. 手机端六个入口保持顶部横向滚动；保存条固定在底部，内容不被遮挡。
 """
 import re
 from pathlib import Path
@@ -41,20 +41,20 @@ def test_head_drops_deleted_pwa_manifest_and_apple_icon_references():
     assert not (WWW / "manifest.json").exists()
 
 
-def test_five_lora_text_tabs_and_voice_is_first_class():
+def test_six_lora_text_tabs_and_voice_is_first_class():
     html = _read("index.html")
     nav = _nav(html)
-    assert nav.count('role="tab"') == 5
+    assert nav.count('role="tab"') == 6
     assert 'role="tablist"' in nav
-    assert 'href="./"' not in nav, "管理页只保留这五个内部入口"
+    assert 'href="./"' not in nav, "管理页只保留这六个内部入口"
     assert re.findall(r'data-v2-tab="([^"]+)"', nav) == [
-        "overview", "voice", "engine", "scenes", "devices",
+        "overview", "voice", "models", "backend", "scenes", "devices",
     ]
     # LoRa 同款：纯文字页签，不在页签里塞图标/短标签第二套字。
     assert 'class="nav-ico"' not in nav
     assert 'tab-label-short' not in nav
     assert re.findall(r'>([^<>]+)</button>', nav) == [
-        "概览", "手机语音", "模型与后端", "场景与自动化", "设备与设置",
+        "概览", "手机语音", "语音模型", "大模型后端", "场景与自动化", "设备与设置",
     ]
     assert '<section id="tab-voice"' in html
 
@@ -79,17 +79,19 @@ def test_voice_page_opens_ha_assist_directly_and_keeps_web_voice():
     assert "getUserMedia" not in voice and "holdMic" not in voice
 
 
-def test_overview_has_phone_voice_entry_and_voice_page_links_to_engine():
+def test_overview_has_phone_voice_entry_and_voice_page_links_to_models():
     html = _read("index.html")
     overview = _section(html, "tab-status")
     voice = _section(html, "tab-voice")
     assert 'id="nativeAssistHeroLink"' in overview and "data-native-assist" in overview
     assert 'href="assistant.html"' in overview
     assert "直接打开 HA 语音助手" in overview
-    assert 'data-v2-goto="engine"' in voice
+    assert 'data-v2-goto="models"' in voice
 
     js = _read("js", "v2.js")
     assert 'voice: ["tab-voice"]' in js
+    assert 'models: ["tab-settings", "tab-models", "tab-debug"]' in js
+    assert 'backend: ["tab-backend"]' in js
     assert "voice: \"voice\"" in js and "mobile: \"voice\"" in js
     assert 'document.body.setAttribute("data-v2-top-tab", name);' in js
     assert 'closest("[data-v2-goto]")' in js
@@ -117,26 +119,36 @@ def test_llm_toggles_autosave_immediately_and_roll_back_on_failure():
     assert "initLlmAutoSave();" in js
     assert "input.checked = !desired" in js, "自动保存失败必须回滚勾选"
     assert '已自动保存：' in js and '已恢复原状态' in js
-    assert "settings.insertBefore(legacyCard" in js, "大模型总开关应先于 STT/TTS/NLU 展示"
+    assert "settings.insertBefore(legacyCard" not in js
+    assert 'var insertAfter = legacyCard;' in js, "档案与 ICL 应紧跟大模型兜底卡片"
+    assert 'insertAfter.parentNode.insertBefore(card, insertAfter.nextSibling);' in js
+    backend_section = _section(html, "tab-backend")
+    assert 'id="cardLlmLegacy"' in backend_section and 'id="llm_enabled"' in backend_section
+    assert 'id="cardLlmLegacy"' not in _section(html, "tab-settings"), \
+        "大模型开关和 STT/TTS/NLU 已拆成两个页签"
 
     llm_card = html[html.index('id="llm_enabled"'):]
     llm_card = llm_card[:llm_card.index("</section>")]
     assert "立即生效并自动保存" in llm_card
-    lead = html[html.index('<section id="tab-settings"'):]
+    lead = html[html.index('<section id="tab-backend"'):]
     lead = lead[:lead.index("</div>")]
     assert "改动即" in lead and "自动保存" in lead
     assert "常驻的「保存设置」" in lead
 
 
-def test_engine_save_bar_is_fixed_and_always_visible_on_engine_tab():
+def test_save_bar_is_fixed_and_visible_on_models_and_backend_tabs():
     css = _read("css", "v2.css")
     js = _read("js", "v2.js")
-    assert 'body[data-v2-top-tab="engine"] .v2-engine-save { display: flex; }' in css
+    assert 'body[data-v2-top-tab="models"] .v2-engine-save,' in css
+    assert 'body[data-v2-top-tab="backend"] .v2-engine-save { display: flex; }' in css
     head = css[css.index(".v2-engine-save {"):css.index("}", css.index(".v2-engine-save {"))]
     assert "position: fixed;" in head and "display: none;" in head
     assert "z-index: 60;" in head
-    assert "body[data-v2-top-tab=\"engine\"] .page { padding-bottom: 96px; }" in css
+    assert "body[data-v2-top-tab=\"models\"] .page," in css
+    assert "body[data-v2-top-tab=\"backend\"] .page { padding-bottom: 96px; }" in css
     assert 'id="v2EngineSave"' in js
+    assert '(document.querySelector(".page") || settings).appendChild(saveBar);' in js, \
+        "保存条不在隐藏的 section 里，拆页后两页都能看到"
 
 
 def test_lora_header_top_tabs_and_responsive_card_spacing():
@@ -167,7 +179,8 @@ def test_lora_header_top_tabs_and_responsive_card_spacing():
     # 只有保存条固定在底部；toast 避让条。
     assert ".v2-engine-save {" in css
     assert "position: fixed;" in css[css.index(".v2-engine-save {"):css.index("}", css.index(".v2-engine-save {"))]
-    assert 'body[data-v2-top-tab="engine"] #toast {' in media
+    assert 'body[data-v2-top-tab="models"] #toast,' in media
+    assert 'body[data-v2-top-tab="backend"] #toast {' in media
     assert "bottom: calc(84px + env(safe-area-inset-bottom, 0px));" in media
     assert "#toast { bottom: calc(20px + env(safe-area-inset-bottom, 0px));" in media
     assert "input:not([type]), select, textarea { font-size: 16px; min-height: 44px; }" in media

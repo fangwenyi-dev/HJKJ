@@ -1,11 +1,12 @@
 (function () {
     "use strict";
 
-    // ── 5 个页签把原来的 7 个区段收拢；手机端由 CSS 固定为底部导航 ──
+    // ── 6 个页签把原来的 7 个区段收拢；大模型与本地语音模型分成两页 ──
     var TOP_GROUPS = {
         overview: ["tab-status"],
         voice: ["tab-voice"],
-        engine: ["tab-settings", "tab-models", "tab-debug"],
+        models: ["tab-settings", "tab-models", "tab-debug"],
+        backend: ["tab-backend"],
         scenes: ["tab-scenes"],
         devices: ["tab-ota", "tab-pair", "tab-system"]
     };
@@ -30,15 +31,20 @@
     function resolveInitialTab() {
         try {
             var q = new URLSearchParams(window.location.search || "").get("tab");
-            if (q && TOP_GROUPS[q]) return q;
-            var hash = String(window.location.hash || "").replace(/^#/, "");
             var aliases = {
                 overview: "overview", status: "overview",
                 voice: "voice", native: "voice", mobile: "voice",
-                engine: "engine", settings: "engine", models: "engine", debug: "engine",
+                // 旧的 ?tab=engine / #engine 书签平移到拆分后的「语音模型」；
+                // 想直达大模型后端用 ?tab=backend 或 #backend。不能丢掉旧链接。
+                engine: "models", settings: "models", model: "models",
+                models: "models", debug: "models",
+                backend: "backend", llm: "backend",
                 scenes: "scenes",
                 devices: "devices", ota: "devices", pair: "devices", system: "devices"
             };
+            if (q && TOP_GROUPS[q]) return q;
+            if (q && aliases[q]) return aliases[q];
+            var hash = String(window.location.hash || "").replace(/^#/, "");
             if (aliases[hash]) return aliases[hash];
         } catch (error) { /* 老浏览器/异常 URL 结构：回到默认页签 */ }
         return "overview";
@@ -107,9 +113,13 @@
         if (alreadyActive) return;
         if (name === "overview") {
             if (typeof window.refreshStatus === "function") window.refreshStatus();
-        } else if (name === "engine") {
-            ensureEngineLoaded();
+        } else if (name === "models") {
+            loadSettingsOnce().catch(function (e) {
+                toast("读取设置失败：" + (e && e.message ? e.message : "请稍后重试"));
+            });
             if (typeof window.loadModels === "function") window.loadModels();
+        } else if (name === "backend") {
+            ensureBackendLoaded();
         } else if (name === "scenes") {
             if (typeof window.loadScenes === "function") window.loadScenes();
             if (typeof window.loadAutomations === "function") window.loadAutomations();
@@ -124,14 +134,14 @@
         }
     }
 
-    function ensureEngineLoaded() {
+    function ensureBackendLoaded() {
         if (!managerEl()) return;
         if (manager.loaded && settingsLoaded) return;
         var rev0 = manager.settingsRev;
         loadSettingsOnce().then(function (settings) {
             if (manager.settingsRev !== rev0) return;   // 载入期间用户已开始编辑，丢弃旧快照
             if (settings) {
-                // 复用 loadSettings 的同一份 settings，避免进入引擎页发两次 GET。
+                // 复用 loadSettings 的同一份 settings，避免进入后端页发两次 GET。
                 refreshManager(settings);
             } else if (!manager.loaded) {
                 refreshManager();
@@ -197,9 +207,10 @@
         }
 
         // 旧单套 LLM 字段保留（脚本/测试仍依赖这些 ID），但在视觉上收进折叠层。
-        var legacyCard = cards.find(function (card) {
-            return !!card.querySelector("#llm_enabled");
-        });
+        // 卡片本体已在「大模型后端」页，这里只折叠字段，不再跨页搬动卡片。
+        var legacyCard = document.getElementById("cardLlmLegacy")
+            || (document.getElementById("llm_enabled")
+                && document.getElementById("llm_enabled").closest(".card"));
         if (legacyCard) {
             var baseRow = document.getElementById("llm_base") && document.getElementById("llm_base").closest(".hj-row");
             var presetRow = document.getElementById("llm_preset") && document.getElementById("llm_preset").closest(".hj-row");
@@ -216,10 +227,6 @@
                 if (presetHint) details.appendChild(presetHint);
                 details.appendChild(baseRow);
             }
-            // 用户最容易把“启用大模型”当成保存失败：先把总开关和多后端档案
-            // 提到页首，再在其后展示 STT/TTS/NLU。ID 与旧保存逻辑完全不动。
-            var lead = settings.querySelector(":scope > .v2-page-lead");
-            settings.insertBefore(legacyCard, lead ? lead.nextSibling : settings.firstChild);
         }
     }
 
@@ -335,8 +342,9 @@
     function buildManager() {
         if (el("v2LlmManager")) return;
         var legacyCard = document.getElementById("llm_enabled") && document.getElementById("llm_enabled").closest(".card");
+        var backend = document.getElementById("tab-backend");
         var settings = document.getElementById("tab-settings");
-        if (!legacyCard || !settings) return;
+        if (!legacyCard || !(backend || settings)) return;
         var card = document.createElement("div");
         card.className = "card v2-llm-mgr";
         card.id = "v2LlmManager";
@@ -397,14 +405,17 @@
             '  </div>',
             '</details>'
         ].join("\n");
-        var nluCard = el("cardNlu");
-        var insertAfter = nluCard || legacyCard;
+        // 档案与 ICL 只放在「大模型后端」：紧接大模型兜底卡片，模型页不再
+        // 承载这块长内容。旧 DOM 兼容回落到设置区（无 tab-backend 时）。
+        var insertAfter = legacyCard;
         insertAfter.parentNode.insertBefore(card, insertAfter.nextSibling);
 
         var saveBar = document.createElement("div");
         saveBar.className = "v2-engine-save";
-        saveBar.innerHTML = '<button type="button" class="v2-btn primary" id="v2EngineSave">保存设置</button><span class="v2-hint">启用、流式等开关已即时保存；其它输入框、下拉框改完点这里保存（后端档案请点“保存档案”）</span>';
-        settings.appendChild(saveBar);
+        saveBar.innerHTML = '<button type="button" class="v2-btn primary" id="v2EngineSave">保存设置</button><span class="v2-hint">本页字段改完点这里保存；大模型开关改动即自动保存，后端档案请点“保存档案”</span>';
+        // 保存条挂在 .page 而不是某个被隐藏的 section：拆页后它要同时在
+        // 「语音模型」与「大模型后端」上固定可见，且仍驱动同一份保存。
+        (document.querySelector(".page") || settings).appendChild(saveBar);
 
         // 添加后端弹窗（静态预设；选完只创建草稿，真正落盘由“保存档案”完成）
         var modal = document.createElement("div");

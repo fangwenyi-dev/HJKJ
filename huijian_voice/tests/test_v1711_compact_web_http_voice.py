@@ -19,7 +19,7 @@ def _read(*parts: str) -> str:
     return (WWW.joinpath(*parts)).read_text(encoding="utf-8")
 
 
-def test_engine_uses_responsive_two_three_column_card_grid():
+def test_models_and_backend_use_responsive_two_three_column_card_grid():
     html = _read("index.html")
     css = _read("css", "v2.css")
     js = _read("js", "v2.js")
@@ -31,14 +31,15 @@ def test_engine_uses_responsive_two_three_column_card_grid():
     assert "@media (min-width: 1100px)" in css
     assert "grid-template-columns: repeat(3, minmax(0, 1fr));" in css
     assert ".page { max-width: 1800px; padding: 18px 30px 48px; }" in css
-    assert "#tab-settings.on > #v2LlmManager { grid-column: span 2; }" in css
+    assert "#tab-backend.on > #cardLlmLegacy," in css
+    assert "#tab-backend.on > #v2LlmManager { grid-column: 1 / -1; }" in css
     assert "#tab-models.on > #cardModelPackages { grid-column: span 2; }" in css
     assert "#tab-status.on > .v2-hero-voice { grid-column: 1 / -1; }" in css
-    # 多后端档案必须在 NLU 之后插入 DOM，三列时才能与 NLU 同排、两列时整行留下。
-    assert 'var nluCard = el("cardNlu");' in js
-    assert "var insertAfter = nluCard || legacyCard;" in js
+    # 多后端档案只在「大模型后端」页，紧接大模型兜底卡；模型页不再承载它。
+    assert '<section id="tab-backend"' in html
+    assert 'var insertAfter = legacyCard;' in js
     assert "insertAfter.parentNode.insertBefore(card, insertAfter.nextSibling);" in js
-    assert "settings.insertBefore(legacyCard" in js
+    assert "settings.insertBefore(legacyCard" not in js
     # 模型档案内部两列在 760px 以下才塌成一列（宽屏 2/3 宽仍保持两列）。
     mobile = css[css.index("@media (max-width: 760px)"):]
     assert ".v2-llm-layout { grid-template-columns: 1fr; }" in mobile

@@ -664,3 +664,91 @@ def test_create_automation_area_without_tail_char_inherits():
     p = [x for x in ex.calls if x.intent == "HassCreateAutomation"][-1]
     tgt = p.args["actions"][0]["params"]["target"][0]
     assert tgt["area"] == "阳台", tgt
+
+
+# ── v1.7.17：裸空调开关的本地快速澄清（不再落入远程 LLM）──────────────
+def _ha_with_climates(names):
+    ha = FakeHAWithAreas()
+    ha._states = {
+        f"climate.ac_{i}": {
+            "entity_id": f"climate.ac_{i}",
+            "state": "off",
+            "attributes": {"friendly_name": name},
+        }
+        for i, name in enumerate(names)
+    }
+    return ha
+
+
+def test_bare_ac_power_clarifies_locally_and_never_calls_llm():
+    """实测根因：裸空调句进 LLM 均值 9.6s/最高 19.9s。守卫的 MISS 不改，
+    但 LLM 之前必须用本地空调清单问清房间：零执行、零外呼、列表可读。"""
+    for text in ("开空调", "打开空调", "关闭空调", "关空调",
+                 "把空调打开", "空调关掉", "打开空调吧",
+                 "turn off the ac"):
+        ex, ag = Recorder(), FakeAgent()
+        ha = _ha_with_climates(["办公室空调", "会议室空调"])
+        r = _casc(_pipe(executor=ex, agent=ag, ha=ha), text)
+        assert r.source == "clarify" and not r.ok, (text, r.source, r.text)
+        assert ag.calls == 0, f"{text!r} 仍调用 LLM"
+        assert ex.calls == [], f"{text!r} 不得执行任何设备动作"
+        assert "办公室空调" in r.text and "会议室空调" in r.text, r.text
+        assert "跳过LLM" in " ".join(r.trace), r.trace
+
+
+def test_bare_ac_clarify_lists_single_or_missing_climate_honestly():
+    ex, ag = Recorder(), FakeAgent()
+    ha = _ha_with_climates(["办公室空调"])
+    r = _casc(_pipe(executor=ex, agent=ag, ha=ha), "打开空调")
+    assert r.source == "clarify" and "只有一台空调" in r.text and r.text.count("办公室空调") >= 2
+    assert ag.calls == 0 and ex.calls == []
+
+    ex, ag = Recorder(), FakeAgent()
+    r = _casc(_pipe(executor=ex, agent=ag, ha=_ha_with_climates([])), "关闭空调")
+    assert r.source == "clarify" and "没有找到可控制的空调设备" in r.text
+    assert ag.calls == 0 and ex.calls == []
+
+
+def test_bare_ac_clarify_only_accepts_bare_power_imperatives():
+    """带区域/机型限定、参数设定、查询、复合/自动化改写句都不得误吃。"""
+    pipe = _pipe(agent=FakeAgent(), ha=_ha_with_climates(["办公室空调"]))
+    for text in (
+        "打开客厅空调", "关闭办公室的空调", "打开中央空调",
+        "把空调调成制冷", "空调调到26度", "空调多少度",
+        "把自动化1的动作改成打开空调", "打开空调然后打开灯",
+        "今天适合开空调吗", "打开空调并关闭灯",
+    ):
+        assert pipe._bare_ac_clarify(text) is None, text
+
+
+def test_bare_ac_clarify_prefers_areas_and_ignores_dashboard_aggregates():
+    """真实 HA 同时有实际空调与 dashboard 聚合实体（All Thermostats）。
+    有区域映射时只报区域并去重：不能把聚合体当另一台可选空调，也不能
+    把实体名里的重复“空调”念给用户。"""
+    ha = _ha_with_climates(["办公室空调  空调", "会议室空调  空调"])
+    ha._states["climate.agg_office"] = {
+        "entity_id": "climate.agg_office", "state": "unavailable",
+        "attributes": {"friendly_name": "办公室 All Thermostats"},
+    }
+    ha._states["climate.agg_meeting"] = {
+        "entity_id": "climate.agg_meeting", "state": "unavailable",
+        "attributes": {"friendly_name": "会议室 All Thermostats"},
+    }
+    ha._areas = {"a1": "办公室", "a2": "会议室"}
+    ha._entity_area = {
+        "climate.ac_0": "a1", "climate.ac_1": "a2",
+        "climate.agg_office": "a1", "climate.agg_meeting": "a2",
+    }
+    r = _pipe(agent=FakeAgent(), ha=ha)._bare_ac_clarify("打开空调")
+    assert r is not None and r.source == "clarify"
+    assert "办公室" in r.text and "会议室" in r.text, r.text
+    assert "All Thermostats" not in r.text and "空调  空调" not in r.text, r.text
+
+
+def test_bare_ac_clarify_reports_all_unavailable_instead_of_sending_llm():
+    ha = _ha_with_climates(["办公室空调"])
+    ha._states["climate.ac_0"]["state"] = "unavailable"
+    ag = FakeAgent()
+    r = _casc(_pipe(agent=ag, ha=ha), "打开空调")
+    assert r.source == "clarify" and "当前都不可用" in r.text, r.text
+    assert ag.calls == 0

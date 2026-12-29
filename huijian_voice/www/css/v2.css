@@ -700,10 +700,13 @@ textarea.v2-input { min-height: 112px; resize: vertical; line-height: 1.65; }
     -webkit-backdrop-filter: var(--glass-blur);
     backdrop-filter: var(--glass-blur);
 }
-body[data-v2-top-tab="engine"] .v2-engine-save { display: flex; }
+body[data-v2-top-tab="models"] .v2-engine-save,
+body[data-v2-top-tab="backend"] .v2-engine-save { display: flex; }
 .v2-engine-save .v2-hint { flex: 1 1 240px; margin: 0; }
-body[data-v2-top-tab="engine"] .page { padding-bottom: 96px; }
-body[data-v2-top-tab="engine"] #toast { bottom: 96px; }
+body[data-v2-top-tab="models"] .page,
+body[data-v2-top-tab="backend"] .page { padding-bottom: 96px; }
+body[data-v2-top-tab="models"] #toast,
+body[data-v2-top-tab="backend"] #toast { bottom: 96px; }
 
 /* 添加后端 */
 .v2-modal-backdrop {
@@ -763,29 +766,35 @@ body[data-v2-top-tab="engine"] #toast { bottom: 96px; }
 .v2-modal-note { margin: 14px 0 0; padding: 11px 12px; border: 1px solid rgba(56, 189, 248, .14); border-radius: 12px; background: rgba(56, 189, 248, .065); color: var(--text-secondary); font-size: 12px; line-height: 1.65; }
 
 /* v1.7.11：宽屏把卡片排成 2~3 列；窄屏仍是一列。
- * 引擎页的 DOM 顺序：大模型总开关 → STT → TTS → NLU → 多后端档案。
- * 三列时 NLU 与“多后端档案”(跨两列) 同排；两列时档案整行收在最后。 */
+ * 语音模型页：STT → TTS → NLU → 模型包/调试；大模型后端页：LLM 开关
+ * → 多后端档案与 ICL。两页各自成网格，卡片不再挤在同一个长页里。 */
 @media (min-width: 900px) {
-    #tab-status.on, #tab-settings.on, #tab-models.on, #tab-debug.on, #tab-system.on {
+    #tab-status.on, #tab-settings.on, #tab-models.on, #tab-debug.on, #tab-system.on,
+    #tab-backend.on {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 16px;
         align-items: start;
     }
     #tab-status.on > .card, #tab-settings.on > .card,
-    #tab-models.on > .card, #tab-debug.on > .card, #tab-system.on > .card {
+    #tab-models.on > .card, #tab-debug.on > .card, #tab-system.on > .card,
+    #tab-backend.on > .card {
         margin: 0;
     }
-    #tab-status.on > .v2-page-lead, #tab-settings.on > .v2-page-lead {
+    #tab-status.on > .v2-page-lead, #tab-settings.on > .v2-page-lead,
+    #tab-backend.on > .v2-page-lead {
         grid-column: 1 / -1;
         margin-bottom: 0;
     }
     #tab-status.on > .v2-hero-voice { grid-column: 1 / -1; }
-    #tab-settings.on > #v2LlmManager { grid-column: span 2; }
+    /* 后端页只有「兜底开关」与「档案/ICL」两块：都占满整行，避免多列留白。 */
+    #tab-backend.on > #cardLlmLegacy,
+    #tab-backend.on > #v2LlmManager { grid-column: 1 / -1; }
     #tab-models.on > #cardModelPackages { grid-column: span 2; }
 }
 @media (min-width: 1100px) {
-    #tab-status.on, #tab-settings.on, #tab-models.on, #tab-debug.on, #tab-system.on {
+    #tab-status.on, #tab-settings.on, #tab-models.on, #tab-debug.on, #tab-system.on,
+    #tab-backend.on {
         grid-template-columns: repeat(3, minmax(0, 1fr));
     }
 }
@@ -796,7 +805,8 @@ body[data-v2-top-tab="engine"] #toast { bottom: 96px; }
 @media (max-width: 760px) {
     /* 手机：LoRa 同款顶部横向页签与自然滚动；不固定底部导航。 */
     .page { padding: 10px 13px calc(34px + env(safe-area-inset-bottom, 0px)); }
-    body[data-v2-top-tab="engine"] .page {
+    body[data-v2-top-tab="models"] .page,
+    body[data-v2-top-tab="backend"] .page {
         padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
     }
     .header { padding: 6px 2px 10px; margin: 0 -2px 12px; }
@@ -868,7 +878,8 @@ body[data-v2-top-tab="engine"] #toast { bottom: 96px; }
 
     /* Toast 避开固定保存条。 */
     #toast { bottom: calc(20px + env(safe-area-inset-bottom, 0px)); max-width: calc(100vw - 28px); }
-    body[data-v2-top-tab="engine"] #toast {
+    body[data-v2-top-tab="models"] #toast,
+    body[data-v2-top-tab="backend"] #toast {
         bottom: calc(84px + env(safe-area-inset-bottom, 0px));
     }
 }
