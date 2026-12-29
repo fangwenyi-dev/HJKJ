@@ -3,6 +3,11 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.9.5] - 2026-12-30 · Web 复审根因修复（haErrDetail 错误详情死路）
+
+- **WEB-294-1（低）`haErrDetail` 纯文本错误回退死路修复**：旧实现先 `await r.json()`，浏览器对非 JSON 错误体会先读完 body 再 parse 抛错、流已消费，随后 `r.text()` 必抛「Body already read」被吞，宣称的「JSON message→纯文本截160→状态码」第二级永不生效，用户只看到「HA API 400」。改为先 `r.text()` 读一次文本再 `JSON.parse`，失败回退纯文本截 160、空体回退状态码；body 全程只消费一次，兼容仅有 json()/text() 的旧测试桩，未削弱任何断言。
+- **验证**：新增 `test_v295_errdetail.py` 5 条（node 真跑 Response：非 JSON 纯文本/中文/JSON message/error.message 嵌套/空体/截160/兜底）；相邻 core/global/sales_face/gateway_web_r2 共 52 passed；`node --check` 通过。网关全量见下。
+
 ## [2.9.4] - 2026-12-29 · 深审复核根因修复（hub 管理面管理员门禁 / 涂鸦 flow 清理 / 代理压线行 / 位置单位）
 
 - **INT-1（中）hub 绑定/成员管理面要求 HA 管理员**：`requires_auth` 只验登录不验管理员，任意普通 HA 家庭成员账号持长期令牌直连 REST 即可读 owner 绑定码、轮换绑定/成员码、踢成员、改称呼。现 GET `/hub`、GET `/hub/members` 与三条管理 POST 统一管理员门禁（非管理员 403 + `adminRequired`，生产缺 `hass_user` fail-closed，极简测试桩兼容旧行为）；设备控制读面（devices/ha_overview/areas/security）保持登录可用，家庭成员正常控制不受影响。前端 hub 卡对 403 如实显示「需要管理员账号」，四个管理操作给明确提示，不再误显示「未启用」。同批收窄 `/devices` 带**他集成** `config_entry_id` 的旁路（L-11 只收了缺参形态）：外来条目一律回空。

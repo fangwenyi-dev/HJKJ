@@ -1202,17 +1202,33 @@
          *  一句状态码，客户只会以为功能坏了/或多点一次——而同一页 set_position 那臂早就
          *  在读响应体（另一套 text() 口径），三处三种写法正是本仓记过的"各写一份就总有一处漏"。
          *  取值次序：JSON `message` → 纯文本体（截 160）→ 退回 `HA API <status>`。
-         *  showToast 走 textContent，无注入面；不回显请求体。*/
+         *  showToast 走 textContent，无注入面；不回显请求体。
+         *  WEB-294-1（本轮复审，Low）：旧版先 await r.json()——浏览器对非 JSON 体
+         *  是先把 body 流读完再 JSON.parse 抛错，流已消费；随后 r.text() 必抛
+         *  「Body is unusable: Body has already been read」被 catch 吞掉，第二级
+         *  纯文本永不生效，detail 死在状态码。现改为**先 r.text() 读一次**，再对
+         *  文本 JSON.parse 取 message；仅当文本为空/对象无 text() 时才兜底试一次
+         *  json()（真实 Response 空体的流已被 text() 消费，json() 必抛并被捕获，
+         *  落回状态码）——body 全程只消费一次，三级取值口径不变。*/
         async function haErrDetail(r) {
             let detail = 'HA API ' + (r && r.status);
+            let text = '';
+            try {
+                text = await (r && r.text ? r.text() : '');
+            } catch (e) { /* 读不到体就用状态码 */ }
+            if (text) {
+                try {
+                    const body = JSON.parse(text);
+                    const msg = body && (body.message || (body.error && body.error.message));
+                    if (msg) return String(msg);
+                } catch (e) { /* 不是 JSON，落到纯文本 */ }
+                return text.length > 160 ? text.slice(0, 160) : text;
+            }
+            // 空体或无 text() 的对象（旧桩/包装响应）：只在此兜底读一次 json()。
             try {
                 const body = await (r && r.json ? r.json() : null);
                 const msg = body && (body.message || (body.error && body.error.message));
                 if (msg) return String(msg);
-            } catch (e) { /* 不是 JSON，落到纯文本 */ }
-            try {
-                const txt = await (r && r.text ? r.text() : '');
-                if (txt) detail = txt.length > 160 ? txt.slice(0, 160) : txt;
             } catch (e) { /* 读不到体就用状态码 */ }
             return detail;
         }
