@@ -3,6 +3,15 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.9.4] - 2026-12-29 · 深审复核根因修复（hub 管理面管理员门禁 / 涂鸦 flow 清理 / 代理压线行 / 位置单位）
+
+- **INT-1（中）hub 绑定/成员管理面要求 HA 管理员**：`requires_auth` 只验登录不验管理员，任意普通 HA 家庭成员账号持长期令牌直连 REST 即可读 owner 绑定码、轮换绑定/成员码、踢成员、改称呼。现 GET `/hub`、GET `/hub/members` 与三条管理 POST 统一管理员门禁（非管理员 403 + `adminRequired`，生产缺 `hass_user` fail-closed，极简测试桩兼容旧行为）；设备控制读面（devices/ha_overview/areas/security）保持登录可用，家庭成员正常控制不受影响。前端 hub 卡对 403 如实显示「需要管理员账号」，四个管理操作给明确提示，不再误显示「未启用」。同批收窄 `/devices` 带**他集成** `config_entry_id` 的旁路（L-11 只收了缺参形态）：外来条目一律回空。
+- **INT-2（低）涂鸦 already_configured 分支死 flow 记录残留**：`_abort_tuya_flow` 只认 `deleted`，flow 已 404（`gone`）时返回 False ⇒ 活动 flow 记录不清理，`/status.active_flow` 短暂显示可恢复的死流程。返回值与 docstring「404 也视为已清理」对齐：`deleted/gone` 都算清理成功。
+- **CORE-1（低）发现代理恰好 64KB 压线行吞掉下一帧**：`readline(65537)` 一次读完「64KB payload+换行」的完整行时，旧判据只看长度不看换行，把完整行误判为超长行，吞行循环连下一条合法帧一起丢弃（HA 失聪期代答帧需等固件重发）。仅当确实未读到换行才进吞行循环。
+- **WEB-293-1（低）位置大数字永久丢「%」**：单位 span 只在整建时按首屏位置烘焙，首屏缺失（未校准/离线）后内嵌 state 无感刷新不触发重建，位置恢复后大数字显示「65」而非「65%」。无感刷新路径同步回写单位（与数字同一交互守卫）。
+- **跨仓契约钉锚点随合法重构更新（3 条）**：云判别键钉锚定 v2.4.0 分流后的 `action = msg.get("action")` + `if action != "control"` 现行形态；`default_token_required` 按 v2.5.3 撤销闸定案列入退役码豁免（反向钉住小程序不可达兜底文案仍在）；房间栏钉锚定小程序 v1.6.0 原生 swiper（`onRoomSwiperChange` + wxml `bindchange`）。三仓契约语义逐条核实未变，125 条对账全过。
+- **验证**：网关全量 **2854 passed**（单独 pytest 进程，Git bash 前置；含新增 `test_v294_gateway_fixes.py` 28 条）；`bash -n run.sh`、`compileall` 递归、`node --check` 全部 JS、ruff F/E9/B 通过；跨仓契约 125 passed / 0 failed。
+
 ## [2.9.3] - 2026-12-28 · Web 全量复核修复批（HA 子设备房间 / 更新真源 / 平台流生命周期 / 无障碍）
 
 - **Web 全量复核（v2.9.2）的 P1/P2 修复**：

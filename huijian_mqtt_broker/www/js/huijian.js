@@ -354,6 +354,7 @@
         async function refreshBindCode() {
             try {
                 const resp = await haApi('/window_controller_gateway/hub/bindcode', 'POST');
+                if (resp.status === 403) { showToast('此操作需要 HA 管理员权限', 'warn'); return; }
                 if (!resp.ok) throw new Error('HA API ' + resp.status);
                 const info = await resp.json();
                 if (info && info.refreshOk) { applyHubStatus(info); return }
@@ -684,6 +685,7 @@
             try {
                 const resp = await haApi('/window_controller_gateway/hub/members/rename',
                                          'POST', { mid: mid, name: name });
+                if (resp.status === 403) { showToast('此操作需要 HA 管理员权限', 'warn'); return; }
                 if (!resp.ok) throw new Error('HA API ' + resp.status);
                 applyHubStatus(await resp.json());
                 return;
@@ -698,6 +700,7 @@
         async function refreshMemberCode() {
             try {
                 const resp = await haApi('/window_controller_gateway/hub/bindcode', 'POST', { kind: 'member' });
+                if (resp.status === 403) { showToast('此操作需要 HA 管理员权限', 'warn'); return; }
                 if (!resp.ok) throw new Error('HA API ' + resp.status);
                 applyHubStatus(await resp.json());
             } catch (e) {
@@ -711,6 +714,7 @@
             if (!confirm('移除后这位家人立刻失去远程控制权，确定？')) return;
             try {
                 const resp = await haApi('/window_controller_gateway/hub/members/remove', 'POST', { mid: mid });
+                if (resp.status === 403) { showToast('此操作需要 HA 管理员权限', 'warn'); return; }
                 if (!resp.ok) throw new Error('HA API ' + resp.status);
                 applyHubStatus(await resp.json());
                 return;
@@ -769,8 +773,11 @@
             }
             if (failed || !info || !info.enabled) {
                 // 读取失败与"未启用"必须分开显示：故障伪装成正常态会让排障从第一步就走错
+                // INT-1：非管理员读 /hub 收 403（adminRequired）——既不是故障也不是
+                // 未启用，如实说「需要管理员账号」，家庭成员不再看到误导的"未启用"。
+                const adminGate = !!(info && info.adminRequired);
                 dot.className = 'dot ' + (failed ? 'dot-err' : 'dot-unknown');
-                statusEl.textContent = failed ? '读取失败' : '未启用';
+                statusEl.textContent = failed ? '读取失败' : (adminGate ? '需要管理员账号' : '未启用');
                 codeEl.textContent = '------';
                 gwEl.textContent = '—';
                 if (gwDot) gwDot.className = 'dot dot-unknown';
@@ -842,6 +849,10 @@
         async function loadRemoteControl() {
             try {
                 const resp = await haApi('/window_controller_gateway/hub');
+                if (resp.status === 403) {
+                    applyHubStatus({ enabled: false, adminRequired: true });
+                    return;
+                }
                 if (!resp.ok) throw new Error('HA API ' + resp.status);
                 applyHubStatus(await resp.json());
             } catch (e) {
@@ -4442,6 +4453,15 @@
                     if (posNumEl && !interacting) {
                         setTextIfChanged(posNumEl,
                             (pos !== undefined && pos !== null && pos !== '') ? String(pos) : '--');
+                    }
+                    // WEB-293-1（2026-12-29 深审复核）：单位 span 此前只在整建时
+                    // 按首屏位置烘焙——首屏缺失（未校准/离线）后轮询拿到位置也不
+                    // 重建卡片，大数字永久丢「%」。无感刷新同步回写单位，与数字
+                    // 同一守卫（拖动中不写）。
+                    const posUnitEl = posNumEl ? posNumEl.nextElementSibling : null;
+                    if (posUnitEl && posUnitEl.classList.contains('dev-position-unit') && !interacting) {
+                        setTextIfChanged(posUnitEl,
+                            (pos !== undefined && pos !== null && pos !== '') ? '%' : '');
                     }
                     if (state === 'open') statusText = '打开';
                     else if (state === 'closed' || state === 'close') statusText = '关闭';

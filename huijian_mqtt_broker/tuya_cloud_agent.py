@@ -487,11 +487,17 @@ class TuyaCloudAgent:
         return "deleted"
 
     def _abort_tuya_flow(self, flow_id: Any) -> bool:
-        """内部尽力取消（不向用户报错）；404 也视为已清理。"""
+        """内部尽力取消（不向用户报错）；404 也视为已清理。
+
+        INT-2（2026-12-29 深审复核）：旧实现只认 "deleted"，flow 已不存在
+        （"gone"）时返回 False ⇒ already_configured 分支不清活动 flow 记录，
+        磁盘残留指向死 flow 的元数据。docstring 本就承诺「404 也视为已清理」，
+        返回值与语义对齐：deleted/gone 都算清理成功。
+        """
         if not isinstance(flow_id, str) or not _FLOW_ID_RE.fullmatch(flow_id):
             return False
         try:
-            return self._delete_tuya_flow(flow_id) == "deleted"
+            return self._delete_tuya_flow(flow_id) in ("deleted", "gone")
         except AgentError:
             return False
 

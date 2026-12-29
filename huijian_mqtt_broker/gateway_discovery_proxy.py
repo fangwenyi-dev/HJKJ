@@ -326,7 +326,11 @@ class DiscoveryProxy:
                 raw = stdout.readline(MAX_LINE_BYTES + 1)
                 if not raw:
                     break
-                if len(raw) > MAX_LINE_BYTES:
+                # CORE-1（2026-12-29 深审复核）：恰好 MAX_LINE_BYTES 字节 payload
+                # +换行的压线行会被 readline(MAX+1) 一次读完整（len=MAX+1 且带
+                # \n）——旧判据只看长度，把这种**完整行**误判为未读完的超长行，
+                # 吞行循环连下一条合法帧一起丢掉。仅当确实没读到换行才进吞行。
+                if len(raw) > MAX_LINE_BYTES and not raw.endswith(b"\n"):
                     # 未带换行 ⇒ 该行还没读完，吞到行尾再丢弃
                     while True:
                         tail = stdout.readline(MAX_LINE_BYTES + 1)

@@ -34,6 +34,7 @@ CGW="$MINIPROGRAM_REPO/miniprogram/utils/cloud-gw.js"
 GWR="$MINIPROGRAM_REPO/miniprogram/utils/gw-router.js"
 WSJS="$MINIPROGRAM_REPO/miniprogram/utils/ws-gateway.js"
 PAGE="$MINIPROGRAM_REPO/miniprogram/pages/broker-gateways/broker-gateways.js"
+PAGEWXML="$MINIPROGRAM_REPO/miniprogram/pages/broker-gateways/broker-gateways.wxml"
 DEVPAGE="$MINIPROGRAM_REPO/miniprogram/pages/broker-device/broker-device.js"
 SHEET="$MINIPROGRAM_REPO/miniprogram/components/device-sheet/methods.js"
 SHEET_WXML="$MINIPROGRAM_REPO/miniprogram/components/device-sheet/device-sheet.wxml"
@@ -143,8 +144,10 @@ check "命令参数键 attribute：加载项校验 = 小程序下发" \
 #    谁"顺手统一"一下就静默断一边（加载项回 unknown_action，用户只看到"不支持的操作"）。
 check "LAN 判别键 cmd:'control'：加载项认 = 小程序发" \
   "grep -qF 'cmd == \"control\"' '$WSGW' && grep -qF \"cmd: 'control'\" '$WSJS'"
+# v2.4.0 起云通道先分流 ha_control/scene_exec，再判 control——判别语义不变，
+# 锚点随重构更新（2026-12-29 复审核实 hub_client._handle_cmd 现行形态）。
 check "云 判别键 action:'control'：加载项认 = 小程序发（与 LAN 故意不同名，别去统一）" \
-  "grep -qF 'msg.get(\"action\") != \"control\"' '$PYHUB' && grep -qF \"action: 'control'\" '$CGW'"
+  "grep -qF 'action = msg.get(\"action\")' '$PYHUB' && grep -qF 'if action != \"control\"' '$PYHUB' && grep -qF \"action: 'control'\" '$CGW'"
 
 # ⑫ 绑定码 TTL 三处各写一份：hub 的毫秒常量、加载项的兜底秒常量、面板给用户看的文案。
 #    漂移的形态是"面板对着一张云端已作废的码继续倒计时"，用户扫到 code_invalid 且无人解释。
@@ -201,9 +204,21 @@ check "回显字段 position 更新分支必须用合法值覆盖（与 winact* 
 ack_keys=$(sed -n "/^const LAN_ACK_TEXT = {/,/^}/p;/^const LAN_TOKEN_ACK_TEXT = {/,/^}/p" "$WSJS" \
            | grep -oE "^  '[^']+':" | sed "s/^  '//; s/':$//")
 n_ack=0
+# 已退役码豁免（2026-12-29 复核）：v2.5.3 撤销 v2.5.2 整层 default_token_required
+# 闸（见根 CHANGELOG「撤销 v2.5.2 整层」段），加载项不再返回该码；小程序 v1.6.6
+# 的专属文案按定案**保留为不可达兜底**。对这类码不再要求加载项字面量存在，
+# 但反向钉住小程序兜底文案仍在（防兜底被顺手删掉）。豁免名单只许这一个码。
+RETIRED_ACK_KEYS="default_token_required"
 while IFS= read -r k; do
   [ -z "$k" ] && continue
   n_ack=$((n_ack + 1))
+  case " $RETIRED_ACK_KEYS " in
+    *" $k "*)
+      check "LAN 回执文案「$k」（已退役码）：小程序不可达兜底文案必须保留" \
+        "grep -qF \"'$k':\" '$WSJS'"
+      continue
+      ;;
+  esac
   check "LAN 回执文案「$k」：小程序映射的原文必须在加载项里以字符串字面量逐字存在" \
     "grep -qF '\"$k\"' '$WSGW'"
 done <<< "$ack_keys"
@@ -350,8 +365,10 @@ check "房间 room：加载项 device_list/device_update/云快照三通道同�
   "grep -qF 'ha_area_name(manager, dev_sn)' '$WSGW' && grep -qF 'ha_area_name(data[\"device_manager\"], device_sn)' '$WSGW' && grep -qF 'ha_area_name as _ha_area_name' '$PYHUB' && grep -qF 'def get_ha_area_name' '$DEVMGR'"
 check "房间 room：小程序 LAN+云两侧都读（含归一）" \
   "grep -qF 'normalizeRoom' '$WSJS' && grep -qF 'normalizeRoom' '$GWR' && grep -qF 'room: typeof s.room' '$CGW'"
-check "房间 room：页面按 room 生成房间栏并支持左右滑动" \
-  "grep -qF 'roomTabs' '$PAGE' && grep -qF 'onRoomTouchStart' '$PAGE' && grep -qF 'onRoomTouchEnd' '$PAGE'"
+# 小程序 v1.6.0 起左右滑动改原生 swiper（跟手/惯性），触摸处理器已删——
+# 锚点随重构更新：roomTabs 仍在 + swiper bindchange 真接 onRoomSwiperChange。
+check "房间 room：页面按 room 生成房间栏并支持左右滑动（v1.6.0 原生 swiper）" \
+  "grep -qF 'roomTabs' '$PAGE' && grep -qF 'onRoomSwiperChange' '$PAGE' && grep -qF 'bindchange=\"onRoomSwiperChange\"' '$PAGEWXML'"
 
 echo
 echo "跨仓契约: $pass passed, $fail failed"

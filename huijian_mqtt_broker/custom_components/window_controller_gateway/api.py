@@ -26,6 +26,36 @@ from .utils import get_device_config_entry_ids, iter_devices
 _LOGGER = logging.getLogger(__name__)
 
 
+def _is_admin_request(request) -> bool:
+    """INT-1（2026-12-29 深审复核）：hub 绑定/成员管理面要求 HA 管理员。
+
+    `requires_auth = True` 只证明「已认证」——任意普通 HA 家庭成员账号都能建
+    长期访问令牌，直连 REST 即可读 owner 绑定码、轮换码、踢成员。绑定码是
+    「HA 实例 ↔ 微信账号」的绑定凭据，成员管理是主人侧操作，与语音加载项
+    M12 同口径：配置级写/敏感读要求管理员，设备控制读面保持登录可用。
+    生产路径（aiohttp Request，必有 `.get`）缺 hass_user 时按非管理员
+    fail-closed；没有映射接口的极简测试桩维持旧行为（放行），认证闸仍由
+    requires_auth 承担。hass_user 既支持 HA User 对象也支持测试里的 dict。
+    """
+    getter = getattr(request, "get", None)
+    if not callable(getter):
+        return True  # 极简测试桩：无 hass_user 可判
+    try:
+        user = getter("hass_user")
+    except Exception:  # noqa: BLE001 —— 映射读取异常按非管理员处理
+        return False
+    if user is None:
+        user = getattr(request, "hass_user", None)
+    if user is None:
+        return False
+    if isinstance(user, dict):
+        return bool(user.get("is_admin"))
+    return bool(getattr(user, "is_admin", False))
+
+
+_ADMIN_REQUIRED_HUB = {"enabled": False, "adminRequired": True,
+                       "error": "admin_required"}
+
 
 def async_setup_api(hass: HomeAssistant) -> None:
     """Register the device-list REST view."""
@@ -152,6 +182,17 @@ class WindowGatewayDevicesView(http.HomeAssistantView):
         entity_registry = er.async_get(hass)
         config_entry_id = request.query.get("config_entry_id")
 
+        # INT-1 同批收窄（L-11 的带参旁路）：缺参已在 v1.7.12 收紧为本集成
+        # 设备，但带**他集成**的 config_entry_id 仍会把别家设备/实体明细整体
+        # 泄出。本视图语义是「本集成的设备」，外来条目一律回空（结构不变）。
+        # 极简测试桩无 config_entries 时维持旧行为。
+        if config_entry_id:
+            ce = getattr(hass, "config_entries", None)
+            if ce is not None:
+                entry = ce.async_get_entry(config_entry_id)
+                if entry is None or getattr(entry, "domain", None) != DOMAIN:
+                    return self.json([])
+
         # 网关在线状态：直接读 mqtt_handler.connected —— 它由"收到网关上报"
         # 置 True（handle_gateway_response），网关超时置 False。语义即
         # "网关上报过 = 在线"，不依赖 binary_sensor 实体（实体可能未创建，
@@ -269,6 +310,8 @@ class WindowGatewayHubView(http.HomeAssistantView):
         顺带（服务端节流地）刷一次家庭成员：面板只调本路由与两条 POST，从不调只读的
         /hub/members ⇒ 不刷就永远显示"只有你一人"，看不到也踢不了已有家人。
         """
+        if not _is_admin_request(request):
+            return self.json(dict(_ADMIN_REQUIRED_HUB), 403)
         hass = request.app["hass"]
         client = _hub_client(hass)
         if client is None:
@@ -296,6 +339,8 @@ class WindowGatewayHubBindCodeView(http.HomeAssistantView):
         老面板不带 body ⇒ 按 owner 处理（向后兼容）；未知 kind 一律回落 owner，
         不把面板传来的字符串直接透传给 hub。
         """
+        if not _is_admin_request(request):
+            return self.json(dict(_ADMIN_REQUIRED_HUB, refreshOk=False), 403)
         hass = request.app["hass"]
         client = _hub_client(hass)
         if client is None:
@@ -328,6 +373,9 @@ class WindowGatewayHubMembersView(http.HomeAssistantView):
     name = "api:window_controller_gateway:hub:members"
 
     async def get(self, request):
+        if not _is_admin_request(request):
+            return self.json(dict(_ADMIN_REQUIRED_HUB, ok=False, members=[],
+                                  membersSupported=False), 403)
         hass = request.app["hass"]
         client = _hub_client(hass)
         if client is None:
@@ -358,6 +406,8 @@ class WindowGatewayHubMemberRemoveView(http.HomeAssistantView):
     name = "api:window_controller_gateway:hub:members:remove"
 
     async def post(self, request):
+        if not _is_admin_request(request):
+            return self.json(dict(_ADMIN_REQUIRED_HUB, removedOk=False), 403)
         hass = request.app["hass"]
         client = _hub_client(hass)
         if client is None:
@@ -392,6 +442,8 @@ class WindowGatewayHubMemberRenameView(http.HomeAssistantView):
     name = "api:window_controller_gateway:hub:members:rename"
 
     async def post(self, request):
+        if not _is_admin_request(request):
+            return self.json(dict(_ADMIN_REQUIRED_HUB, renameOk=False), 403)
         hass = request.app["hass"]
         client = _hub_client(hass)
         if client is None:
