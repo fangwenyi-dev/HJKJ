@@ -25,6 +25,8 @@ def test_native_assist_script_uses_official_external_bus_and_deep_link():
     assert "start_listening: true" in js
     assert "externalAppV2" in js and "externalApp" in js
     assert "externalBus" in js and "postMessage" in js
+    assert 'type: "externalBus"' in js and "ASSIST_V2_MESSAGE" in js
+    assert "webkit.messageHandlers" in js and 'kind: "ios"' in js
     assert "window.top" in js and 'kind === "v2"' in js
     assert "/Android/i.test(ua)" in js
     assert "addEventListener(\"click\"" in js

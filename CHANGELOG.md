@@ -7154,6 +7154,12 @@ config flow 在 `ensure_mqtt_connection` 之后**立即同步**检查 `hass.data
      ═══════════════════════════════════════════════════════════════════════ -->
 
 # 慧尖HA语音插件 变更日志（版本号线 1.2.x 起，现 1.7.x）
+## [1.7.16] - 2026-12-29 · 修复手机 App 内「打开 HA 语音助手」无反应
+
+- **根因**：HA Companion App 的 `externalAppV2` 外部总线要求消息再包一层 `{"type":"externalBus","payload":...}`（与 HA 前端 `fireExternalBusMessage` 一致）；旧实现向 V2 直接发送裸 `assist/show`，App 忽略该消息。桌面端走 HA Web 父前端路径，所以正常；手机 App 内走 V2 桥接路径，所以点击无反应。
+- **修复**：`externalAppV2` 改用 `externalBus` 封装；`externalApp`（V1）继续使用裸 `assist/show`；新增 iOS `webkit.messageHandlers.externalBus` 对象通道。桌面 Web、Android App V1/V2、iOS App 均按各自协议唤起 HA 原生 Assist。
+- **验证**：语音全量 **3745 passed / 9 skipped**；Edge 浏览器冒烟 **165/165 PASS**（V2 桥接断言改为校验 externalBus 封装）；真实 HA 金标 **26 PASS / 0 FAIL**（`--no-tts`）。
+
 ## [1.7.15] - 2026-12-29 · HA Assist 对话代理声明控制能力
 
 - **修复 HA 语音助手显示“此助手无法控制您的家”**：`conversation.huijian_agent` 此前只暴露 `supported_features=0`，HA 2026.12 的 Assist 前端据此把“慧尖语音”标成不可控制家庭设备；对话代理实际通过加载项管线执行控制。现补齐 HA 的 `ConversationEntityFeature.CONTROL` 能力声明（老/测试桩 HA 缺枚举时安全回落 0）。

@@ -16,9 +16,20 @@
 (function () {
   "use strict";
 
-  var ASSIST_MESSAGE = JSON.stringify({
+  var ASSIST_PAYLOAD = {
     type: "assist/show",
     payload: { pipeline_id: "preferred", start_listening: true }
+  };
+  // externalApp（V1）的 externalBus 与 iOS WKWebView 接收裸 assist/show 消息；
+  // externalAppV2（当前 Android App）必须再包一层 externalBus envelope，
+  // 与 HA 前端 fireExternalBusMessage 的实现一致：
+  //   postMessage(JSON.stringify({type:"externalBus", payload: msg}))
+  // 旧实现向 V2 直接发 assist/show，消息被 App 丢弃 ⇒ 桌面 Web 正常、
+  // 手机 App 内点击无反应（v1.7.16 根因）。
+  var ASSIST_MESSAGE = JSON.stringify(ASSIST_PAYLOAD);
+  var ASSIST_V2_MESSAGE = JSON.stringify({
+    type: "externalBus",
+    payload: ASSIST_PAYLOAD
   });
 
   function bridgeOn(win) {
@@ -30,6 +41,11 @@
       var v1 = win.externalApp;
       if (v1 && typeof v1.externalBus === "function") {
         return { kind: "v1", win: win };
+      }
+      var ios = win.webkit && win.webkit.messageHandlers
+        && win.webkit.messageHandlers.externalBus;
+      if (ios && typeof ios.postMessage === "function") {
+        return { kind: "ios", win: win };
       }
     } catch (error) { /* 跨源窗口/旧浏览器：继续尝试下一个窗口 */ }
     return null;
@@ -61,9 +77,13 @@
     if (!bridge) return false;
     try {
       if (bridge.kind === "v2") {
-        bridge.win.externalAppV2.postMessage(ASSIST_MESSAGE);
-      } else {
+        bridge.win.externalAppV2.postMessage(ASSIST_V2_MESSAGE);
+      } else if (bridge.kind === "v1") {
         bridge.win.externalApp.externalBus(ASSIST_MESSAGE);
+      } else if (bridge.kind === "ios") {
+        bridge.win.webkit.messageHandlers.externalBus.postMessage(ASSIST_PAYLOAD);
+      } else {
+        return false;
       }
       return true;
     } catch (error) {
