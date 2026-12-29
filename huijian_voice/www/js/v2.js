@@ -139,7 +139,12 @@
         if (manager.loaded && settingsLoaded) return;
         var rev0 = manager.settingsRev;
         loadSettingsOnce().then(function (settings) {
-            if (manager.settingsRev !== rev0) return;   // 载入期间用户已开始编辑，丢弃旧快照
+            if (manager.settingsRev !== rev0) {
+                // 载入期间用户已开始编辑/自动保存，旧快照已被 loadSettings 丢弃。
+                // W-2：等在途保存结束后重取一次，保证档案最终加载（不覆盖已保存的开关）。
+                scheduleBackendReload();
+                return;
+            }
             if (settings) {
                 // 复用 loadSettings 的同一份 settings，避免进入后端页发两次 GET。
                 refreshManager(settings);
@@ -149,6 +154,20 @@
         }).catch(function (e) {
             toast("读取设置失败：" + (e && e.message ? e.message : "请稍后重试"));
         });
+    }
+
+    // W-2：旧 GET 快照因版本前进被丢弃后，等自动保存/管理页保存在途结束再重取一次。
+    // 只排程一个重试，避免叠加；用户持续编辑时每次重试都会再次按版本守卫丢弃，
+    // 直到编辑停止才真正落盘，不会用旧快照覆盖未保存编辑。
+    var backendReloadTimer = null;
+    function scheduleBackendReload() {
+        if (backendReloadTimer) return;
+        backendReloadTimer = setInterval(function () {
+            if (manager.autosavePending > 0 || manager.busy) return;   // 仍在途，继续等
+            clearInterval(backendReloadTimer);
+            backendReloadTimer = null;
+            ensureBackendLoaded();
+        }, 200);
     }
 
     function initTopTabs() {
@@ -268,6 +287,12 @@
     // 供 index.html 的 loadSettings 查询：自动保存/管理页保存在途时不得用旧 GET 快照覆盖。
     window.v2SettingsBusy = function () {
         return manager.autosavePending > 0 || manager.busy;
+    };
+
+    // W-2：只读设置版本访问器。loadSettings 在请求起点捕获它，慢 GET 返回时
+    // 若版本已前进（用户已编辑/自动保存）则整份丢弃旧快照，避免把刚保存的开关翻回旧值。
+    window.v2SettingsRev = function () {
+        return manager.settingsRev;
     };
 
     var presetDefaults = {
@@ -1196,11 +1221,24 @@
         });
     }
 
+    // W-2 同源加固：legacy STT/TTS/NLU 字段在首次 GET 返回前被用户编辑时递增设置版本，
+    // 让 loadSettings 的同一版本守卫整份丢弃旧快照，不覆盖用户已编辑的字段。
+    // 程序化写值（loadSettings/syncBoxes）不触发 input/change，故不会误增版本。
+    function bindLegacySettingsGuard() {
+        var settings = document.getElementById("tab-settings");
+        if (!settings || settings.dataset.v2LegacyGuard === "1") return;
+        settings.dataset.v2LegacyGuard = "1";
+        var bump = function () { bumpSettingsRev(); };
+        settings.addEventListener("input", bump);
+        settings.addEventListener("change", bump);
+    }
+
     function init() {
         prepareLegacyDom();
         buildManager();
         wrapLegacySave();
         initLlmAutoSave();
+        bindLegacySettingsGuard();
         initTopTabs();
         initGoto();
         if (managerEl()) {

@@ -368,6 +368,61 @@ body { background: #071426; }
 .v2-step-list p { margin: 4px 0 0; color: var(--text-secondary); font-size: 12.5px; line-height: 1.7; }
 .v2-native-ios > p { max-width: 92ch; margin: 9px 0 0; color: var(--text-secondary); font-size: 13px; line-height: 1.75; }
 .v2-native-grid .hint { margin-top: 9px; font-size: 12.5px; line-height: 1.7; }
+.v2-native-desktop { grid-column: 1 / -1; }
+.v2-native-desktop-lead {
+    max-width: 92ch;
+    margin: 8px 0 0;
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 1.75;
+}
+.v2-platform-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 14px;
+}
+.v2-platform {
+    min-width: 0;
+    padding: 14px;
+    border: 1px solid rgba(56, 189, 248, .15);
+    border-radius: 16px;
+    background: rgba(56, 189, 248, .035);
+}
+.v2-platform h4 {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0;
+    color: var(--text-primary);
+    font-size: 14px;
+    line-height: 1.45;
+}
+.v2-platform-tag {
+    display: inline-flex;
+    align-items: center;
+    min-height: 26px;
+    padding: 0 9px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, .16);
+    color: #bae6fd;
+    font-size: 11.5px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+.v2-platform-steps {
+    margin: 10px 0 0;
+    padding-left: 20px;
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    line-height: 1.7;
+}
+.v2-platform-steps li { margin: 8px 0 0; }
+.v2-platform-steps li:first-child { margin-top: 0; }
+.v2-platform-steps b { color: var(--text-primary); font-weight: 650; }
+.v2-platform-steps p { margin: 3px 0 0; }
+.v2-platform .hint { margin-top: 10px; }
 
 .v2-autosave-note {
     margin-top: 12px;
@@ -906,6 +961,7 @@ body[data-v2-top-tab="backend"] #toast { bottom: 96px; }
     .v2-llm-layout { grid-template-columns: 1fr; }
     .v2-native-grid { gap: 10px; }
     .v2-native-grid h3 { font-size: 18px; }
+    .v2-platform-grid { grid-template-columns: 1fr; }
     .v2-native-pipe { margin-top: 13px; }
 
     /* 触屏：输入字号 16px 防 iOS 聚焦缩放；所有操作入口触控高度 >= 44px。 */

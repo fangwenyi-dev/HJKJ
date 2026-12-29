@@ -660,26 +660,33 @@ jobs:
   # 幂等且**正文自愈**（同 tag 存在则 PATCH 同步 CHANGELOG 最新正文，v1.0.43 起；PUT 必 405，
   # 旧版"存在即跳过"会让发版后的文档补记永久漂移）、401 时给出 BOM/凭据排障提示
   # （.gitee_token 曾带 UTF-8 BOM 致 API 崩，Secret 值必须是纯 ASCII token）。
+  # 2026-12-29 移植网关线 ci.yaml 已验证实现补两处缺口：D1 建 Release 前先等本次 sha
+  # 落 Gitee 镜像（10min 上限，等不到响亮失败提示先 git push gitee main）；D2 外呼载体
+  # 由单次 urllib 改 curl + 有界重试（3 次）——同一 runner 下 urllib 会连续 TLS 超时。
   gitee-release:
     name: Gitee Release
     needs: [prepare, release]
     runs-on: ubuntu-latest
+    env:
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+      GITEE_REPO: ${{ github.repository }}  # gitee 侧假定同名仓（双远端规矩）。
+      # 迁到 HJKJ 后它解析成 fangwenyi-dev/HJKJ ⇒ 语音的 Gitee Release 发到
+      # HJKJ 镜像仓（一个商店仓＝一个 Gitee 镜像仓＝一张卡）；旧 -yy 镜像仓
+      # 降为固件 Release 仓（firmware.lock.json 30 条 URL 的运行时宿主），
+      # 加载项 Release 不再往它发。ha-gateway-plugin 镜像仓整体冻结。
+      COMMIT: ${{ github.sha }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      # v1.7.12（第 6 轮审计 I-4）：prepare 已生成过 CHANGELOG 段/兜底
+      # 正文——直传复用，不再两处独立解析（漂移源 + 缺段崩 job）
+      PREPARED: ${{ needs.prepare.outputs.changelog }}
     steps:
       - uses: actions/checkout@v5
 
-      - name: Create Gitee Release (idempotent)
-        env:
-          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-          GITEE_REPO: ${{ github.repository }}  # gitee 侧假定同名仓（双远端规矩）。
-          # 迁到 HJKJ 后它解析成 fangwenyi-dev/HJKJ ⇒ 语音的 Gitee Release 发到
-          # HJKJ 镜像仓（一个商店仓＝一个 Gitee 镜像仓＝一张卡）；旧 -yy 镜像仓
-          # 降为固件 Release 仓（firmware.lock.json 30 条 URL 的运行时宿主），
-          # 加载项 Release 不再往它发。ha-gateway-plugin 镜像仓整体冻结。
-          COMMIT: ${{ github.sha }}
-          # v1.7.12（第 6 轮审计 I-4）：prepare 已生成过 CHANGELOG 段/兜底
-          # 正文——直传复用，不再两处独立解析（漂移源 + 缺段崩 job）
-          PREPARED: ${{ needs.prepare.outputs.changelog }}
+      # D1（2026-12-29 移植网关线 ci.yaml 已验证实现）：先等 Gitee 镜像仓真有本次
+      # sha 再建 Release。双推里 gitee push 排在 CI 之后，sha 不在 Gitee 时
+      # target_commitish 会被解成镜像仓旧提交＝Release 静默指错版本。等不到就响亮
+      # 失败（提示先 git push gitee main），不静默将就。论证见 ci.yaml 599-637。
+      - name: Wait for this commit to exist on the Gitee mirror
         run: |
           set -eu
           if [ -z "${GITEE_TOKEN:-}" ]; then
@@ -689,24 +696,82 @@ jobs:
           case "$GITEE_TOKEN" in
             *[![:print:]]*|$'\xef'*) echo "::error title=GITEE_TOKEN 含异常字节::疑似复制进 BOM/换行，重新设置纯 token"; exit 1;;
           esac
+          for i in $(seq 1 30); do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' -m 20 \
+                   "https://gitee.com/api/v5/repos/${GITEE_REPO}/commits/${COMMIT}?access_token=${GITEE_TOKEN}" \
+                   || echo 000)
+            if [ "$code" = "200" ]; then echo "Gitee 已有 ${COMMIT:0:8}（第 $i 次探测）"; exit 0; fi
+            sleep 20
+          done
+          echo "::error title=Gitee 镜像仓 10 分钟内没有本次提交::target_commitish 会指到旧提交，故拒绝建 Release。请先 git push gitee main（与 tag 一并双推）后重跑本 job。"
+          exit 1
+
+      - name: Create or sync Gitee Release (idempotent)
+        run: |
+          set -eu
           python3 - <<'PY'
           # 2026-10-08 修：`ed641cf` 把正文提取器改成正则行首锚定（用了 re.M）却漏
           # `import re` ⇒ 语音线 Gitee Release 腿自那笔起每次必 NameError。
           # vo-1.2.8 发版实抓（job 失败：NameError: name 're' is not defined）。
-          import io, json, os, re, sys, urllib.request, urllib.error
+          # D2（2026-12-29）：HTTP 载体由单次 urllib 改为网关线同款 curl + 有界重试，
+          # 故 import 去掉 urllib、加入 subprocess/time（re 仍保留供行首锚定）。
+          import io, json, os, re, subprocess, sys, time
           ver, sha = os.environ["VERSION"], os.environ["COMMIT"]
-          tag = "vo-" + ver   # D2：与 GitHub 侧同前缀
+          tag = "vo-" + ver   # 与 GitHub 侧同前缀（vo-）
           tok = os.environ["GITEE_TOKEN"].strip()
           if not tok.isascii():
               print("::error title=GITEE_TOKEN 非 ASCII::含 BOM 或不可见字符"); sys.exit(1)
           api = "https://gitee.com/api/v5/repos/" + os.environ["GITEE_REPO"]
+          ATTEMPTS = 0
+
+          # 载体定案（移植网关线 v1.8.4，2026-10-08 发版实锤）：同一 runner、同一 job 里，
+          # 前置"等 sha 落 Gitee"步用 curl 打 gitee API 2.3 秒返回 200，而 urllib 连红三次
+          # 全卡在 TLS 握手 30s 超时 ⇒ 不是 Gitee 拒连，是载体差异。故全部外呼改走 curl，
+          # 并对瞬时失败（连接失败/非 JSON/5xx）做有界重试（3 次，退避 10/20s）。
+          # 纪律：token 留在 URL 查询里，日志只打去掉查询串的路径，失败信息先脱敏；
+          #       重试次数与最终原因必须可见。行为判据见网关 tests/test_v184_gitee_leg_carrier.py。
           def call(url, data=None, method=None):
-              req = urllib.request.Request(
-                  url,
-                  data=json.dumps(data).encode() if data else None,
-                  method=method or ("POST" if data else "GET"),
-                  headers={"Content-Type": "application/json"} if data else {})
-              return json.load(urllib.request.urlopen(req, timeout=30))
+              global ATTEMPTS
+              path = url.split("?", 1)[0]
+
+              def redact(text):
+                  # curl 诊断行可能整条带 URL（含 access_token）。本 job 日志公开，
+                  # token 漏出＝任何人都能写这个仓的 Release ⇒ 失败信息先脱敏再截。
+                  return (text or "").replace(tok, "‹token 已脱敏›")[:160]
+
+              last = "未执行"
+              for try_no in (1, 2, 3):
+                  ATTEMPTS += 1
+                  args = ["curl", "--silent", "--show-error", "--no-location",
+                          "--connect-timeout", "15", "--max-time", "60",
+                          "--write-out", "\n%{http_code}", url]
+                  if method:
+                      args += ["--request", method]
+                  if data is not None:
+                      args += ["--header", "Content-Type: application/json",
+                               "--data-binary", json.dumps(data)]
+                  proc = subprocess.run(args, capture_output=True, text=True)
+                  if proc.returncode != 0:
+                      last = redact("curl rc=%s %s" % (proc.returncode, proc.stderr))
+                  else:
+                      head, _, code = proc.stdout.rpartition("\n")
+                      code = code.strip()
+                      if not (code.isdigit() and code != "000"):
+                          last = "HTTP %s" % code
+                      elif code.startswith("5"):
+                          last = "HTTP %s（服务端瞬时）" % code
+                      else:
+                          try:
+                              return int(code), (json.loads(head) if head.strip() else None)
+                          except json.JSONDecodeError:
+                              last = redact("响应非 JSON（HTTP %s，前 80 字 %r）"
+                                           % (code, head[:80]))
+                  if try_no < 3:
+                      print("gitee %s 第 %d 次失败：%s ⇒ 退避重试" % (path, try_no, last))
+                      time.sleep(10 * try_no)
+              print("::error title=Gitee API 三次重试仍失败::%s %s（最后一次：%s）"
+                    % (method or "GET", path, last))
+              sys.exit(1)
           body = ""
           if os.path.exists("CHANGELOG.md"):
               log = io.open("CHANGELOG.md", encoding="utf-8").read()
@@ -738,23 +803,32 @@ jobs:
           # 「存在即跳过」让 release 创建之后的 CHANGELOG 修正永远漂移在镜像仓外。
           # 新逻辑：tag 直查（别拿 per_page=100 赌列表序）——存在则 PATCH 同步正文，
           # 不存在才创建。Gitee 无 webhook，本 job 是唯一同步通道。
-          try:
-              existing = call(f"{api}/releases/tags/{tag}?access_token={tok}")
-          except urllib.error.HTTPError as e:
-              if e.code != 404:
-                  raise
-              existing = None
+          # 存在性判据一个字不能动：Gitee 对**不存在的 Release** 回 `200 + body null`
+          # （2026-10-06 真探针），故只认解析后的 id；200/404 之外任何状态都必须响亮
+          # 失败——静默放行就是两源正文分叉。换 curl 载体后由下面的 code 判定表达。
+          code, existing = call("%s/releases/tags/%s?access_token=%s" % (api, tag, tok))
+          if code not in (200, 404):
+              print("::error title=Gitee 存在性查询返回 HTTP %s::既不创建也不同步"
+                    "（宁可不发，也不要两源正文分叉）" % code)
+              sys.exit(1)
           if existing and existing.get("id"):
               # 405 实锤（df92fa5 CI）：Gitee 更新发行版走 PATCH，PUT 必 405
               # v1.0.48 CI 实锤：Gitee PATCH 现要求 tag_name/name 同载（只发
               # body 直接 400 messages:[tag_name is missing, name is missing]）
-              r = call(f"{api}/releases/{existing['id']}?access_token={tok}",
-                       {"body": body, "tag_name": tag,
-                        "name": tag}, method="PATCH")
-              print(f"Gitee Release 已同步正文: id={r.get('id', existing['id'])} tag={tag}")
+              code, r = call("%s/releases/%s?access_token=%s" % (api, existing["id"], tok),
+                             {"body": body, "tag_name": tag, "name": tag}, method="PATCH")
+              if code not in (200, 201):
+                  print("::error title=Gitee 正文同步失败::PATCH HTTP %s" % code)
+                  sys.exit(1)
+              print("Gitee Release 已同步正文: id=%s tag=%s（外呼尝试 %d 次）"
+                    % (r.get("id", existing["id"]), tag, ATTEMPTS))
               sys.exit(0)
-          r = call(f"{api}/releases?access_token={tok}", {
+          code, r = call("%s/releases?access_token=%s" % (api, tok), {
               "tag_name": tag, "name": tag, "body": body,
               "target_commitish": sha, "prerelease": False})
-          print(f"Gitee Release 已创建: id={r['id']} tag={r['tag_name']}")
+          if code not in (200, 201):
+              print("::error title=Gitee Release 创建失败::POST HTTP %s" % code)
+              sys.exit(1)
+          print("Gitee Release 已创建: id=%s tag=%s（外呼尝试 %d 次）"
+                % (r["id"], r["tag_name"], ATTEMPTS))
           PY

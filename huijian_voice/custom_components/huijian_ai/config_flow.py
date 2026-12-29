@@ -116,7 +116,16 @@ def _clean_mcp_endpoint(value: Any) -> str | None:
         return None
     if v.lower().startswith(("ws://", "wss://", "http://", "https://")):
         return v
-    _LOGGER.warning("入驻数据 mcp_endpoint 非 URL 形态，按空处理: %r", value)
+    # D3（v1.7.19）：非 URL 形态可能内嵌 ?token=<加载项令牌>（translations 指引
+    # 把令牌拼进 endpoint，旧固件缺 scheme 时拼出 host/path?token=…），原文落
+    # WARNING 即凭据外流。按 _redact_url_for_log 同口径只留 '?' 前 host+path、
+    # query 掩掉。此处内联同式而非直接调用 helper：既有钉桩
+    # test_integration_config_flow._clean_mcp_endpoint_fn 以单函数隔离 exec 本函数
+    # （命名空间不含 _redact_url_for_log），直接引用会 NameError 回归该钉桩，而该
+    # 测试文件不在本次写入范围；等价性由 test_v1719_integration_fixes 钉死防漂移。
+    s = str(value or "")
+    _LOGGER.warning("入驻数据 mcp_endpoint 非 URL 形态，按空处理: %r",
+                    s.split("?", 1)[0] + (" ?<masked>" if "?" in s else ""))
 
 
 def _redact_url_for_log(url) -> str:
@@ -522,7 +531,15 @@ class ConfigFlowHandler(ConfigFlow, BaseFlow, domain=DOMAIN):
         if entry := self.hass.config_entries.async_entry_for_domain_unique_id(
             DOMAIN, haid
         ):
-            _LOGGER.debug("Update existing assist entry: %s", config_data)
+            # D4（v1.7.19）：config_data 含 llm/stt/tts/mcp 端点内嵌 ?token= 与
+            # 一次性配网 uuid（抢注钥匙），原文落 DEBUG 即凭据外流。日志走脱敏
+            # 副本：端点复用 _redact_setup_for_log 的 URL 口径，uuid 复用
+            # _redact_setup_uuid 哈希引用。副本不影响 entry 更新——下方仍传完整
+            # 未脱敏 config_data（脱敏只作用于日志，不改数据）。
+            _log_data = _redact_setup_for_log(config_data)
+            if "uuid" in _log_data:
+                _log_data["uuid"] = _redact_setup_uuid(_log_data["uuid"])
+            _LOGGER.debug("Update existing assist entry: %s", _log_data)
             return self.async_update_reload_and_abort(entry, data=config_data)
 
         await self.async_set_unique_id(haid)

@@ -68,7 +68,12 @@ def test_voice_page_opens_ha_assist_directly_and_keeps_web_voice():
     ):
         assert marker in voice
     assert "查看原生设置" not in voice and "把 Assist 放到桌面" not in voice
-    assert "Assist 小组件" not in voice and "iPhone / iPad" not in voice
+    # 手机桌面/系统语音指南必须用通用平台名，禁止再写回“一加 12”等具体机型。
+    assert 'id="desktopEntry"' in voice
+    for marker in ("安卓", "iPhone", "Assist for Android", "Start listening",
+                   "Siri", "快捷指令", "语音控制", "Google Assistant"):
+        assert marker in voice, marker
+    assert "一加 12" not in voice and "OnePlus 12" not in voice
     assert "官方 App 内会直接唤起原生 Assist" in voice
     assert 'href="assistant.html"' in voice
     assert "HTTPS 下按住说话" in voice and "HTTPS 麦克风" in voice
@@ -96,6 +101,20 @@ def test_overview_has_phone_voice_entry_and_voice_page_links_to_models():
     assert 'document.body.setAttribute("data-v2-top-tab", name);' in js
     assert 'closest("[data-v2-goto]")' in js
     assert 'setTopTab(name);' in js
+
+
+def test_voice_web_does_not_hardcode_oneplus_model_name():
+    """平台入口说明统一写“安卓”；不得再出现具体机型名。
+
+    负向断言放宽为大小写不敏感的 `一加|OnePlus`，覆盖 index.html / assistant.html /
+    js/*.js 全部文本（不再只查精确“一加 12”/“OnePlus 12”，避免变体漏网）。
+    """
+    targets = [WWW / "index.html", WWW / "assistant.html"]
+    targets += sorted((WWW / "js").glob("*.js"))
+    pat = re.compile(r"一加|OnePlus", re.IGNORECASE)
+    for path in targets:
+        text = path.read_text(encoding="utf-8")
+        assert not pat.search(text), f"{path.name} 仍含具体机型名（一加/OnePlus）"
 
 
 def test_llm_toggles_autosave_immediately_and_roll_back_on_failure():

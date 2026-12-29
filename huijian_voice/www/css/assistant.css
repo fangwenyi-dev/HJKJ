@@ -3,7 +3,7 @@
  * 方案 A + 调度台 Dispatch。本文件自包含，不依赖管理页的 huijian.css / voice.css。
  * 视觉令牌沿用「星辰大海」：深蓝夜空、天青强调、琥珀确认、红色错误、玻璃卡片。
  * 结构：令牌/重置 → 背景 → 页头 → 通用件 → 三栏 → 任务板 → 语音坞 → 上下文 → 识别层 → 响应式。
- * 版本：1.7.18
+ * 版本：1.7.19
  */
 
 :root {
@@ -924,6 +924,23 @@ summary:focus-visible,
 }
 .block-failed .result-label { color: #fecaca; }
 .block-failed .result-label .icon { color: var(--red); }
+
+/* W-1：澄清追问是正常语义回复，用中性提示样式（不再染红标「未成功」）。 */
+.block-clarify {
+  border-color: rgba(56, 189, 248, .16);
+  background: linear-gradient(155deg, rgba(56, 189, 248, .06), rgba(255, 255, 255, .018));
+}
+.block-clarify .result-label { color: var(--pale); }
+.block-clarify .result-label .icon { color: var(--pale); }
+
+/* W-1：其它 ok=false 但带文本的解释类回复（fallback/拒绝）：动作未执行，
+   偏警示（琥珀）但不再一律「未成功」红，仍允许播报。 */
+.block-notice {
+  border-color: rgba(251, 191, 36, .22);
+  background: linear-gradient(155deg, rgba(251, 191, 36, .08), rgba(255, 255, 255, .018));
+}
+.block-notice .result-label { color: #fde68a; }
+.block-notice .result-label .icon { color: var(--amber); }
 
 .pending-block {
   border-color: rgba(255, 255, 255, .085);

@@ -760,6 +760,19 @@ class Agent:
             refuse = self._pipeline_target_refusal(pipe, plan)
             if refuse:
                 return False, refuse
+            # R3（v1.7.19 深审复核）：创建/修改类工具的目标藏在
+            # `actions[*].params.target`，顶层 intent（HassCreateVoiceScene/
+            # HassCreateAutomation/HassUpdateAutomation）既不在点名查无白名单、
+            # 顶层 args 也没有 target ⇒ 上面三道闸对它整条空转。同一条
+            # `TurnDeviceOn{name:"客厅"}` 直发被拒，包进场景动作却 ok=true 进
+            # executor（锁闸已覆盖嵌套，过宽/查无/歧义没有）。逐 action 构造子
+            # Plan 复用同一批评据（与本地 `_build_actions` 同源），任一命中即
+            # 以与本地路径一致的话术拒收整单。无 pipeline 回指的老调用方零改动。
+            if name in _CHAIN_WRITE_TOOLS and isinstance(args, dict):
+                refuse = self._nested_actions_target_refusal(
+                    pipe, args.get("actions"), utterance or "")
+                if refuse:
+                    return False, refuse
         return await self.executor.run(plan)
 
     def _pipeline_target_refusal(self, pipe, plan) -> Optional[str]:
@@ -824,6 +837,86 @@ class Agent:
                             "（带上房间名或完整设备名）再试一次")
         except Exception:  # noqa: BLE001
             logger.exception("[Agent] LLM 工具计划歧义闸异常")
+        return None
+
+    def _nested_actions_target_refusal(self, pipe, actions,
+                                       utterance: str) -> Optional[str]:
+        """R3：创建/修改类工具的 `actions[]` 逐条过流水线目标闸（过宽/查无/歧义）。
+
+        与本地创建路径 `_build_actions` 同源：判据全部复用
+        `_pipeline_target_refusal`（其内部借 pipeline 既有判据函数），不另写第二套。
+        子 Plan 的 utterance 带上用户原话；临时 origin 的确认环/`_origin_ts` 恢复
+        语义由 `_pipeline_target_refusal` 保证，本方法不触碰任何对话态。任一动作
+        命中即返回拒答话术（调用方拒收整单，绝不入库/执行）。永不抛：判据故障交回
+        执行层闸，不新增哑口。
+        """
+        if not isinstance(actions, list):
+            return None
+        from .nlu.fast_path import Plan
+        try:
+            for act in actions:
+                if not isinstance(act, dict):
+                    continue
+                intent = act.get("intent")
+                params = act.get("params")
+                if not isinstance(intent, str) or not isinstance(params, dict):
+                    continue
+                sub = Plan(intent=intent, args=params, source="llm",
+                           utterance=utterance)
+                refuse = self._pipeline_target_refusal(pipe, sub)
+                if refuse:
+                    return refuse
+                refuse = self._nested_named_absent(pipe, intent, params)
+                if refuse:
+                    return refuse
+        except Exception:  # noqa: BLE001
+            logger.exception("[Agent] LLM 嵌套动作目标闸异常")
+        return None
+
+    def _nested_named_absent(self, pipe, intent: str,
+                             params: dict) -> Optional[str]:
+        """R3 点名查无补证：把动作里点名的名字本身喂进**同一条**判据函数。
+
+        本地路径的裁决证据是**动作子句**（「关掉会飞的灯」），而 LLM 通道只有整句
+        原话——创建句式「当我说X就…」的前缀让子句级修饰语提取器剥不干净（头部剥词
+        不认「当」、残段超 4 字即弃权），同一条闸对整句原话会空转。动作里的 name
+        正是「用户点名」的提取结果，把它当 utterance 再过一次
+        `_plan_named_absent_target`（救援/豁免/fail-open 纪律全随原函数），保证
+        「会飞的灯」无论原话是祈使句还是创建句式都被拒。名字查得着/泛称/无域一律
+        回 None（不据此拦）。永不抛。
+        """
+        try:
+            if not (callable(getattr(pipe, "_device_names", None))
+                    and callable(getattr(pipe, "_known_areas", None))
+                    and callable(getattr(pipe, "_real_areas", None))):
+                return None
+            from .nlu.fast_path import Plan
+            from .pipeline import _plan_named_absent_target
+            tgt = params.get("target")
+            if not isinstance(tgt, list):
+                return None
+            names = pipe._device_names()
+            known = pipe._known_areas()
+            real = pipe._real_areas()
+            for slot in tgt:
+                if not isinstance(slot, dict):
+                    continue
+                for dev in (slot.get("devices") or []):
+                    if not isinstance(dev, dict):
+                        continue
+                    nm = str(dev.get("name") or "").strip()
+                    if not nm:
+                        continue
+                    probe = Plan(intent=intent, args=params, source="llm",
+                                 utterance=nm)
+                    absent = _plan_named_absent_target(probe, names, known, real)
+                    if absent:
+                        logger.info("[Agent] LLM 嵌套动作点名设备查无「%s」→ 不执行",
+                                    absent)
+                        return (f"没有找到对应的设备「{absent}」，"
+                                f"换个叫法或带上房间名再试试")
+        except Exception:  # noqa: BLE001
+            logger.exception("[Agent] LLM 嵌套动作点名查无闸异常")
         return None
 
 

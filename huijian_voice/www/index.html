@@ -17,9 +17,9 @@
 <meta name="theme-color" content="#071426">
 <title>慧尖语音 · 管理后台</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/huijian.css?v=1.7.18">
-<link rel="stylesheet" href="css/voice.css?v=1.7.18">
-<link rel="stylesheet" href="css/v2.css?v=1.7.18">
+<link rel="stylesheet" href="css/huijian.css?v=1.7.19">
+<link rel="stylesheet" href="css/voice.css?v=1.7.19">
+<link rel="stylesheet" href="css/v2.css?v=1.7.19">
 </head>
 <body>
 <!-- 「星辰大海」背景层（与网关加载项同一设计标准/同一固定种子＝同一片天）：
@@ -161,6 +161,31 @@
       <p>本页只增加一个直接唤起 HA 语音助手的入口，不会修改你在 HA 中已有的 Assist 管道、桌面小组件或默认助手设置。</p>
       <p class="hint">如果 HA 内有多个 Assist 管道，HA 的语音助手会使用上次选择的管道；你可以直接在 HA 语音助手对话框顶部切换。</p>
     </aside>
+    <article class="card v2-native-desktop" id="desktopEntry">
+      <p class="v2-kicker">桌面与系统入口</p>
+      <h3>添加到桌面，或用系统语音启动</h3>
+      <p class="v2-native-desktop-lead">本加载项提供语音引擎和「慧尖语音」Assist 管道；桌面图标、系统助手入口由 HA Companion App 提供。以下入口都选「慧尖语音」。</p>
+      <div class="v2-platform-grid">
+        <div class="v2-platform">
+          <h4><span class="v2-platform-tag">安卓</span>桌面组件与系统助手</h4>
+          <ol class="v2-platform-steps">
+            <li><b>添加到桌面</b><p>长按桌面 → 小组件 → Home Assistant → Assist；选择服务器和「慧尖语音」，打开「Start listening / 开始聆听」。</p></li>
+            <li><b>设为默认助手</b><p>HA App → 设置 → 伴侣应用 → Assist for Android → 设为默认。之后长按电源键或系统语音手势会启动 HA Assist。</p></li>
+            <li><b>可选唤醒词</b><p>在 Assist for Android 打开 Wake word detection，可选 Hey Nabu / Hey Jarvis；属于实验功能，会增加耗电。</p></li>
+          </ol>
+          <p class="hint">这是把安卓默认助手替换成 HA，不是让 Google Assistant 调用慧尖；Google 的语音唤醒硬件不对第三方开放。</p>
+        </div>
+        <div class="v2-platform">
+          <h4><span class="v2-platform-tag">iPhone</span>桌面组件与快捷指令</h4>
+          <ol class="v2-platform-steps">
+            <li><b>添加到桌面 / 锁屏</b><p>长按桌面或锁屏 → 添加小组件 → Home Assistant → Assist；选择「慧尖语音」。也可放到控制中心或操作按钮。</p></li>
+            <li><b>Siri 快捷指令</b><p>在快捷指令 App 添加 Home Assistant 的 Assist in app、Assist prompt 或 Perform action，命名后说「嘿 Siri，快捷指令名」。</p></li>
+            <li><b>系统语音控制</b><p>设置 → 辅助功能 → 语音控制 → 自定命令 → 运行快捷指令，可为 Assist in app 设置自定义启动口令。</p></li>
+          </ol>
+          <p class="hint">iPhone 不能把 HA 设为默认助手，Siri 也不能把任意一句话转给慧尖；Siri 只能触发固定快捷指令，或用语音控制口令先启动 Assist 再说话。</p>
+        </div>
+      </div>
+    </article>
   </div>
   <article class="card v2-web-voice-card" id="webVoiceCard">
     <div class="v2-web-voice-copy">
@@ -469,7 +494,7 @@
 
 <script>
 "use strict";
-const CURRENT_VERSION = "1.7.18";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
+const CURRENT_VERSION = "1.7.19";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
 // 音色表 = kokoro-multi-lang-v1_1 官方 103 sid 全表（k2-fsa docs sid 表实证；
 // 标注=对用户上传试听样本的 CAM++ 声纹溯源榜：v1_1 不含晓晓/云扬，
 // sid18=zf_026 女声最似晓晓(0.454 全场最近)，sid81=zm_055 最似云扬）
@@ -747,9 +772,15 @@ function renderEnvOverrideHints(){
 async function loadSettings(){
   /* v1.7.13：管理页自动保存在途时不拉取/应用旧快照，避免复选框被翻回旧值。 */
   if (typeof window !== "undefined" && typeof window.v2SettingsBusy === "function" && window.v2SettingsBusy()) return S;
+  /* W-2：捕获请求起点的设置版本。首开 ?tab=backend 时 GET 可能慢（数秒），期间用户
+     切 LLM 开关触发自动保存（版本前进、POST 先完成）；旧 GET 返回时若版本已变则整份
+     丢弃快照——不写 DOM、不置 S/settingsLoaded，交由 v2 在途结束后重取一次。 */
+  const _rev0 = (typeof window !== "undefined" && typeof window.v2SettingsRev === "function") ? window.v2SettingsRev() : 0;
   let _settings;
   try { _settings = await api("/api/settings"); } catch(e){ toast("读取设置失败："+e.message); return; }
   if (typeof window !== "undefined" && typeof window.v2SettingsBusy === "function" && window.v2SettingsBusy()) return S;
+  const _revNow = (typeof window !== "undefined" && typeof window.v2SettingsRev === "function") ? window.v2SettingsRev() : 0;
+  if (_revNow !== _rev0) return null;   // 版本已前进：丢弃旧快照（legacy 字段一并保护）
   S = _settings;
   // v1.7.8（V-11）：旧后端没有该字段 → 正常隐藏提示。
   _envOverrideKeys = Array.isArray(S._env_override_keys) ? S._env_override_keys.map(String) : [];
@@ -1475,8 +1506,8 @@ $("#regenBtn").onclick = async ()=>{
   try { await post("/api/token/regenerate",{}); toast("已重置"); loadEndpoints(); } catch(e){ toast(e.message); }
 };
 </script>
-<script src="js/starsky.js?v=1.7.18"></script>
-<script src="js/native-assist.js?v=1.7.18"></script>
-<script src="js/v2.js?v=1.7.18"></script>
+<script src="js/starsky.js?v=1.7.19"></script>
+<script src="js/native-assist.js?v=1.7.19"></script>
+<script src="js/v2.js?v=1.7.19"></script>
 </body>
 </html>

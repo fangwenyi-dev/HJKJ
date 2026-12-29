@@ -1077,6 +1077,28 @@ _BARE_AC_EN_RE = re.compile(
     re.IGNORECASE,
 )
 
+# R2（v1.7.19 深审复核）：dashboard 聚合实体的保守启发式。真实 HA 里 climate 域
+# 常有「全屋温控聚合」实体（entity_id 形如 climate.linus_dashboard_all_climates_area_*，
+# friendly_name 含 "All Thermostats"/"All Climates"），它们不是一台可选空调，绝不能
+# 被列进澄清清单让用户去「打开」。写成常量便于扩展；只按这两种形状过滤，不臆测
+# 其它实体（宁漏滤不误滤——漏滤只是多列一项，误滤会把真空调藏掉）。
+_BARE_AC_AGG_EID_PREFIXES = ("climate.linus_dashboard_",)
+_BARE_AC_AGG_NAME_MARKERS = ("all thermostats", "all climates")
+
+
+def _bare_ac_device_word(raw: str) -> str:
+    """R2：澄清话术里的设备词跟随用户原句命中的名词。
+
+    `_BARE_AC_*_RE` 只接 空调/空調/冷气/暖气/ac 这几类名词：命中「暖气」就说暖气
+    （纯暖气设备不该被叫成「空调」），命中「冷气」就说冷气，其余（空调/空調/英文
+    ac/air conditioner）一律归「空调」。
+    """
+    if "暖气" in raw:
+        return "暖气"
+    if "冷气" in raw:
+        return "冷气"
+    return "空调"
+
 # P2-13 风险意图：解锁（含 D7 反转形态 TurnDeviceOff×锁）与删除族。
 # v1.1.27：同族锁动作一并入闸——上锁同样是不可逆的门禁动作（此前只认 HassUnlock，
 # 「锁上大门」无确认环直拔门锁）。HassTurnOn×lock 仍不在闸内（D7 语义下那是"上锁"
@@ -1696,7 +1718,7 @@ class Pipeline:
         # 房间。fast_path 的缺区域 MISS 保持原样（安全红线不在这里放宽），
         # 只是不再把一句 5 字口令交给远程模型。仅接整句裸空调开关，带任何
         # 区域/型号限定或其他句式都不命中。
-        bare_ac = self._bare_ac_clarify(text)
+        bare_ac = await self._bare_ac_clarify(text)
         if bare_ac is not None:
             return bare_ac
         # ⑥ LLM
@@ -1926,7 +1948,7 @@ class Pipeline:
         self._remember_turn(origin, text, reply.text)
         return reply
 
-    def _bare_ac_clarify(self, text: str) -> Optional[Reply]:
+    async def _bare_ac_clarify(self, text: str) -> Optional[Reply]:
         """把「打开/关闭裸空调」挡在 LLM 之前，用本机清单快速问清房间。
 
         数据依据（2026-12-29 实测）：STT 1.62s、TTS 0.24s，而裸空调句落到
@@ -1934,19 +1956,49 @@ class Pipeline:
         体感极慢。本函数只做**本地澄清**：不产计划、不调用 executor、不改
         fast_path 的「空调缺区域」MISS 语义；带区域/型号的句子由既有车道
         正常处理，不会走到这里。拿不到空调清单时也如实本地回答，绝不外呼。
+
+        R1（v1.7.19 深审复核）：改 async 并经 `await self.ha.states()` 取数
+        （它自带 TTL 刷新）——旧形同步读 `ha._states` 裸缓存，既不刷新也不查
+        新鲜度，空缓存时错答「没有找到可控制的空调设备」（实测 states() 调用
+        次数 0）。HA 不可达 / 快照明确失效（`states_stale` 口径）则如实降级，
+        绝不外呼 LLM、绝不执行。
+        R2（v1.7.19）：过滤 dashboard 聚合实体；同区域多台列出可区分的友好名
+        （去重后）而非只给区域示例；设备词跟随原句名词（暖气句说「暖气」）。
         """
         raw = _strip_punct(text or "")
         if not raw or not (_BARE_AC_ZH_RE.match(raw) or _BARE_AC_EN_RE.match(raw)):
             return None
+        word = _bare_ac_device_word(raw)
+        # R1：经 states() 取数（TTL 刷新），绝不同步读裸缓存。
+        states = None
+        try:
+            states = await self.ha.states()
+        except Exception:  # noqa: BLE001 —— HA 不可达：如实降级，绝不外呼
+            states = None
+        stale = ""
+        try:
+            fn = getattr(self.ha, "states_stale", None)
+            if callable(fn):
+                stale = str(fn() or "")
+        except Exception:  # noqa: BLE001 —— 新鲜度判据故障按可得处理
+            stale = ""
+        if states is None or stale:
+            # HA 不可达 / 快照明确失效：不拿陈旧或空清单冒充现行设备。
+            return Reply("现在拿不到设备清单，请稍后再试或带房间名再说一次。",
+                         "clarify", ok=False,
+                         trace=["裸空调缺区域:设备清单不可得(跳过LLM)"])
         available: list[tuple[str, str]] = []
         all_ents: list[tuple[str, str]] = []
         try:
-            states = getattr(self.ha, "_states", None) or {}
-            for eid, ent in states.items():
+            for eid, ent in (states or {}).items():
                 if not str(eid).startswith("climate."):
                     continue
                 attrs = (ent or {}).get("attributes") or {}
                 fn = re.sub(r"\s+", " ", str(attrs.get("friendly_name") or eid)).strip()
+                # R2：聚合实体不是可选空调（保守启发式，见常量头注）。
+                if (str(eid).lower().startswith(_BARE_AC_AGG_EID_PREFIXES)
+                        or any(m in fn.lower() for m in _BARE_AC_AGG_NAME_MARKERS)):
+                    continue
                 state = str((ent or {}).get("state") or "").strip().lower()
                 all_ents.append((eid, fn))
                 if state not in ("unavailable", "unknown"):
@@ -1954,9 +2006,9 @@ class Pipeline:
         except Exception:  # noqa: BLE001 —— 清单故障只能降级话术，不得外呼
             available, all_ents = [], []
         if not all_ents:
-            say = "没有找到可控制的空调设备，请先在 Home Assistant 里确认空调实体。"
+            say = f"没有找到可控制的{word}设备，请先在 Home Assistant 里确认{word}实体。"
         elif not available:
-            say = "空调设备当前都不可用，请先在 Home Assistant 里检查空调实体。"
+            say = f"{word}设备当前都不可用，请先在 Home Assistant 里检查{word}实体。"
         else:
             # 优先用 HA 区域名（"办公室"）而不是集成生成的实体友好名
             # （"办公室空调  空调"/"办公室 All Thermostats"）：真实家庭同时
@@ -1964,35 +2016,43 @@ class Pipeline:
             # 当成另一台可选空调；没有区域映射时才退回友好名。
             areas = getattr(self.ha, "_areas", None) or {}
             eareas = getattr(self.ha, "_entity_area", None) or {}
-            labels: list[str] = []
-            for eid, fn in available:
-                label = ""
+
+            def _area_of(eid: str) -> str:
                 try:
                     aid = eareas.get(eid)
-                    label = str(areas.get(aid) or "").strip() if aid else ""
+                    return str(areas.get(aid) or "").strip() if aid else ""
                 except Exception:  # noqa: BLE001 —— 地图故障回落设备名
-                    label = ""
-                if not label:
-                    label = fn
-                if label and label not in labels:
-                    labels.append(label)
-            if not labels:
-                labels = [fn for _eid, fn in available]
-            first = labels[0] if labels else "办公室"
-            example = first if "空调" in first else first + "空调"
-            if len(available) == 1 and len(labels) == 1:
-                say = (f"家里只有一台空调，在「{first}」。"
+                    return ""
+
+            rows = [(eid, fn, _area_of(eid)) for eid, fn in available]
+            area_labels = list(dict.fromkeys(a for _e, _f, a in rows if a))
+            no_area_fns = list(dict.fromkeys(fn for _e, fn, a in rows if not a))
+            first = (area_labels or no_area_fns)[0]
+            example = first if word in first else first + word
+            if len(available) == 1:
+                say = (f"家里只有一台{word}，在「{first}」。"
                        f"请说「打开{example}」或「关闭{example}」。")
-            elif len(labels) == 1:
-                say = (f"家里的 {len(available)} 台空调都在「{first}」。"
-                       f"请说清是哪一台，比如「打开{example}」。")
+            elif len(area_labels) == 1 and not no_area_fns:
+                # R2：同区域多台——列出可区分的友好名（去重后），不再只给区域示例。
+                names = list(dict.fromkeys(fn for _e, fn, _a in rows))
+                shown = "、".join(names[:5]) + (" 等" if len(names) > 5 else "")
+                if len(names) > 1:
+                    # 示例挑一个不等于「区域+设备词」泛称的名字，才真能区分两台。
+                    pick = next((n for n in names if n != example), names[0])
+                    say = (f"家里的 {len(available)} 台{word}都在「{first}」：{shown}。"
+                           f"请说清是哪一台，比如「打开{pick}」。")
+                else:
+                    say = (f"家里的 {len(available)} 台{word}都在「{first}」，"
+                           f"名字都叫「{names[0]}」。请说清是哪一台，"
+                           f"或到 Home Assistant 里改成可区分的名字。")
             else:
+                labels = list(dict.fromkeys(area_labels + no_area_fns))
                 shown = "、".join(labels[:5])
                 if len(labels) > 5:
-                    say = (f"家里有 {len(labels)} 个区域可控制空调（{shown} 等）。"
+                    say = (f"家里有 {len(labels)} 个区域可控制{word}（{shown} 等）。"
                            f"请带房间名再说一次，比如「打开{example}」。")
                 else:
-                    say = (f"家里可选的空调：{shown}。"
+                    say = (f"家里可选的{word}：{shown}。"
                            f"请说要哪一间，比如「打开{example}」。")
         return Reply(say, "clarify", ok=False,
                      trace=["裸空调缺区域:本地清单澄清(跳过LLM)"])

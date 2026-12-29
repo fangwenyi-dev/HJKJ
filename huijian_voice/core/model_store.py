@@ -823,6 +823,55 @@ class ModelStore:
         self._set_status(entry["_key"], state="failed", detail="全部源失败；可手动导入")
         return False
 
+    def _migrate_extras_from_backup(self, key: str, entry: dict,
+                                    backup: Path, target: Path) -> None:
+        """R4：整树替换删除旧树备份前，把 lock 仍声明、旧树中已在场的附属迁入新树。
+
+        只迁「lock 声明 + 旧树确有 +（lock 提供 sha256 则）校验通过」的文件；新树
+        已有同名文件不覆盖（主包自带副本优先，交 `_ensure_extra_files` 校验）；
+        无登记哈希＝无从判，视同可迁（与 `_ensure_extra_files` 同纪律）。坏字节
+        **不迁**（免得把坏副本带进新树隐身），回落既有 import/→urls 重取路径。
+        单文件迁移失败只记日志、不阻断——本方法跑在新树**提交成功之后**，绝不改动
+        「解包/校验失败保留或恢复旧树」的既有回滚语义。永不抛。
+        """
+        extras = entry.get("extra_files") or []
+        if not extras:
+            return
+        import shutil
+        top = entry.get("top_dir", "")
+        old_base = backup / top if top and (backup / top).is_dir() else backup
+        new_base = target / top if top and (target / top).is_dir() else target
+        for ef in extras:
+            name = str(ef.get("file") or "")
+            if not name:
+                continue
+            src = old_base / name
+            dst = new_base / name
+            tmp = None
+            try:
+                if not src.is_file() or dst.exists():
+                    continue
+                expected = str(ef.get("sha256") or "")
+                if expected and not self._sha_ok(src, expected):
+                    logger.warning("[模型] %s 附属 %s 旧树副本字节与登记不符 → "
+                                   "不迁移坏文件（走导入/多源重取）", key, name)
+                    continue
+                new_base.mkdir(parents=True, exist_ok=True)
+                tmp = dst.with_suffix(dst.suffix + ".migrate.tmp")
+                shutil.copy2(src, tmp)
+                os.replace(tmp, dst)
+                tmp = None
+                logger.info("[模型] %s 附属 %s 已从旧树迁入新树（整树替换保留）",
+                            key, name)
+            except Exception as e:  # noqa: BLE001 —— 迁移失败不得阻断整树替换
+                logger.warning("[模型] %s 附属 %s 迁移失败（不阻断，走重取）: %s",
+                               key, name, e)
+                if tmp is not None:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
     def _extract(self, key: str, tar_path: Path, entry) -> bool:
         target = self.models_dir / key
         staging = None
@@ -884,6 +933,12 @@ class ModelStore:
                 raise
             staging = None
             if backup is not None:
+                # R4（v1.7.19 深审复核）：lock 声明的附属（Matcha 的 vocos 等）
+                # 不在主 tarball 里、由 `_ensure_extra_files` 落在**旧解包树**内。
+                # 整树替换把旧树挪进备份后若直接删备份，附属随旧树一起消失——
+                # 离线/自动下载关闭时 `_ensure_extra_files` 重取不到 ⇒ 原本可用的
+                # TTS 永久 incomplete。故删备份前先把校验通过的附属迁入新树。
+                self._migrate_extras_from_backup(key, entry, backup, target)
                 import shutil
                 if backup.is_dir():
                     shutil.rmtree(backup, ignore_errors=True)

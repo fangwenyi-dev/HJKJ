@@ -19,7 +19,7 @@
  *   - 动态文本一律走 textContent，不拼 HTML；图标是本地内联 SVG。
  *   - 原始音频与文本只在内存中，不写入 localStorage；会话 id 只在内存中。
  *
- * 版本：1.7.18
+ * 版本：1.7.19
  */
 (function () {
   'use strict';
@@ -991,6 +991,10 @@
 
     const ok = reply.ok === true;
     const source = reply.source;
+    // W-1：「本轮是否有可播报回复」取决于文本，与「动作是否执行」(ok) 解耦。
+    // 后端 Reply.ok 语义是动作是否执行；clarify/fallback/拒绝等解释类回复
+    // ok=false 但带正常文本，仍是可播报的助手回复，不得一律染红标「未成功」。
+    const hasText = !!(reply.text && reply.text.trim());
     let kindClass = 'task-done';
 
     if (ok && source === 'confirm') {
@@ -1002,13 +1006,7 @@
       let iconName = 'message';
       let bodyText = reply.text;
 
-      if (!ok) {
-        variant = 'failed';
-        labelText = '未成功';
-        iconName = 'alert';
-        if (!bodyText) bodyText = '请求未成功，请稍后重试。';
-        kindClass = 'task-failed';
-      } else if (source === 'confirm_exec') {
+      if (source === 'confirm_exec') {
         variant = 'executed';
         labelText = '已执行';
         iconName = 'check';
@@ -1016,13 +1014,34 @@
         variant = 'canceled';
         labelText = '已取消';
         iconName = 'x';
+      } else if (!ok && source === 'clarify') {
+        // 澄清追问（v1.7.17 裸空调本地澄清主路径）：中性提示，不是失败。
+        variant = 'clarify';
+        labelText = '需要你补充';
+        iconName = 'message';
+        kindClass = 'task-clarify';
+        if (!bodyText) bodyText = '需要你补充一点信息，我才能继续。';
+      } else if (!ok && hasText) {
+        // 其它 ok=false 但带文本的解释类回复（fallback/音乐/创建拒绝等）：
+        // 动作未执行，偏警示但不再一律「未成功」，仍允许播报。
+        variant = 'notice';
+        labelText = '未执行';
+        iconName = 'alert';
+        kindClass = 'task-notice';
+      } else if (!ok) {
+        // ok=false 且无文本：真正的失败兜底（传输/服务错误一般走 renderFailure）。
+        variant = 'failed';
+        labelText = '未成功';
+        iconName = 'alert';
+        bodyText = '请求未成功，请稍后重试。';
+        kindClass = 'task-failed';
       } else if (!bodyText) {
         bodyText = '（服务未返回文字内容）';
       }
       appendResultBlock(task, variant, labelText, iconName, bodyText);
     }
 
-    if (ok && reply.text) appendTaskTools(task);
+    if (hasText) appendTaskTools(task);
     if (reply.trace && reply.trace.length) task.appendChild(createTrace(reply.trace));
 
     task.classList.remove('task-pending');
@@ -1200,7 +1219,9 @@
           state.pendingConfirm = null;
         }
         renderPending();
-        if (state.ttsEnabled && reply.ok && reply.text) {
+        // W-1：自动播报只看是否有文本，不再要求 ok=true（clarify/fallback 等
+        // ok=false 的正常语义回复也要播报）。确认卡语义与 pendingConfirm 判定不变。
+        if (state.ttsEnabled && reply.text) {
           playReply(task, reply.text).catch(noop);
         }
       }

@@ -337,8 +337,16 @@ def test_llm_automation_write_when_enabled():
 
 # ── D. 本地理解的两处安全修复（2026-09-15 实证）──────────────────
 class FakeHAWithAreas:
-    """只有区域注册表的 HA 桩（过宽目标闸的判据来源）。"""
+    """只有区域注册表的 HA 桩（过宽目标闸的判据来源）。
+
+    v1.7.19：裸空调澄清改 async 并经 `ha.states()` 取数，本桩补一个 async
+    states()（读实例 `_states`，缺省空），与真客户端「states() 自带刷新」同形；
+    不提供 states_stale ⇒ 新鲜度判据按可得处理（既有 5 条裸空调钉语义不变）。
+    """
     _areas = {"a1": "客厅", "a2": "书房"}
+
+    async def states(self):
+        return dict(getattr(self, "_states", {}) or {})
 
 
 def test_ac_sentence_with_area_prefixed_device_name_still_parses():
@@ -718,7 +726,7 @@ def test_bare_ac_clarify_only_accepts_bare_power_imperatives():
         "把自动化1的动作改成打开空调", "打开空调然后打开灯",
         "今天适合开空调吗", "打开空调并关闭灯",
     ):
-        assert pipe._bare_ac_clarify(text) is None, text
+        assert asyncio.run(pipe._bare_ac_clarify(text)) is None, text
 
 
 def test_bare_ac_clarify_prefers_areas_and_ignores_dashboard_aggregates():
@@ -739,7 +747,7 @@ def test_bare_ac_clarify_prefers_areas_and_ignores_dashboard_aggregates():
         "climate.ac_0": "a1", "climate.ac_1": "a2",
         "climate.agg_office": "a1", "climate.agg_meeting": "a2",
     }
-    r = _pipe(agent=FakeAgent(), ha=ha)._bare_ac_clarify("打开空调")
+    r = asyncio.run(_pipe(agent=FakeAgent(), ha=ha)._bare_ac_clarify("打开空调"))
     assert r is not None and r.source == "clarify"
     assert "办公室" in r.text and "会议室" in r.text, r.text
     assert "All Thermostats" not in r.text and "空调  空调" not in r.text, r.text
