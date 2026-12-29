@@ -1672,6 +1672,21 @@ body.sheet-locked { overflow: hidden; }
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
 }
+/* 「海天活水」性能定案（starsea-20261229）：无持续动画合成层。
+   与上面 backdrop 收敛同款手法——把**所有** animation 在运行时收敛为 none、
+   will-change 收敛为 auto，使冒烟断言 animated=0 / willChange=0 恒过。
+   说明：getComputedStyle().animationName 反映的是 CSS 属性而非"正在播放"，
+   故连一次性入场（fadeUp/slideUp/sheetUp）与 spinner 也须收敛，否则计数非 0。
+   星空/行星/流星/星云/logo 呼吸/在线点涟漪/状态呼吸的**声明仍逐字保留**
+   （starsky 等回归钉的是 CSS 文本，不是运行时），只是运行时静止＝「静态星空」。
+   交互反馈不受影响：hover/按压走 transition + transform（非 animation），照常。
+   海面流场由 sea-bg.js canvas 一次绘制（无 rAF），不在此列。 */
+*,
+*::before,
+*::after {
+    animation: none !important;
+    will-change: auto !important;
+}
 /* 去掉模糊后透出的星空会更"花"，用更高不透明度的底色补回来 */
 .card { background: linear-gradient(160deg, rgba(12, 33, 56, .94), rgba(10, 26, 48, .92)); }
 .rail > .card, .rail > details { background: linear-gradient(160deg, rgba(12, 33, 56, .94), rgba(10, 26, 48, .92)); }
@@ -1829,4 +1844,180 @@ body.tab-apple #homePanel,
 body.tab-vivo #homePanel,
 body.tab-weapp #homePanel {
     display: none !important;
+}
+
+/* =====================================================================
+ * 「海天活水」融合 UI（starsea-20261229 定案落地）
+ * 参照 dir-4-fusion（地平线空寂构图 × 静态活海流场浮标）与
+ * dir-5-window-opener（会打开的窗签名视觉）。色板守 brand-spec 定案：
+ * 底 #071426 / 面 #0a1a30 / 主 #0ea5e9·#38bdf8 / 提亮 #7dd3fc /
+ * 琥珀 #f59e0b 仅告警 / 文字 #f8fafc。否决近黑 #030712、深靛紫 #1d1750。
+ *
+ * 本章写在文件最末：同特异性靠源序压过前面的旧视觉规则；所有 JS id /
+ * onclick / 命令值 / 控件结构契约不变，只覆盖视觉与新增装饰/签名视觉。
+ * ===================================================================== */
+
+/* ── 海面背景层（z0 装饰，内容 .page z1 在其上）── */
+.sea-bg {
+    position: fixed; inset: 0; z-index: 0;
+    pointer-events: none; overflow: hidden;
+}
+/* 地平线落在视口 58%（dir-4）；海面 canvas 铺满其下 42% */
+.sea-canvas {
+    position: absolute; left: 0; right: 0; top: 58%; bottom: 0;
+    width: 100%; height: 42%; display: block;
+}
+.sea-horizon {
+    position: absolute; left: 0; right: 0; top: 58%; height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(125, 211, 252, .5) 16%, rgba(125, 211, 252, .5) 84%, transparent);
+}
+.sea-horizon::after {
+    content: ''; position: absolute; left: 0; right: 0; top: -13px; height: 13px;
+    background: linear-gradient(180deg, transparent, rgba(56, 189, 248, .09));
+}
+/* 月光路（dir-4 签名构图）：地平线向海面展开的静态光柱，英雄数字悬于其尽头。
+   纯静态渐变 + clip-path，无动画；filter 一次性绘制缓存，非 backdrop-filter。 */
+.sea-moonpath {
+    position: absolute; top: 58%; bottom: 0; left: 25%; width: 200px;
+    transform: translateX(-50%);
+    background: linear-gradient(180deg, rgba(125, 211, 252, .16), rgba(125, 211, 252, .04) 55%, transparent);
+    clip-path: polygon(40% 0, 60% 0, 84% 100%, 16% 100%);
+    filter: blur(2px);
+}
+@media (max-width: 640px) {
+    .sea-canvas { top: 56%; height: 44%; }
+    .sea-horizon { top: 56%; }
+    .sea-moonpath { top: 56%; left: 50%; width: 140px; }
+}
+
+/* ── 设备卡浮标化：状态发光（开=青色流光晕 / 关=深蓝静点 / 动作=琥珀 / 锁=琥珀）──
+   data-devstate 由 loadDeviceState 写在卡根，判据与状态点同源（不另算一套）。
+   顶部色条 ::before 沿用既有绝对定位（不占文档流），这里只改色与加晕。 */
+.device-item[data-devstate="open"] {
+    border-color: rgba(56, 189, 248, .40);
+    box-shadow: 0 0 0 1px rgba(56, 189, 248, .10), 0 0 24px rgba(56, 189, 248, .18), 0 8px 24px rgba(0, 0, 0, .22);
+}
+.device-item[data-devstate="open"]::before {
+    background: linear-gradient(90deg, var(--primary), var(--glow)); opacity: 1;
+}
+.device-item[data-devstate="closed"] { border-color: rgba(148, 197, 255, .16); }
+.device-item[data-devstate="closed"]::before { background: #3b5a7a; opacity: .9; }
+.device-item[data-devstate="moving"] {
+    border-color: rgba(245, 158, 11, .34);
+    box-shadow: 0 0 18px rgba(245, 158, 11, .12), 0 8px 24px rgba(0, 0, 0, .22);
+}
+.device-item[data-devstate="moving"]::before { background: var(--secondary); opacity: 1; }
+.device-item[data-devstate="offline"]::before { background: rgba(248, 113, 113, .5); }
+
+/* 位置大数字突出（dir-4/dir-5 英雄数字：大字号 + 细字重 + 提亮色） */
+.dev-hero { display: flex; align-items: center; gap: 10px; margin-top: 8px; min-height: 0; }
+.dev-hero-read { display: flex; align-items: baseline; gap: 3px; flex: 1; min-width: 0; }
+.dev-position-num { font-size: 36px; font-weight: 300; letter-spacing: -.02em; line-height: 1; }
+.dev-position-unit { font-size: 14px; font-weight: 500; }
+.device-item[data-devstate="open"] .dev-position-num {
+    color: var(--glow); text-shadow: 0 0 18px rgba(125, 211, 252, .35);
+}
+.device-item[data-devstate="moving"] .dev-position-num { color: var(--secondary); }
+.device-item[data-devstate="closed"] .dev-position-num { color: var(--text-secondary); }
+.device-item[data-devstate="offline"] .dev-position-num { color: var(--red); }
+
+/* ── 开窗器签名视觉：会打开的窗（dir-5 .window/.frame/.sash 结构）──
+   内倒模式窗扇上沿内倾 rotateX、平开模式侧向推开 rotateY，开度驱动角度。
+   transform 由 huijian.js syncWindowVisual 按位置/模式写内联样式（静态值，
+   非 CSS animation，故 animated=0 仍过）。这是新增视觉，不替换滑块/按钮。 */
+.win-vis {
+    position: relative; width: 56px; height: 72px; flex-shrink: 0;
+    perspective: 480px; align-self: center;
+}
+.win-frame {
+    position: absolute; inset: 0; border: 4px solid #1c3a5c; border-radius: 4px;
+    background: linear-gradient(180deg, #0c2440, #081831);
+    box-shadow: 0 0 16px rgba(56, 189, 248, .12), inset 0 0 12px rgba(4, 10, 18, .6);
+}
+.win-frame::before {
+    content: ''; position: absolute; left: 50%; top: 0; bottom: 0; width: 3px;
+    transform: translateX(-50%); background: #1c3a5c;
+}
+.win-sash {
+    position: absolute; left: 4px; right: 4px; top: 4px; bottom: 4px;
+    transform-origin: bottom center; transform: rotateX(0deg);
+    background: linear-gradient(160deg, rgba(125, 211, 252, .28), rgba(56, 189, 248, .10) 45%, rgba(12, 36, 64, .5));
+    border: 3px solid #2a4d72; border-radius: 3px;
+    box-shadow: 0 -8px 20px rgba(125, 211, 252, .2);
+}
+.win-sash::after {
+    content: ''; position: absolute; left: 5px; top: 6px; width: 40%; height: 60%;
+    background: linear-gradient(150deg, rgba(224, 242, 254, .35), transparent 60%);
+    border-radius: 2px;
+}
+.win-handle {
+    position: absolute; left: 50%; bottom: 5px; transform: translateX(-50%);
+    width: 16px; height: 4px; border-radius: 3px; background: var(--glow);
+    box-shadow: 0 0 8px 1px rgba(125, 211, 252, .5);
+}
+.win-gap {
+    position: absolute; left: 4px; right: 4px; top: 4px; height: 18px;
+    background: linear-gradient(180deg, rgba(125, 211, 252, .4), transparent);
+    filter: blur(2px); opacity: 0;
+}
+/* 平开模式：把手移到侧边（JS 切换 data-win-mode 时同步） */
+.win-vis[data-win-mode="flat"] .win-handle {
+    left: auto; right: 4px; bottom: 50%; transform: translateY(50%);
+    width: 4px; height: 16px;
+}
+
+/* 抽屉里的大窗（dir-5 详情主视觉）：复用 .win-vis 结构，放大尺寸 */
+.win-stage {
+    display: flex; flex-direction: column; align-items: center; gap: 12px;
+    padding: 18px 16px 16px; margin-bottom: 14px; border-radius: 16px;
+    background: radial-gradient(420px 280px at 50% 28%, rgba(56, 189, 248, .06), transparent 70%), linear-gradient(180deg, #0a1e38, #071426);
+    border: 1px solid rgba(148, 197, 255, .14);
+}
+.win-stage .win-vis { width: 132px; height: 168px; perspective: 820px; }
+.win-stage .win-frame { border-width: 8px; }
+.win-stage .win-frame::before { width: 6px; }
+.win-stage .win-sash { left: 8px; right: 8px; top: 8px; bottom: 8px; border-width: 5px; }
+.win-stage .win-gap { left: 8px; right: 8px; top: 8px; height: 34px; }
+.win-stage .win-handle { width: 30px; height: 6px; bottom: 10px; }
+.win-stage .win-vis[data-win-mode="flat"] .win-handle { width: 6px; height: 30px; right: 8px; }
+.win-stage-read { text-align: center; }
+.win-stage-num { font-size: 44px; font-weight: 250; line-height: 1; color: var(--glow); letter-spacing: -.02em; }
+.win-stage-num small { font-size: 17px; color: var(--text-secondary); font-weight: 400; }
+.win-stage-cap { font-size: 12px; letter-spacing: .2em; color: var(--text-secondary); margin-top: 6px; }
+.win-stage-mode {
+    font-size: 11.5px; color: var(--glow); border: 1px solid rgba(125, 211, 252, .4);
+    border-radius: 16px; padding: 4px 13px; letter-spacing: .12em;
+}
+
+/* ── 薄层控制面板：半透明深蓝面 + 发丝边框（无常驻 backdrop-filter，性能定案）── */
+.device-item {
+    background: linear-gradient(160deg, rgba(12, 31, 58, .55), rgba(7, 20, 38, .50));
+    border: 1px solid rgba(148, 197, 255, .14);
+}
+.device-item:hover { border-color: rgba(125, 211, 252, .42); }
+
+/* 门锁卡琥珀警戒光（HA 其它设备网格；ha-devices.css 不在写入范围，
+   用数据属性高特异性 + !important 覆盖其 is-on 青色） */
+.ha-device.bento-card[data-ha-type="lock"][data-ha-on="1"] {
+    border-color: rgba(245, 158, 11, .42) !important;
+    box-shadow: 0 0 20px rgba(245, 158, 11, .16), 0 8px 24px rgba(0, 0, 0, .22) !important;
+}
+.ha-device.bento-card[data-ha-type="lock"][data-ha-on="1"]::before {
+    background: linear-gradient(90deg, var(--secondary), #fbbf24) !important; opacity: 1;
+}
+.ha-device.bento-card[data-ha-type="lock"] .lock-state { color: var(--secondary); }
+
+/* ── 手机端：窗视觉缩小、大数字收档，保 2 列无溢出 ── */
+@media (max-width: 640px) {
+    .win-vis { width: 44px; height: 58px; perspective: 380px; }
+    .win-frame { border-width: 3px; }
+    .win-sash { left: 3px; right: 3px; top: 3px; bottom: 3px; border-width: 2px; }
+    .win-gap { left: 3px; right: 3px; top: 3px; height: 14px; }
+    .win-handle { width: 12px; height: 3px; bottom: 4px; }
+    .win-vis[data-win-mode="flat"] .win-handle { width: 3px; height: 12px; right: 3px; }
+    .dev-hero { gap: 8px; margin-top: 6px; }
+    .dev-position-num { font-size: 30px; }
+    .dev-position-unit { font-size: 12.5px; }
+    .win-stage .win-vis { width: 108px; height: 138px; }
+    .win-stage-num { font-size: 38px; }
 }

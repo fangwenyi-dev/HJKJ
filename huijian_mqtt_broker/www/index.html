@@ -6,12 +6,12 @@
     <meta name="theme-color" content="#071426">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='0.9em' font-size='90'%3E%F0%9F%93%A1%3C/text%3E%3C/svg%3E">
     <title>慧尖科技</title>
-<link rel="stylesheet" href="css/huijian.css?v=2.9.5">
-<link rel="stylesheet" href="css/ha-devices.css?v=2.9.5">
-<link rel="stylesheet" href="css/huawei-life.css?v=2.9.5">
-<link rel="stylesheet" href="css/tuya-life.css?v=2.9.5">
-<link rel="stylesheet" href="css/apple-home.css?v=2.9.5">
-<link rel="stylesheet" href="css/vivo-life.css?v=2.9.5">
+<link rel="stylesheet" href="css/huijian.css?v=2.9.6">
+<link rel="stylesheet" href="css/ha-devices.css?v=2.9.6">
+<link rel="stylesheet" href="css/huawei-life.css?v=2.9.6">
+<link rel="stylesheet" href="css/tuya-life.css?v=2.9.6">
+<link rel="stylesheet" href="css/apple-home.css?v=2.9.6">
+<link rel="stylesheet" href="css/vivo-life.css?v=2.9.6">
 </head>
 <body>
     <noscript>
@@ -31,6 +31,15 @@
         <div class="stars-cluster" id="clusters"></div>
         <div class="planets" id="planets"></div>
     </div>
+    <!-- 「海天活水」融合 UI（starsea-20261229 定案）：地平线 + 静态海面流场。
+         与 .star-bg 同为 z0 装饰层、pointer-events:none，DOM 在其后 ⇒ 海面盖住
+         星空下半部，星点只留在地平线（视口 58%）之上。canvas 由 sea-bg.js 一次
+         绘制（无 rAF 循环），resize 防抖重绘。aria-hidden：纯装饰不进辅助技术。 -->
+    <div class="sea-bg" aria-hidden="true">
+        <canvas class="sea-canvas" id="seaCanvas"></canvas>
+        <div class="sea-moonpath"></div>
+        <div class="sea-horizon"></div>
+    </div>
     <!-- v2.4.6（用户点报「手机端流星被挡住了」）：流星单独成层。
          手机上卡片几乎铺满整屏（状态卡 78~399、全屋设备 407~685、右栏 702+），
          流星留在 z0 就等于看不见——这一层在桌面仍是 z0（保持"内容悬浮于星空"），
@@ -41,7 +50,7 @@
     <div class="page">
     <div class="header">
         <div class="brand">
-<span class="brand-logo"><img src="img/logo.png?v=2.9.5" alt="慧尖 logo"></span>
+<span class="brand-logo"><img src="img/logo.png?v=2.9.6" alt="慧尖 logo"></span>
             <div class="brand-text">
                 <h1>慧尖科技</h1>
                 <span class="ver" id="addonVersion"></span>
@@ -337,14 +346,15 @@
     <!-- v1.6.25 Web UI 三文件化：css/js 外置（相对路径，兼容 HA ingress 前缀）。
          CURRENT_VERSION 按测试锚留在本文件；huijian.js 复用此全局 let 绑定。
          v1.6.27 新增 starsky.js：纯装饰星野生成器（固定种子，零依赖零网络）。 -->
-<script>let CURRENT_VERSION = '2.9.5';</script>
-<script src="js/starsky.js?v=2.9.5"></script>
-<script src="js/qr.js?v=2.9.5"></script>
-<script src="js/huijian.js?v=2.9.5"></script>
-<script src="js/huawei-life.js?v=2.9.5"></script>
-<script src="js/tuya-life.js?v=2.9.5"></script>
-<script src="js/apple-home.js?v=2.9.5"></script>
-<script src="js/vivo-life.js?v=2.9.5"></script>
-<script src="js/a11y.js?v=2.9.5"></script>
+<script>let CURRENT_VERSION = '2.9.6';</script>
+<script src="js/starsky.js?v=2.9.6"></script>
+<script src="js/sea-bg.js?v=2.9.6"></script>
+<script src="js/qr.js?v=2.9.6"></script>
+<script src="js/huijian.js?v=2.9.6"></script>
+<script src="js/huawei-life.js?v=2.9.6"></script>
+<script src="js/tuya-life.js?v=2.9.6"></script>
+<script src="js/apple-home.js?v=2.9.6"></script>
+<script src="js/vivo-life.js?v=2.9.6"></script>
+<script src="js/a11y.js?v=2.9.6"></script>
 </body>
 </html>

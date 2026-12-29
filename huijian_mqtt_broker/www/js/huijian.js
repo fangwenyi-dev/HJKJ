@@ -1727,11 +1727,30 @@
                 '</div></div>' +
                 '<div class="device-status" id="dev-state-' + safeDevId + '">加载中' + (batteryText ? ' | ' + batteryText : '') + '</div>';
 
-            // === 位置主读数：Apple 风格的大号数字承担第一眼信号 ===
+            // === 位置主读数 + 开窗器签名视觉「会打开的窗」（海天活水融合 UI）===
+            // 大号数字承担第一眼信号（dir-4 英雄数字）；左侧紧凑窗视觉（dir-5
+            // .window/.frame/.sash 结构）：内倒模式窗扇上沿内倾 rotateX、平开模式
+            // 侧向推开 rotateY，开度驱动角度。新增视觉，不替换下方滑块/按钮。
+            // 初始 transform 按首屏位置/模式内联烘焙；轮询/拖动由 syncWindowVisual 刷新。
+            // 初始模式直接读 cover 实体真值 wind_lock_mode（0=内倒 1=平开），不引入
+            // 额外函数依赖（renderDevice 会被隔离单测抽出跑）；乐观态/真值刷新由
+            // loadDeviceState → syncWindowVisual（windLockModeOf）兜底。
+            const wlRaw0 = coverEntity && coverEntity.attributes ? coverEntity.attributes.wind_lock_mode : undefined;
+            const winMode0 = (supportsWindLock && wlRaw0 === 1) ? 'flat' : 'tilt';
+            const posNum0 = (currentPos === '--') ? 0 : Number(currentPos);
+            const frac0 = Math.max(0, Math.min(100, isFinite(posNum0) ? posNum0 : 0)) / 100;
+            const sashStyle0 = winMode0 === 'flat'
+                ? 'transform-origin:left center;transform:rotateY(' + (-frac0 * 58).toFixed(1) + 'deg)'
+                : 'transform-origin:bottom center;transform:rotateX(' + (frac0 * 52).toFixed(1) + 'deg)';
             html += '<div class="dev-hero" aria-live="polite">' +
+                '<div class="win-vis" data-win-mode="' + winMode0 + '" aria-hidden="true">' +
+                '<div class="win-frame"></div>' +
+                '<div class="win-gap" style="opacity:' + (frac0 * 0.9).toFixed(2) + '"></div>' +
+                '<div class="win-sash" style="' + sashStyle0 + '"><div class="win-handle"></div></div></div>' +
+                '<div class="dev-hero-read">' +
                 '<span class="dev-position-num" id="dev-pos-' + safeDevId + '">' + escapeHtml(currentPos) + '</span>' +
                 '<span class="dev-position-unit">' + (currentPos === '--' ? '' : '%') + '</span>' +
-                '<span class="dev-position-cap">位置</span></div>';
+                '<span class="dev-position-cap">位置</span></div></div>';
 
             // === 位置滑块（卡片上的唯一主控件，按机型能力渲染） ===
             // v1.7.33（全量审计）：位置滑块此前无条件渲染且 min/max 硬编码
@@ -1756,7 +1775,7 @@
             } else if (posCapable) {
                 html += '<div class="slider-row"><span class="slider-label sr-only">位置</span>' +
                     '<input type="range" class="position-slider" aria-label="位置" min="0" max="100" value="' + (currentPos === '--' ? 0 : escapeHtml(currentPos)) + '"' +
-                    ' oninput="markUserInput(this);var n=this.closest(\'.device-item\').querySelector(\'.dev-position-num\');if(n)n.textContent=this.value;this.nextElementSibling.textContent=this.value+\'%\')"' +
+                    ' oninput="markUserInput(this);var n=this.closest(\'.device-item\').querySelector(\'.dev-position-num\');if(n)n.textContent=this.value;this.nextElementSibling.textContent=this.value+\'%\';syncWindowVisual(\'' + jsAttr(devId) + '\')"' +
                     ' onchange="controlDevicePosition(\'' + jsAttr(devId) + '\', this.value, \'' + jsAttr(entryId) + '\')">' +
                     '<span class="slider-value position-value sr-only">' + escapeHtml(currentPos) + (currentPos === '--' ? '' : '%') + '</span></div>';
             } else {
@@ -4511,6 +4530,8 @@
                             setTextIfChanged(slider.nextElementSibling, pos + '%');
                         }
                     }
+                    // 海天活水：大数字/滑块刷新后同步「会打开的窗」开度与模式
+                    syncWindowVisual(dev.id);
                 } else {
                     statusText = '无数据';
                 }
@@ -4998,6 +5019,8 @@
                         // v2.0.10（审计 Q-11）：抽屉开着时按钮就在眼前——不重渲染
                         // 会出现"toast 说已切到平开、内倒仍高亮"的同屏矛盾。
                         if (_drawerDevId === deviceId) renderDeviceSettings();
+                        // 海天活水：模式切换即时同步卡内「会打开的窗」（内倒↔平开）
+                        syncWindowVisual(deviceId);
                         showToast('模式切换: ' + (command === 'wind_lock_tilt' ? '内倒' : '平开'), 'ok');
                     } else {
                         showToast('未找到模式按钮实体', 'warn');
@@ -5326,6 +5349,56 @@
             return WIND_LOCK_MEMO[devId] || null;
         }
 
+        /** 海天活水·开窗器签名视觉同步：把当前开度/模式写进卡内「会打开的窗」。
+         *  内倒模式窗扇上沿内倾 rotateX、平开模式侧向推开 rotateY，开度驱动角度
+         *  （0%=闭合 0°，100%=全开）；透入流光 .win-gap 随开度增亮。transform 是
+         *  静态内联值（非 CSS animation），故性能冒烟 animated=0 仍过。
+         *  位置真值取卡内大数字 .dev-position-num（轮询/拖动都先写它）；模式取
+         *  windLockModeOf（实体真值优先，与抽屉高亮同源）。卡片/窗视觉缺失即静默
+         *  跳过——装饰永不反噬功能层。抽屉大窗由 renderDeviceSettings 同口径渲染。 */
+        function syncWindowVisual(devId) {
+            const card = document.getElementById('dev-' + devId);
+            const numEl = card ? card.querySelector('.dev-position-num') : null;
+            let pos = numEl ? parseFloat(numEl.textContent) : NaN;
+            if (!isFinite(pos) || pos < 0) pos = 0;
+            if (pos > 100) pos = 100;
+            const mode = (windLockModeOf(devId) === 'flat') ? 'flat' : 'tilt';
+            const frac = pos / 100;
+            // 把开度/模式写进一个 .win-vis（卡内紧凑窗与抽屉大窗共用同一结构）
+            const applyVis = (vis) => {
+                if (!vis) return;
+                vis.setAttribute('data-win-mode', mode);
+                const sash = vis.querySelector('.win-sash');
+                const gap = vis.querySelector('.win-gap');
+                if (sash) {
+                    if (mode === 'flat') {
+                        sash.style.transformOrigin = 'left center';
+                        sash.style.transform = 'rotateY(' + (-frac * 58).toFixed(1) + 'deg)';
+                    } else {
+                        sash.style.transformOrigin = 'bottom center';
+                        sash.style.transform = 'rotateX(' + (frac * 52).toFixed(1) + 'deg)';
+                    }
+                }
+                if (gap) gap.style.opacity = (frac * 0.9).toFixed(2);
+            };
+            if (card) applyVis(card.querySelector('.win-vis'));
+            // 抽屉正开着这台：大窗与读数同步（位置真值仍以卡内大数字为准）
+            if (_drawerDevId === devId) {
+                const panel = document.getElementById('devSettingsPanel');
+                if (panel) {
+                    applyVis(panel.querySelector('.win-vis'));
+                    const stageNum = panel.querySelector('.win-stage-num');
+                    if (stageNum) {
+                        const hasPos = numEl && numEl.textContent.trim() !== '--';
+                        stageNum.innerHTML = escapeHtml(hasPos ? String(Math.round(pos)) : '--') +
+                            '<small>' + (hasPos ? '%' : '') + '</small>';
+                    }
+                    const stageMode = panel.querySelector('.win-stage-mode');
+                    if (stageMode) stageMode.textContent = mode === 'flat' ? '平开模式' : '内倒模式';
+                }
+            }
+        }
+
         function renderDeviceSettings() {
             const panel = document.getElementById('devSettingsPanel');
             const devId = _drawerDevId;
@@ -5371,6 +5444,29 @@
                 '<div class="sheet-title" id="devSettingsTitle">' + escapeHtml(devName) + '</div>' +
                 '<div class="sheet-sub">SN: ' + escapeHtml(sn) + '</div></div>' +
                 '<button class="sheet-close" type="button" onclick="closeDeviceSettings()" aria-label="关闭">✕</button>' +
+                '</div>';
+
+            // ── 海天活水·开窗器签名视觉：会打开的窗（dir-5 详情主视觉）──
+            // 大窗 + 英雄数字 + 模式徽章；开度/模式与卡内窗同源（syncWindowVisual
+            // 在轮询/拖动/模式切换时同步刷新）。新增视觉，不替换下方控制控件。
+            const coverEntityD = findEntityState(dev, 'cover', 'cover', states);
+            const rawPosD = coverEntityD ? coverEntityD.attributes.position : undefined;
+            const posD = (rawPosD === undefined || rawPosD === null || rawPosD === '') ? null : Number(rawPosD);
+            const fracD = (posD === null || !isFinite(posD)) ? 0 : Math.max(0, Math.min(100, posD)) / 100;
+            const modeD = (supportsWindLock && windLockModeOf(devId) === 'flat') ? 'flat' : 'tilt';
+            const sashStyleD = modeD === 'flat'
+                ? 'transform-origin:left center;transform:rotateY(' + (-fracD * 58).toFixed(1) + 'deg)'
+                : 'transform-origin:bottom center;transform:rotateX(' + (fracD * 52).toFixed(1) + 'deg)';
+            html += '<div class="win-stage">' +
+                '<div class="win-stage-mode">' + (modeD === 'flat' ? '平开模式' : '内倒模式') + '</div>' +
+                '<div class="win-vis" data-win-mode="' + modeD + '" aria-hidden="true">' +
+                '<div class="win-frame"></div>' +
+                '<div class="win-gap" style="opacity:' + (fracD * 0.9).toFixed(2) + '"></div>' +
+                '<div class="win-sash" style="' + sashStyleD + '"><div class="win-handle"></div></div></div>' +
+                '<div class="win-stage-read"><div class="win-stage-num">' +
+                (posD === null ? '--' : escapeHtml(String(posD))) +
+                '<small>' + (posD === null ? '' : '%') + '</small></div>' +
+                '<div class="win-stage-cap">' + escapeHtml(devName) + '</div></div>' +
                 '</div>';
 
             // ── 运行参数：速度 / 力度 ──
