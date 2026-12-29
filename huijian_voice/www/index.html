@@ -17,9 +17,9 @@
 <meta name="theme-color" content="#071426">
 <title>慧尖语音 · 管理后台</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/huijian.css?v=1.7.19">
-<link rel="stylesheet" href="css/voice.css?v=1.7.19">
-<link rel="stylesheet" href="css/v2.css?v=1.7.19">
+<link rel="stylesheet" href="css/huijian.css?v=1.7.20">
+<link rel="stylesheet" href="css/voice.css?v=1.7.20">
+<link rel="stylesheet" href="css/v2.css?v=1.7.20">
 </head>
 <body>
 <!-- 「星辰大海」背景层（与网关加载项同一设计标准/同一固定种子＝同一片天）：
@@ -380,13 +380,13 @@
     <p>设备接入、固件、配对与安全设置集中在这里；手机语音不会改变卫星和小程序现有的接入方式。</p>
   </div>
   <div class="card"><h3>卫星台账</h3>
-    <table id="otaDevTable"><thead><tr><th>设备</th><th>区域</th><th>在线</th><th>固件版本</th><th></th><th>连续对话</th><th></th></tr></thead><tbody></tbody></table>
+    <div class="v2-table-scroll"><table id="otaDevTable"><thead><tr><th>设备</th><th>区域</th><th>在线</th><th>固件版本</th><th></th><th>连续对话</th><th></th></tr></thead><tbody></tbody></table></div>
     <div id="otaDevNote" class="hint"></div>
     <div class="hint">版本由设备入驻（小程序配网/CMD20）时自动上报；HA 重启后等设备重报，「未上报」属正常态。
       「远程可用」徽标=该设备已暴露 OTA 接收口（固件 ≥v2.1.36 起支持）；现网固件为「近场链接」形态。</div>
   </div>
   <div class="card"><h3>固件仓 <span id="fwLatest" class="mut"></span></h3>
-    <table id="fwTable"><thead><tr><th>版本</th><th>来源</th><th>在盘</th><th>大小/哈希</th><th></th></tr></thead><tbody></tbody></table>
+    <div class="v2-table-scroll"><table id="fwTable"><thead><tr><th>版本</th><th>来源</th><th>在盘</th><th>大小/哈希</th><th></th></tr></thead><tbody></tbody></table></div>
     <div id="fwHint" class="hint"></div>
   </div>
   <div class="card"><h3>发放结果</h3>
@@ -494,7 +494,7 @@
 
 <script>
 "use strict";
-const CURRENT_VERSION = "1.7.19";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
+const CURRENT_VERSION = "1.7.20";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
 // 音色表 = kokoro-multi-lang-v1_1 官方 103 sid 全表（k2-fsa docs sid 表实证；
 // 标注=对用户上传试听样本的 CAM++ 声纹溯源榜：v1_1 不含晓晓/云扬，
 // sid18=zf_026 女声最似晓晓(0.454 全场最近)，sid81=zm_055 最似云扬）
@@ -1506,8 +1506,8 @@ $("#regenBtn").onclick = async ()=>{
   try { await post("/api/token/regenerate",{}); toast("已重置"); loadEndpoints(); } catch(e){ toast(e.message); }
 };
 </script>
-<script src="js/starsky.js?v=1.7.19"></script>
-<script src="js/native-assist.js?v=1.7.19"></script>
-<script src="js/v2.js?v=1.7.19"></script>
+<script src="js/starsky.js?v=1.7.20"></script>
+<script src="js/native-assist.js?v=1.7.20"></script>
+<script src="js/v2.js?v=1.7.20"></script>
 </body>
 </html>

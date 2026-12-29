@@ -1231,6 +1231,16 @@
         var bump = function () { bumpSettingsRev(); };
         settings.addEventListener("input", bump);
         settings.addEventListener("change", bump);
+        // D-2（v1.7.20）：prepareLegacyDom 把「音乐」「安全与省电」两卡搬进了 #tab-system
+        // （devices 页）。守卫必须跟着 DOM 归属走：否则首开 devices 慢 GET 期间编辑
+        // req_token/fallback/音乐映射不 bump 版本，W-2 守卫不丢旧快照，未保存编辑被旧值
+        // 静默覆盖（与 models 页保护对齐）。程序化写值不触发 input/change，不会误增版本。
+        var system = document.getElementById("tab-system");
+        if (system && system.dataset.v2LegacyGuard !== "1") {
+            system.dataset.v2LegacyGuard = "1";
+            system.addEventListener("input", bump);
+            system.addEventListener("change", bump);
+        }
     }
 
     function init() {

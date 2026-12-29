@@ -19,7 +19,7 @@
  *   - 动态文本一律走 textContent，不拼 HTML；图标是本地内联 SVG。
  *   - 原始音频与文本只在内存中，不写入 localStorage；会话 id 只在内存中。
  *
- * 版本：1.7.19
+ * 版本：1.7.20
  */
 (function () {
   'use strict';
@@ -1168,6 +1168,9 @@
     // 只有明确的按钮点击才在提交前把旧卡标成“已提交”。键盘/语音说“确认/取消”
     // 也走同一服务端确认环，提前标成“确认已失效”会与服务端实际执行自相矛盾。
     const deferredConfirmCards = isButtonConfirm ? [] : activeConfirmCards();
+    // D-3（v1.7.20）：记住本轮前的待确认态。提交失败时请求可能根本没到服务端，确认环
+    // 仍在 TTL 内——error 路径据此恢复待确认态、保留旧卡可操作，让用户能直接重试。
+    const prevPendingConfirm = state.pendingConfirm;
 
     if (isButtonConfirm) retireActiveConfirms(confirmMode);
     state.pendingConfirm = null;
@@ -1206,9 +1209,16 @@
       if (epoch !== state.epoch) return;
 
       if (error) {
-        retireConfirmCards(deferredConfirmCards, 'superseded');
+        // D-3：提交失败≠确认失效。旧形把 deferred 卡标「superseded/确认已失效——你发送了
+        // 新的内容」，与服务端可能仍挂确认环（请求未达/500/超时）的事实相反，误导且不可恢复。
+        // 改为保留旧卡可操作并恢复本轮前的待确认态（仅当该卡仍 active；按钮确认路径已提前
+        // 收口的卡不复活）。失败卡仍给中性「未成功 + 请求失败，请稍后重试」反馈。
+        // M13 成功路径（confirmRetireModeForReply）不变。
+        const pendingCard = prevPendingConfirm && prevPendingConfirm.task
+          ? prevPendingConfirm.task.querySelector('.confirm-card[data-active="true"]')
+          : null;
+        state.pendingConfirm = (prevPendingConfirm && pendingCard) ? prevPendingConfirm : null;
         renderFailure(task, error.message || '请求失败，请稍后重试。');
-        state.pendingConfirm = null;
         renderPending();
       } else if (reply) {
         retireConfirmCards(deferredConfirmCards, confirmRetireModeForReply(reply));

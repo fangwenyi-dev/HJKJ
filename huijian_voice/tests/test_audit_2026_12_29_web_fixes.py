@@ -304,7 +304,12 @@ def test_typed_confirm_waits_for_reply_before_retiring_card():
     assert "const isButtonConfirm = origin === 'confirm';" in run_turn
     assert "const deferredConfirmCards = isButtonConfirm ? [] : activeConfirmCards();" in run_turn
     assert "if (isButtonConfirm) retireActiveConfirms(confirmMode);" in run_turn
-    assert "retireConfirmCards(deferredConfirmCards, 'superseded');" in run_turn
+    # D-3（v1.7.20）锚点漂移：error 路径不再把 deferred 卡标 'superseded'（那会把
+    # 「提交失败」误说成「确认已失效——你发送了新的内容」，与服务端可能仍挂确认环相反）。
+    # 改为保留旧卡可操作并恢复本轮前的待确认态；成功路径 M13 收口逻辑不变。
+    assert "retireConfirmCards(deferredConfirmCards, 'superseded');" not in run_turn
+    assert "const prevPendingConfirm = state.pendingConfirm;" in run_turn
+    assert "state.pendingConfirm = (prevPendingConfirm && pendingCard) ? prevPendingConfirm : null;" in run_turn
     assert "retireConfirmCards(deferredConfirmCards, confirmRetireModeForReply(reply));" in run_turn
     # 旧的“任何新发送都把确认卡立即标为失效”的无条件路径已不存在。
     assert not re.search(r"^\s*retireActiveConfirms\(confirmMode\);", run_turn, re.M)

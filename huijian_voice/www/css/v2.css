@@ -776,6 +776,16 @@ textarea.v2-input { min-height: 112px; resize: vertical; line-height: 1.65; }
 #modelTable th, #modelTable td { overflow-wrap: anywhere; word-break: break-word; }
 #modelTable td { vertical-align: top; }
 #modelTable .code { word-break: break-all; }
+/* D-1（v1.7.20）：卫星台账（7 列）/固件仓是带 nowrap 操作按钮的宽表，手机上的自然宽
+   超出卡片。用横向滚动容器收纳——表在容器内横滑，不撑破 .card/main/.page 把整页
+   layout viewport 拉宽缩放（旧形 320–430px 全中，docSW=600/innerW=600）。桌面表宽
+   不超容器时不出滚动条，布局与原来一致。 */
+.v2-table-scroll {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+}
+.v2-table-scroll > table { min-width: 100%; }
 .v2-debug-details { margin: 0; }
 .v2-debug-summary {
     display: flex;
