@@ -7154,6 +7154,12 @@ config flow 在 `ensure_mqtt_connection` 之后**立即同步**检查 `hass.data
      ═══════════════════════════════════════════════════════════════════════ -->
 
 # 慧尖HA语音插件 变更日志（版本号线 1.2.x 起，现 1.7.x）
+## [1.7.15] - 2026-12-29 · HA Assist 对话代理声明控制能力
+
+- **修复 HA 语音助手显示“此助手无法控制您的家”**：`conversation.huijian_agent` 此前只暴露 `supported_features=0`，HA 2026.12 的 Assist 前端据此把“慧尖语音”标成不可控制家庭设备；对话代理实际通过加载项管线执行控制。现补齐 HA 的 `ConversationEntityFeature.CONTROL` 能力声明（老/测试桩 HA 缺枚举时安全回落 0）。
+- **与 HA 自带语音助手保持一致**：HA 侧「设置 → 语音助手 → 慧尖语音 → 开始对话」与语音 Web 的「打开 HA 语音助手」现在使用同一套 HA Assist 管线和能力标志，不再出现“不可控制”的误提示；网页版麦克风仍受 HTTPS 限制，App 原生 Assist 不受影响。
+- **验证**：语音全量 **3745 passed / 9 skipped**；真实 HA 金标 **26 PASS / 0 FAIL**（`--no-tts`）。
+
 ## [1.7.14] - 2026-12-29 · 语音 Web 直接打开 HA 自带语音助手
 
 - **直接使用 HA 自带语音助手**：管理页右上角、概览页、「手机语音」页和网页语音页的入口改为直接打开 HA 自己的 Assist 语音助手。在 HA 侧边栏（同源 Ingress iframe）中调用 HA 前端自带的 `_showVoiceCommandDialog()`，打开 HA 的语音助手对话框并尽量自动开始聆听；在官方 Companion App 中仍通过 `assist/show` 直接唤起原生 Assist；顶层页面/Android 浏览器退回 `?conversation=1` 或 `homeassistant://navigate`。不再展示原生设置步骤，也不跳转 HA 设置页。

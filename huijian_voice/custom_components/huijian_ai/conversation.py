@@ -58,6 +58,20 @@ class HuijianConversationEntity(BaseEntity):
         """Return a list of supported languages."""
         return MATCH_ALL
 
+    @property
+    def supported_features(self):
+        """声明对话代理可控制家庭设备。
+
+        HA 2026.12 的 Assist 前端按此标志决定是否显示「此助手无法控制您的家」；
+        慧尖的对话代理通过加载项管线执行设备动作，能力确实存在，只是旧形没有
+        暴露这个标志（线上实体 supported_features=0）。用 getattr 兜底老/桩
+        版本 HA，避免测试环境缺该枚举时把整个对话实体加载打断。
+        """
+        feature = getattr(conversation, "ConversationEntityFeature", None)
+        if feature is None:
+            return 0
+        return int(getattr(feature, "CONTROL", 0))
+
     async def _async_handle_message(
         self,
         user_input: ConversationInput,
