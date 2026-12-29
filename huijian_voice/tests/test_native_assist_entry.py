@@ -29,6 +29,11 @@ def test_native_assist_script_uses_official_external_bus_and_deep_link():
     assert "/Android/i.test(ua)" in js
     assert "addEventListener(\"click\"" in js
     assert "event.preventDefault()" in js
+    # v1.7.14：同一入口优先调用同源 HA 前端自己的语音助手对话框。
+    assert "_showVoiceCommandDialog" in js
+    assert "findHaHost" in js
+    assert "ha-voice-command-dialog" in js and "ha-assist-chat" in js
+    assert "_startListening" in js
 
 
 def test_management_and_web_voice_pages_load_native_assist_entry():
@@ -72,4 +77,5 @@ def test_native_assist_entry_stays_inside_lora_header_and_voice_actions():
     voice = index[index.index('<section id="tab-voice"'):]
     assert 'id="nativeAssistTabLink"' in voice
     assert 'id="webVoiceTabLink"' in voice
-    assert "网页不能代替系统里的“默认助手”设置" in voice
+    assert "不会修改你在 HA 中已有的 Assist 管道" in voice
+    assert "查看原生设置" not in voice

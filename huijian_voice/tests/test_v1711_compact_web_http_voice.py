@@ -79,7 +79,7 @@ def test_header_overview_and_voice_tab_keep_both_voice_paths():
     assert 'id="webVoiceHeroLink"' in html
     assert 'id="webVoiceTabLink"' in html
     assert html.count('href="assistant.html"') >= 3
-    assert "手机语音 · 原生录音" in html
+    assert "手机语音 · HA 自带语音助手" in html
     assert "手机原生录音器" in html
     # 当前官方 Android App 已用原生录音器；网页麦克风在 HTTP 下仍受限，两者要区分。
     assert "所以当前 HTTP 的 HA 地址也能用" not in html

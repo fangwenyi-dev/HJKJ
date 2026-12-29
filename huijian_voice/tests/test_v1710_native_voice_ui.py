@@ -2,8 +2,9 @@
 """v1.7.10 基础 / v1.7.11 起：手机语音入口与语音加载项 Web UI 回归。
 
 钉三件事：
-1. 管理页保留 HA 原生 Assist 指南，同时提供网页语音入口（HTTPS 下按住说话、
-   松手自动识别并发送；HTTP 下只引导原生 Assist/键盘，不做录音文件回退）；
+1. 管理页/网页语音页直接打开 HA 自带的语音助手（不再展示原生设置指南），
+   同时保留网页语音入口（HTTPS 下按住说话、松手自动识别并发送；HTTP 下只引导
+   HA 自带/原生 Assist 或键盘，不做录音文件回退）；
 2. 大模型四个全局开关改即改即存，并在引擎页保留常驻保存条，修复旧保存
    按钮被移到「设备与设置」导致用户勾选后误以为已保存的根因；
 3. 手机端五入口变成固定底部导航，保存条固定在导航上方，内容不被遮挡。
@@ -58,24 +59,23 @@ def test_five_lora_text_tabs_and_voice_is_first_class():
     assert '<section id="tab-voice"' in html
 
 
-def test_voice_page_guides_native_assist_and_the_three_entities():
+def test_voice_page_opens_ha_assist_directly_and_keeps_web_voice():
     html = _read("index.html")
     voice = _section(html, "tab-voice")
     for marker in (
-        "Home Assistant Companion App", "原生 Assist", "慧尖语音",
+        "HA 语音助手", "打开 HA 语音助手", "原生 Assist", "慧尖语音",
         "stt.huijian_asr", "conversation.huijian_agent", "tts.huijian_speech",
     ):
         assert marker in voice
-    assert "一加 12" in voice and "Assist 小组件" in voice
-    assert "长按桌面空白" in voice and "开始聆听" in voice
-    assert "Assist for Android" in voice and "设为默认" in voice
-    assert "iPhone / iPad" in voice and "快捷指令" in voice
-    # 官方 Android 原生 Assist 使用原生录音器（HTTP 可用）；网页语音保留为备选。
+    assert "查看原生设置" not in voice and "把 Assist 放到桌面" not in voice
+    assert "Assist 小组件" not in voice and "iPhone / iPad" not in voice
+    assert "官方 App 内会直接唤起原生 Assist" in voice
     assert 'href="assistant.html"' in voice
     assert "HTTPS 下按住说话" in voice and "HTTPS 麦克风" in voice
     assert "手机系统录音机" not in voice and "自动改走系统录音机" not in voice
     assert "不需要 HTTPS" in voice and "手机原生录音器" in voice
-    assert "HA 仪表盘或手机浏览器里的麦克风属于网页录音" in voice
+    assert "不会修改你在 HA 中已有的 Assist 管道" in voice
+    assert 'id="nativeAssistTabLink"' in voice and "data-native-assist" in voice
     assert "getUserMedia" not in voice and "holdMic" not in voice
 
 
@@ -83,9 +83,9 @@ def test_overview_has_phone_voice_entry_and_voice_page_links_to_engine():
     html = _read("index.html")
     overview = _section(html, "tab-status")
     voice = _section(html, "tab-voice")
-    assert 'data-v2-goto="voice"' in overview
+    assert 'id="nativeAssistHeroLink"' in overview and "data-native-assist" in overview
     assert 'href="assistant.html"' in overview
-    assert "用 HA App 直接说" in overview and "手机原生录音器" in overview
+    assert "直接打开 HA 语音助手" in overview
     assert 'data-v2-goto="engine"' in voice
 
     js = _read("js", "v2.js")

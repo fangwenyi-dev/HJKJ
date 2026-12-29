@@ -25,34 +25,24 @@ Home Assistant 加载项：局域网内的中文语音助手服务器。本地 S
 复制带 token 的端点给卫星或小程序。完整说明、硬件建议、排障与诚实限制清单见
 [`DOCS.md`](DOCS.md)（它同时是商店「说明」页的内容）。
 
-## 手机语音：Android 原生 Assist（推荐）+ 网页语音备选
+## 手机语音：HA 自带语音助手（直接打开）+ 网页语音备选
 
-### 官方 Android App 的原生 Assist（推荐，HTTP 可用）
+### 在语音 Web 里直接打开 HA 语音助手
 
-当前官方 **Home Assistant Companion App** 的原生 Assist（Assist for Android /
-默认数字助手 / 桌面 Assist 小组件）使用 Android 原生录音器采集（`AudioRecord`），
-不是浏览器 WebView 的网页麦克风；因此**不需要 HTTPS**，HA 只有普通 `http://`
-地址也能用。它通过原生 WebSocket 连接 HA 的「慧尖语音」管道，语音识别、对话与
-语音合成仍走同一套本地管线。
+管理页右上角、「手机语音」页和概览页的「**打开 HA 语音助手**」按钮，会直接在
+当前页面打开 Home Assistant **自带的语音助手**，不再要求你先进入原生设置：
 
-> 请更新到最新版 Companion App 并允许麦克风权限。HA 仪表盘或手机浏览器里的
-> 麦克风属于网页录音，纯 HTTP 下仍受浏览器安全限制；请用 App 的原生 Assist
-> 入口（默认助手 / 桌面小组件），不要用浏览器页面测试原生录音器。
+- 在 HA 侧边栏（Ingress iframe）里，调用 HA 前端自己的 Assist 对话框，页面不跳转；
+  HA 当前首选/上次使用的 Assist 管道直接接管识别、对话与播报。
+- 在官方 **Home Assistant Companion App** 内，通过外部总线 `assist/show` 直接唤起 App 的原生 Assist
+  （原生录音器，HTTP 也可用，不需要 HTTPS）。
+- 顶层页面或 Android 浏览器无法访问 HA 父前端时，退回打开 HA 仪表盘的
+  `?conversation=1` 入口，仍由 HA 自己的语音助手接管。
+- 网页里的 HA 语音助手使用浏览器麦克风，只有 HTTPS 安全上下文可用；HTTP 下请用
+  官方 App 的原生 Assist 或键盘输入。
 
-### 在语音 Web 里一键打开原生 Assist
-
-管理页右上角和「手机语音」页新增「**打开原生 Assist**」按钮（Android 或检测到
-Home Assistant App 的外部总线时显示）：
-
-- 在官方 Companion App 内打开语音 Web 时，按钮通过官方 `assist/show` 外部总线
-  消息直接唤起 App 的原生 Assist，仍使用原生录音器，不需要 HTTPS。
-- 在 Android 手机浏览器里，按钮退回官方 `homeassistant://navigate` 深链唤起
-  App；由 App 加载带 `?conversation=1` 的仪表盘并转交原生 Assist。
-- 网页**不能**代替系统设置修改“默认数字助手”，也不会提前打开麦克风。若浏览器
-  没有弹出 App，仍请使用桌面 Assist 小组件或系统默认助手入口。
-
-HA 里由 `huijian_ai` 集成自动创建「**慧尖语音**」管道（若手工改过请在 HA 的
-Assist 设置里核对）：
+HA 里由 `huijian_ai` 集成自动创建「**慧尖语音**」Assist 管道（本加载项的本地
+语音链路由它接入 HA）：
 
 | 阶段 | 实体 |
 |---|---|
@@ -60,12 +50,8 @@ Assist 设置里核对）：
 | 对话代理 | `conversation.huijian_agent` |
 | 语音合成 | `tts.huijian_speech` |
 
-- **Android（含一加 12）**：HA App → 设置 → 伴侣应用 → **Assist for Android** →
-  设为默认；或长按手机桌面空白 → 小组件 → Home Assistant → 添加 **Assist 小组件**，
-  选择服务器与「慧尖语音」管道，需要时打开「开始聆听」。
-- **iPhone / iPad**：在「快捷指令」新建快捷指令 → 搜索 Home Assistant →
-  选择 **Assist in app** → 选择「慧尖语音」管道，再放到主屏幕、操作按钮或控制中心。
-  iOS 18 及以上也可添加 Home Assistant 的 Assist 桌面小组件。
+- 你已有的官方 App 原生 Assist、桌面小组件或默认助手入口继续可用；本加载项只新增
+  “在当前语音 Web 里直接打开 HA 语音助手”的入口，不会修改你在 HA 中的预设。
 - 普通开灯/场景/查询仍先走本地规则，本地未命中才交给大模型；要闲聊或复杂问答，
   请在「模型与后端」启用“大模型兜底”（开关即改即存）。
 
