@@ -17,9 +17,9 @@
 <meta name="theme-color" content="#071426">
 <title>慧尖语音 · 管理后台</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/huijian.css?v=1.7.20">
-<link rel="stylesheet" href="css/voice.css?v=1.7.20">
-<link rel="stylesheet" href="css/v2.css?v=1.7.20">
+<link rel="stylesheet" href="css/huijian.css?v=1.7.21">
+<link rel="stylesheet" href="css/voice.css?v=1.7.21">
+<link rel="stylesheet" href="css/v2.css?v=1.7.21">
 </head>
 <body>
 <!-- 「星辰大海」背景层（与网关加载项同一设计标准/同一固定种子＝同一片天）：
@@ -35,6 +35,11 @@
   <div class="planets" id="planets"></div>
   <span class="meteor meteor-1"></span><span class="meteor meteor-2 m-blue"></span><span class="meteor meteor-3"></span><span class="meteor meteor-4 m-amber"></span><span class="meteor meteor-5 m-blue"></span><span class="meteor meteor-6"></span><span class="meteor meteor-7"></span>
 </div>
+<!-- 「海天活水」融合背景（v1.7.21 设计落地）：地平线 + 下方静态海面流场。
+     canvas 由 js/sea-bg.js 一次绘制（resize / LLM 兜底翻转时各重绘一次），
+     无 rAF 循环、无常驻合成层；纯装饰 pointer-events:none，位于内容层之下。 -->
+<div class="sea-bg" aria-hidden="true"><canvas id="seaCanvas" data-buoys="0.72,0.40,1;0.16,0.62,0.45"></canvas></div>
+<div class="sea-horizon" aria-hidden="true"></div>
 <div class="page">
 <svg class="v2-svg-sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
   <symbol id="v2i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></symbol>
@@ -86,10 +91,18 @@
 
 <!-- ══ 状态 ══ -->
 <section id="tab-status" class="on">
-  <div class="v2-page-lead">
-    <p class="v2-kicker">运行概览</p>
-    <h2>本地优先，云端兜底</h2>
+  <div class="v2-page-lead v2-lead-sea">
+    <p class="v2-kicker">本地优先 · 云端兜底</p>
+    <h2>开口，家就回应。</h2>
     <p>语音识别、合成与意图理解各自运行；常用控制先走本机规则，只有需要时才交给已配置的语言模型。</p>
+    <!-- 声呐月：STT/NLU/TTS 三层环 + 月核（桌面构图；环标签由 refreshStatus
+         按 status.json 真实状态回填，窄屏收起）。纯装饰，不进辅助技术。 -->
+    <div class="v2-sea-moon" aria-hidden="true">
+      <span class="v2-moon-ring r3"><i id="seaRingTts">TTS · 读取中…</i></span>
+      <span class="v2-moon-ring r2"><i id="seaRingNlu">NLU · 读取中…</i></span>
+      <span class="v2-moon-ring r1"><i id="seaRingStt">STT · 读取中…</i></span>
+      <span class="v2-moon-core"></span>
+    </div>
   </div>
   <div class="card v2-hero-voice">
     <div class="v2-hero-copy">
@@ -494,7 +507,7 @@
 
 <script>
 "use strict";
-const CURRENT_VERSION = "1.7.20";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
+const CURRENT_VERSION = "1.7.21";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
 // 音色表 = kokoro-multi-lang-v1_1 官方 103 sid 全表（k2-fsa docs sid 表实证；
 // 标注=对用户上传试听样本的 CAM++ 声纹溯源榜：v1_1 不含晓晓/云扬，
 // sid18=zf_026 女声最似晓晓(0.454 全场最近)，sid81=zm_055 最似云扬）
@@ -605,7 +618,9 @@ let _sc = [], _au = [];      // 场景/页与自动化页的行数据缓存（�
 // v1.0.40：模块级转义器（此前只有函数内局部 esc，导致 pill/statRow/错误文案漏转义）
 const esc0 = s => String(s??"").replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 function pill(txt, cls){ return `<span class="pill ${esc0(cls)}">${esc0(txt)}</span>`; }
-function statRow(label, valHtml){ return `<div class="stat-row"><span class="stat-label">${esc0(label)}</span><span class="stat-val">${valHtml}</span></div>`; }
+function statRow(label, valHtml, rowCls){ return `<div class="stat-row${rowCls ? " " + rowCls : ""}"><span class="stat-label">${esc0(label)}</span><span class="stat-val">${valHtml}</span></div>`; }
+/* 声呐月环标签：只写真实状态（status.json），读取中/未知不编造就绪。 */
+function seaRing(id, txt){ const n = document.getElementById(id); if (n) n.textContent = txt; }
 function fmtBytes(n){ if(!n) return "–"; const u=["B","KB","MB","GB"]; let i=0; while(n>=1024&&i<3){n/=1024;i++;} return n.toFixed(i?1:0)+u[i]; }
 
 /* ── tabs（只服务隐藏的旧 .hj-nav；不能再绑到 v2 顶部页签上）── */
@@ -650,21 +665,28 @@ async function refreshStatus(){ if (document.visibilityState === "hidden") retur
       }
     }
     const up = st.uptime_s>=0 ? (st.uptime_s>86400 ? (st.uptime_s/86400).toFixed(1)+" 天" : Math.floor(st.uptime_s/3600)+" 时 "+ (st.uptime_s%3600/60|0)+" 分") : "–";
+    const _sttName = st.stt_kind==="sensevoice"?"SenseVoice":st.stt_kind==="firered_ctc"?"FireRedASR2-CTC":st.stt_kind==="firered_aed"?"FireRedASR2-AED":(st.stt_kind||"本地");
     $("#statusGrid").innerHTML = [
       statRow("服务运行", frozen ? pill("状态停更（核心可能已退出）","warn")
                                  : `<span class="pill ok">正常 ${up}</span>`),
       statRow("HA 桥接", st.ha_bridge?pill("在线","ok")
         :pill("不可达","bad")+(st.ha_error?`<span class="hint" style="margin-left:8px">${esc0(String(st.ha_error).slice(0,60))}</span>`:"")),
-      statRow("STT 引擎", st.stt_loaded?pill("已加载 · "+(st.stt_kind==="sensevoice"?"SenseVoice":st.stt_kind==="firered_ctc"?"FireRedASR2-CTC":st.stt_kind==="firered_aed"?"FireRedASR2-AED":(st.stt_kind||"本地")),"ok"):pill("未就绪","warn")),
+      statRow("STT 引擎", st.stt_loaded?pill("已加载 · "+_sttName,"ok"):pill("未就绪","warn")),
       statRow("TTS 引擎", st.tts_loaded?pill("已加载","ok"):pill("未就绪","warn")),
       statRow("意图分类", st.textcnn?pill("可用","ok"):pill("缺资产","warn")),
       statRow("本地理解", st.nlu_enabled!==false?pill("已启用","ok")
         :pill("已关闭（只剩大模型）","bad")),
-      statRow("LLM 兜底", st.llm_enabled?pill("已启用","ok"):pill("关闭","warn")),
+      statRow("LLM 兜底", st.llm_enabled?pill("已启用","ok"):pill("关闭","warn"), "llm-row"),
       statRow("活动会话", `<span class="pill ${(st.sessions>0&&!frozen)?'ok':'warn'}">${st.sessions}${frozen?" · 停更":""}</span>`),
     ].join("");
+    seaRing("seaRingStt", st.stt_loaded ? "STT · " + _sttName : "STT · 未就绪");
+    seaRing("seaRingNlu", st.nlu_enabled!==false ? "NLU · 本地规则优先" : "NLU · 已关闭");
+    seaRing("seaRingTts", st.tts_loaded ? "TTS · 已加载" : "TTS · 未就绪");
+    if (window.seaBgSetLlm) window.seaBgSetLlm(!!st.llm_enabled);
   } catch(e) { _stTs = null; _stSame = 0;   // 拉不到文件=另一条真实失败路径，重新起算
               $("#haver").textContent = "核心未就绪"; $("#statusGrid").innerHTML = statRow("服务状态", '<span class="pill warn">状态不可读（status.json 拉取失败）</span>');
+              seaRing("seaRingStt", "STT · 未知"); seaRing("seaRingNlu", "NLU · 未知"); seaRing("seaRingTts", "TTS · 未知");
+              if (window.seaBgSetLlm) window.seaBgSetLlm(false);
               const _verAlert = $("#versionAlert");
               if (_verAlert) { _verAlert.hidden = false; _verAlert.textContent = "核心未就绪：无法读取 status.json（核心可能尚未启动或已退出）。"; } }   // v1.1.27：拉不到即置灰，旧形态留着上一轮绿字「正常」继续骗人
   try {
@@ -1506,8 +1528,9 @@ $("#regenBtn").onclick = async ()=>{
   try { await post("/api/token/regenerate",{}); toast("已重置"); loadEndpoints(); } catch(e){ toast(e.message); }
 };
 </script>
-<script src="js/starsky.js?v=1.7.20"></script>
-<script src="js/native-assist.js?v=1.7.20"></script>
-<script src="js/v2.js?v=1.7.20"></script>
+<script src="js/starsky.js?v=1.7.21"></script>
+<script src="js/sea-bg.js?v=1.7.21"></script>
+<script src="js/native-assist.js?v=1.7.21"></script>
+<script src="js/v2.js?v=1.7.21"></script>
 </body>
 </html>

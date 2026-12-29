@@ -19,7 +19,7 @@
  *   - 动态文本一律走 textContent，不拼 HTML；图标是本地内联 SVG。
  *   - 原始音频与文本只在内存中，不写入 localStorage；会话 id 只在内存中。
  *
- * 版本：1.7.20
+ * 版本：1.7.21
  */
 (function () {
   'use strict';
@@ -334,6 +334,10 @@
       holdLabel: $('#holdLabel'),
       holdSub: $('#holdSub'),
       holdHint: $('.hold-key-hint'),
+      seaMoon: $('#seaMoon'),
+      seaHoldRing: $('#seaHoldRing'),
+      seaRingStt: $('#seaRingStt'),
+      seaRingTts: $('#seaRingTts'),
       keyboardBtn: $('#keyboardBtn'),
       composerForm: $('#composerForm'),
       composerInput: $('#composerInput'),
@@ -437,6 +441,13 @@
     dom.holdMic.addEventListener('click', onHoldClick);
     dom.holdMic.addEventListener('lostpointercapture', onHoldLostPointerCapture);
     dom.holdMic.addEventListener('contextmenu', function (event) { event.preventDefault(); });
+    // 声呐月＝麦克风的另一按住面：与 #holdMic 绑同一组 handler（同管线、
+    // 同 capture/失焦/屏蔽语义）；装饰层不进辅助技术树，读屏仍走 #holdMic。
+    if (dom.seaMoon) {
+      dom.seaMoon.addEventListener('pointerdown', onHoldPointerDown);
+      dom.seaMoon.addEventListener('click', onHoldClick);
+      dom.seaMoon.addEventListener('contextmenu', function (event) { event.preventDefault(); });
+    }
     window.addEventListener('pointerup', onWindowPointerUp);
     window.addEventListener('pointercancel', onWindowPointerCancel);
     window.addEventListener('keyup', onWindowKeyUp);
@@ -614,6 +625,14 @@
   }
 
   /* ── 运行状态（/api/health） ──────────────────────────── */
+  /* 声呐月环标签：只写 /api/health 的真实就绪态；未知不编造。 */
+  function setSeaRings(sttTxt, ttsTxt) {
+    if (dom && dom.seaRingStt) dom.seaRingStt.textContent = sttTxt;
+    if (dom && dom.seaRingTts) dom.seaRingTts.textContent = ttsTxt;
+  }
+  function syncSeaLlm(on) {
+    if (window.seaBgSetLlm) window.seaBgSetLlm(!!on);
+  }
   function setRuntimeRow(dotEl, valueEl, detailEl, dotClass, value, detail) {
     if (dotEl) dotEl.className = 'dot' + (dotClass ? ' ' + dotClass : '');
     if (valueEl) valueEl.textContent = value;
@@ -641,6 +660,8 @@
       dom.runtimeNote.textContent = '当前以本地文件方式打开，未连接语音服务。请通过 Home Assistant 加载项访问本页。';
       dom.runtimeNote.hidden = false;
       dom.healthRefresh.hidden = true;
+      setSeaRings('STT · 未知', 'TTS · 未知');
+      syncSeaLlm(false);
       return;
     }
 
@@ -664,6 +685,8 @@
         dom.runtimeNote.hidden = true;
       }
       dom.healthRefresh.hidden = false;
+      setSeaRings('STT · ' + value, 'TTS · ' + value);
+      syncSeaLlm(false);
       return;
     }
 
@@ -702,7 +725,7 @@
     if (typeof health.llm_enabled === 'boolean') {
       setRuntimeRow(
         dom.rtLlmDot, dom.rtLlmValue, null,
-        health.llm_enabled ? 'blue' : '',
+        health.llm_enabled ? 'llm' : '',
         health.llm_enabled ? '已启用' : '未启用',
         ''
       );
@@ -725,6 +748,11 @@
     dom.runtimeNote.textContent = note;
     dom.runtimeNote.hidden = !note;
     dom.healthRefresh.hidden = false;
+    setSeaRings(
+      typeof health.asr_loaded === 'boolean' ? (sttReady ? 'STT · 已就绪' : 'STT · 未就绪') : 'STT · 未知',
+      typeof health.tts_loaded === 'boolean' ? (ttsReady ? 'TTS · 已就绪' : 'TTS · 未就绪') : 'TTS · 未知'
+    );
+    syncSeaLlm(health.llm_enabled === true);
   }
 
   async function loadHealth() {
@@ -1168,7 +1196,7 @@
     // 只有明确的按钮点击才在提交前把旧卡标成“已提交”。键盘/语音说“确认/取消”
     // 也走同一服务端确认环，提前标成“确认已失效”会与服务端实际执行自相矛盾。
     const deferredConfirmCards = isButtonConfirm ? [] : activeConfirmCards();
-    // D-3（v1.7.20）：记住本轮前的待确认态。提交失败时请求可能根本没到服务端，确认环
+    // D-3（v1.7.21）：记住本轮前的待确认态。提交失败时请求可能根本没到服务端，确认环
     // 仍在 TTL 内——error 路径据此恢复待确认态、保留旧卡可操作，让用户能直接重试。
     const prevPendingConfirm = state.pendingConfirm;
 
@@ -1299,6 +1327,18 @@
     if (dom.holdHint) dom.holdHint.textContent = unsupported ? '需 HTTPS' : '最长 20 秒';
     dom.holdMic.classList.toggle('listening', phase === 'recording');
     dom.holdMic.classList.toggle('recognizing', phase === 'uploading');
+    if (dom.seaMoon) {
+      dom.seaMoon.classList.toggle('listening', phase === 'recording');
+      dom.seaMoon.classList.toggle('recognizing', phase === 'uploading');
+      dom.seaMoon.classList.toggle('mic-unsupported', unsupported);
+    }
+    if (dom.seaHoldRing) {
+      dom.seaHoldRing.textContent = phase === 'recording' ? (clickMode ? '正在听，再点一下结束' : '正在听，松开结束')
+        : phase === 'starting' ? '正在开启麦克风…'
+        : phase === 'uploading' ? '正在识别…'
+        : unsupported ? '需 HTTPS · 键盘或 App'
+        : '按住说话 · 松手发送';
+    }
 
     if (phase === 'starting') {
       dom.holdLabel.textContent = '正在开启麦克风…';

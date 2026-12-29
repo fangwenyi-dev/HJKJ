@@ -3,7 +3,7 @@
  * 方案 A + 调度台 Dispatch。本文件自包含，不依赖管理页的 huijian.css / voice.css。
  * 视觉令牌沿用「星辰大海」：深蓝夜空、天青强调、琥珀确认、红色错误、玻璃卡片。
  * 结构：令牌/重置 → 背景 → 页头 → 通用件 → 三栏 → 任务板 → 语音坞 → 上下文 → 识别层 → 响应式。
- * 版本：1.7.20
+ * 版本：1.7.21
  */
 
 :root {
@@ -416,6 +416,8 @@ summary:focus-visible,
 .dot.warn { background: var(--amber); box-shadow: 0 0 8px rgba(251, 191, 36, .38); }
 .dot.blue { background: var(--light); box-shadow: 0 0 8px rgba(56, 189, 248, .40); }
 .dot.red { background: var(--red); box-shadow: 0 0 8px rgba(248, 113, 113, .38); }
+/* 色板定案：LLM 兜底＝琥珀发光点（与概览模型星座同口径） */
+.dot.llm { background: #f59e0b; box-shadow: 0 0 10px 2px rgba(245, 158, 11, .45); }
 
 .pill {
   display: inline-flex;
@@ -2053,4 +2055,142 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   /* 手机只保留“待确认”和“运行状态”；隐私长文与会话 ID 从页面收起。 */
   .context-rail .context-block:nth-last-child(-n+2) { display: none; }
   .runtime-list { gap: 7px; }
+}
+
+/* =====================================================================
+ * 「海天活水」融合层（v1.7.21 设计落地，参照 dir-4-fusion / dir-4-C）
+ * 静态海面流场 + 地平线 + 声呐月三层环 + 薄层卡片 + 琥珀发丝确认卡。
+ * 性能定案：本层不新增常驻 animation / backdrop-filter / will-change；
+ * 月核辉光是静态 box-shadow（listening/recognizing 仅换静态光晕档位）。
+ * 追加在文件尾：不改动上游 LoRa 外壳与手机紧凑口径的任何既有规则。
+ * ===================================================================== */
+:root {
+  --sea-top: 58%;
+  --hair: rgba(148, 197, 255, .14);
+  --hair2: rgba(148, 197, 255, .28);
+  /* 次级文字提亮一档：半透明薄层叠在海面流场上仍保 ≥4.5 对比 */
+  --muted: #b8cfe4;
+  --faint: #a9c0d8;
+}
+.sea-bg {
+  position: fixed;
+  left: 0; right: 0; top: var(--sea-top); bottom: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  contain: strict;
+}
+.sea-bg canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sea-horizon {
+  position: fixed;
+  left: 0; right: 0; top: var(--sea-top);
+  height: 1px;
+  z-index: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(125, 211, 252, .5) 16%, rgba(125, 211, 252, .5) 84%, transparent);
+}
+.sea-horizon::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; top: -13px;
+  height: 13px;
+  background: linear-gradient(180deg, transparent, rgba(56, 189, 248, .09));
+}
+/* 卡片薄层化：半透明深蓝面板 + 发丝边框（无 backdrop-filter） */
+.card {
+  background: linear-gradient(160deg, rgba(10, 26, 48, .88), rgba(7, 20, 38, .86));
+  border-color: var(--hair);
+}
+.task-board {
+  background: linear-gradient(160deg, rgba(10, 26, 48, .88), rgba(7, 20, 38, .86));
+}
+/* 声呐月：发光圆 + 三层环；月面＝#holdMic 同管线按住别名（见 assistant.js） */
+.section-head.dispatch-head { position: relative; }
+.sea-moon {
+  position: absolute;
+  right: 4%; top: 50%;
+  width: 340px; height: 340px;
+  transform: translateY(-50%);
+  cursor: pointer;
+  touch-action: none;
+}
+.sea-moon-core {
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 128px; height: 128px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 34%, #e0f2fe, #7dd3fc 52%, #0ea5e9 100%);
+  box-shadow: 0 0 64px 20px rgba(56, 189, 248, .28);
+}
+.sea-moon-ring {
+  position: absolute;
+  left: 50%; top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 1px solid rgba(125, 211, 252, .20);
+}
+.sea-moon-ring.r1 { width: 190px; height: 190px; }
+.sea-moon-ring.r2 { width: 265px; height: 265px; border-color: rgba(125, 211, 252, .14); }
+.sea-moon-ring.r3 { width: 340px; height: 340px; border-color: rgba(125, 211, 252, .09); }
+.sea-moon-ring i {
+  position: absolute;
+  top: -10px; left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 9px;
+  border-radius: 8px;
+  background: #071426;
+  color: var(--muted);
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-style: normal;
+  letter-spacing: .12em;
+  white-space: nowrap;
+}
+.sea-moon.listening .sea-moon-core { box-shadow: 0 0 96px 34px rgba(56, 189, 248, .42); }
+.sea-moon.recognizing .sea-moon-core { box-shadow: 0 0 72px 24px rgba(251, 191, 36, .30); }
+.sea-moon.mic-unsupported .sea-moon-core {
+  background: radial-gradient(circle at 38% 34%, #7d97b4, #3b5a7a 55%, #16324f 100%);
+  box-shadow: none;
+}
+@media (min-width: 961px) {
+  .section-head.dispatch-head { min-height: 356px; padding-right: 400px; }
+  .dispatch-head h2 { font-size: 32px; font-weight: 300; letter-spacing: .08em; }
+}
+@media (max-width: 960px) {
+  :root { --sea-top: 56%; }
+  /* 手机 head 居中构图：标题/ kicker 居中，声呐月独占舞台（dir-4-C） */
+  .section-head.dispatch-head { align-items: center; text-align: center; }
+  .sea-moon {
+    /* relative 而非 static：月核/环是 absolute，必须锚定月盒自身；
+       仍留在流内靠 margin auto 居中 */
+    position: relative;
+    transform: none;
+    /* 34px 上留白：外环标签（top:-10px）让开居中标题行，不压字 */
+    margin: 34px auto 6px;
+    width: 270px; height: 270px;
+  }
+  .sea-moon-ring.r1 { width: 150px; height: 150px; }
+  .sea-moon-ring.r2 { width: 210px; height: 210px; }
+  .sea-moon-ring.r3 { width: 270px; height: 270px; }
+  .sea-moon-core { width: 104px; height: 104px; box-shadow: 0 0 56px 16px rgba(56, 189, 248, .28); }
+}
+/* 按住说话条：麦克风泡升级为声呐月小月核（静态辉光） */
+.hold-key .mic-bubble {
+  background: radial-gradient(circle at 38% 34%, #e0f2fe, #7dd3fc 52%, #0ea5e9 100%);
+  color: #075985;
+  box-shadow: 0 0 22px 6px rgba(56, 189, 248, .35);
+}
+.hold-key.listening .mic-bubble { box-shadow: 0 0 30px 9px rgba(56, 189, 248, .50); }
+.hold-key:disabled .mic-bubble { background: rgba(255, 255, 255, .05); color: var(--muted); box-shadow: none; }
+.hold-key.mic-unsupported .mic-bubble {
+  background: radial-gradient(circle at 38% 34%, #7d97b4, #3b5a7a 55%, #16324f 100%);
+  color: #dbeafe;
+  box-shadow: none;
+}
+/* 确认卡：琥珀发丝边框 + 薄层底（高风险动作的警戒色不变） */
+.confirm-card {
+  border-color: rgba(245, 158, 11, .45);
+  background:
+    linear-gradient(155deg, rgba(245, 158, 11, .10), rgba(245, 158, 11, .03) 65%, rgba(255, 255, 255, .02));
+  background-color: rgba(7, 20, 38, .86);
 }

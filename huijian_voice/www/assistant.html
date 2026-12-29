@@ -20,9 +20,10 @@
 <meta name="description" content="慧尖语音加载项 · 网页语音助手：HTTPS 按住说话、松手自动识别并发送；HTTP 下请使用官方 App 原生 Assist 或键盘输入。">
 <title>网页语音助手 · 慧尖语音</title>
 <link rel="icon" href="img/logo.png">
-<link rel="stylesheet" href="css/assistant.css?v=1.7.20">
-<script src="js/native-assist.js?v=1.7.20" defer></script>
-<script src="js/assistant.js?v=1.7.20" defer></script>
+<link rel="stylesheet" href="css/assistant.css?v=1.7.21">
+<script src="js/native-assist.js?v=1.7.21" defer></script>
+<script src="js/assistant.js?v=1.7.21" defer></script>
+<script src="js/sea-bg.js?v=1.7.21" defer></script>
 </head>
 <body>
 <div class="sky" aria-hidden="true">
@@ -31,6 +32,11 @@
   <span class="stars"></span>
   <span class="planet"></span>
 </div>
+<!-- 「海天活水」融合背景（v1.7.21 设计落地）：地平线 + 静态海面流场，
+     js/sea-bg.js 一次绘制（resize / LLM 兜底翻转重绘一次），无 rAF 循环；
+     纯装饰 pointer-events:none，位于 .shell 内容层之下。 -->
+<div class="sea-bg" aria-hidden="true"><canvas id="seaCanvas" data-buoys="0.5,0.38,1.1"></canvas></div>
+<div class="sea-horizon" aria-hidden="true"></div>
 
 <!-- 图标精灵：本地内联 SVG，避免外部图标库/字体。 -->
 <svg class="icon-sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
@@ -57,7 +63,7 @@
       <div class="brand-copy">
         <h1>慧尖语音</h1>
         <div class="brand-meta">
-          <span class="version">v1.7.20</span>
+          <span class="version">v1.7.21</span>
           <span class="brand-sub">网页语音助手</span>
         </div>
       </div>
@@ -86,6 +92,15 @@
       <p class="kicker">网页语音 · 本地优先</p>
       <h2>语音助手</h2>
       <p class="dispatch-desc">HTTPS 下按住说话，松手自动识别并发送；HTTP 下网页麦克风不可用，请用 App 原生 Assist 或键盘输入。需要确认的动作仍会停在这里。</p>
+    </div>
+    <!-- 声呐月：麦克风升级为发光圆 + 三层环（内环＝按住说话状态，中/外环＝
+         STT/TTS 真实就绪态）。月面是 #holdMic 的同管线按住别名（assistant.js
+         绑同一组 handler）；aria-hidden 纯装饰，读屏仍走 #holdMic 按钮。 -->
+    <div class="sea-moon" id="seaMoon" aria-hidden="true">
+      <span class="sea-moon-ring r3"><i id="seaRingTts">TTS · 读取中…</i></span>
+      <span class="sea-moon-ring r2"><i id="seaRingStt">STT · 读取中…</i></span>
+      <span class="sea-moon-ring r1"><i id="seaHoldRing">按住说话 · 松手发送</i></span>
+      <span class="sea-moon-core"></span>
     </div>
   </div>
 

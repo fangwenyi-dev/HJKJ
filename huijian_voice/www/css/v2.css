@@ -887,6 +887,155 @@ body[data-v2-top-tab="backend"] #toast { bottom: 96px; }
 .v2-preset small { display: block; margin-top: 5px; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
 .v2-modal-note { margin: 14px 0 0; padding: 11px 12px; border: 1px solid rgba(56, 189, 248, .14); border-radius: 12px; background: rgba(56, 189, 248, .065); color: var(--text-secondary); font-size: 12px; line-height: 1.65; }
 
+/* =====================================================================
+ * 「海天活水」融合层（v1.7.20 设计落地，参照 dir-4-fusion / brand-spec）
+ * 地平线 + 静态海面流场（js/sea-bg.js 一次绘制）+ 薄层卡片 + 声呐月。
+ * 性能定案：本层不引入 animation / backdrop-filter / will-change；
+ * 半透明面板靠不透明度与发丝边框分层，不用常驻背景模糊。
+ * 注意：本节必须位于 760px 手机断点之前——手机覆盖仍走文件尾 LoRa 口径
+ * （该断点之后不得出现固定定位声明，回归钉有此负向断言）。
+ * ===================================================================== */
+:root {
+    --sea-top: 58%;
+    --hair: rgba(148, 197, 255, .14);
+    --hair2: rgba(148, 197, 255, .28);
+    /* 次级文字提亮一档：半透明薄层叠在海面流场上仍保 ≥4.5 对比 */
+    --text-secondary: #b8cfe4;
+}
+.sea-bg {
+    position: fixed;
+    left: 0; right: 0; top: var(--sea-top); bottom: 0;
+    z-index: 0;
+    overflow: hidden;
+    pointer-events: none;
+    contain: strict;
+}
+.sea-bg canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sea-horizon {
+    position: fixed;
+    left: 0; right: 0; top: var(--sea-top);
+    height: 1px;
+    z-index: 0;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent, rgba(125, 211, 252, .5) 16%, rgba(125, 211, 252, .5) 84%, transparent);
+}
+.sea-horizon::after {
+    content: "";
+    position: absolute;
+    left: 0; right: 0; top: -13px;
+    height: 13px;
+    background: linear-gradient(180deg, transparent, rgba(56, 189, 248, .09));
+}
+/* 卡片薄层化：半透明深蓝面板 + 发丝边框（覆盖 v1.7.11 的不透明底，仍无模糊） */
+.card {
+    background: linear-gradient(160deg, rgba(10, 26, 48, .88), rgba(7, 20, 38, .86));
+    border-color: var(--hair);
+}
+.v2-top-tabs { background: rgba(7, 20, 38, .82); border-color: var(--hair); }
+.v2-hero-voice {
+    border-color: rgba(125, 211, 252, .22);
+    background:
+        radial-gradient(420px 190px at 94% 0%, rgba(56, 189, 248, .10), transparent 66%),
+        linear-gradient(160deg, rgba(10, 26, 48, .88), rgba(7, 20, 38, .86));
+}
+/* 模型就绪发光点：STT/TTS/NLU 青绿、LLM 兜底琥珀、未就绪静点、坏红点 */
+#statusGrid .stat-val .pill::before,
+#modelPills .stat-val .pill::before {
+    content: '';
+    display: inline-block;
+    width: 7px; height: 7px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: #3b5a7a;
+    vertical-align: 1px;
+}
+#statusGrid .stat-val .pill.ok::before,
+#modelPills .stat-val .pill.ok::before {
+    background: #34d399;
+    box-shadow: 0 0 10px 2px rgba(52, 211, 153, .45);
+}
+#statusGrid .stat-val .pill.bad::before,
+#modelPills .stat-val .pill.bad::before {
+    background: #f87171;
+    box-shadow: 0 0 10px 2px rgba(248, 113, 113, .35);
+}
+#statusGrid .llm-row .stat-val .pill.ok::before {
+    background: #f59e0b;
+    box-shadow: 0 0 10px 2px rgba(245, 158, 11, .45);
+}
+/* 概览 hero：地平线空寂构图（大标题 + 留白），右侧声呐月三层环 */
+.v2-lead-sea { position: relative; }
+.v2-lead-sea h2 {
+    font-size: clamp(30px, 3.4vw, 44px);
+    font-weight: 300;
+    letter-spacing: .08em;
+    line-height: 1.35;
+}
+.v2-lead-sea > p:not(.v2-kicker) { max-width: 56ch; font-size: 14px; line-height: 2; }
+.v2-sea-moon {
+    position: absolute;
+    right: 3%; top: 50%;
+    width: 340px; height: 340px;
+    transform: translateY(-50%);
+    pointer-events: none;
+}
+.v2-moon-core {
+    position: absolute;
+    left: 50%; top: 50%;
+    width: 128px; height: 128px;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: radial-gradient(circle at 38% 34%, #e0f2fe, #7dd3fc 52%, #0ea5e9 100%);
+    box-shadow: 0 0 80px 26px rgba(56, 189, 248, .28);
+}
+.v2-moon-ring {
+    position: absolute;
+    left: 50%; top: 50%;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    border: 1px solid rgba(125, 211, 252, .20);
+}
+.v2-moon-ring.r1 { width: 190px; height: 190px; }
+.v2-moon-ring.r2 { width: 265px; height: 265px; border-color: rgba(125, 211, 252, .14); }
+.v2-moon-ring.r3 { width: 340px; height: 340px; border-color: rgba(125, 211, 252, .09); }
+.v2-moon-ring i {
+    position: absolute;
+    top: -10px; left: 50%;
+    transform: translateX(-50%);
+    padding: 1px 9px;
+    border-radius: 8px;
+    background: #071426;
+    color: var(--text-secondary);
+    font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-style: normal;
+    letter-spacing: .12em;
+    white-space: nowrap;
+}
+@media (min-width: 900px) {
+    .v2-lead-sea { min-height: 372px; padding-right: 380px; }
+}
+@media (max-width: 899px) {
+    .v2-sea-moon { display: none; }
+}
+/* hero 主行动：描边发光按钮 + 下划线幽灵（dir-4 btn-line / btn-ghost） */
+.v2-hero-actions .v2-btn.primary {
+    border-color: rgba(125, 211, 252, .45);
+    background: rgba(56, 189, 248, .08);
+    color: var(--glow);
+    box-shadow: none;
+    letter-spacing: .12em;
+}
+.v2-hero-actions .v2-btn.primary:hover { background: rgba(56, 189, 248, .16); border-color: rgba(125, 211, 252, .6); color: #e0f2fe; }
+.v2-hero-actions .v2-btn.ghost {
+    border: 0;
+    border-bottom: 1px solid var(--hair2);
+    border-radius: 0;
+    background: transparent;
+    color: var(--text-secondary);
+    letter-spacing: .08em;
+}
+.v2-hero-actions .v2-btn.ghost:hover { color: var(--glow); border-bottom-color: rgba(125, 211, 252, .5); background: transparent; }
+
 /* v1.7.11：宽屏把卡片排成 2~3 列；窄屏仍是一列。
  * 语音模型页：STT → TTS → NLU → 模型包/调试；大模型后端页：LLM 开关
  * → 多后端档案与 ICL。两页各自成网格，卡片不再挤在同一个长页里。 */
@@ -933,6 +1082,7 @@ body[data-v2-top-tab="backend"] #toast { bottom: 96px; }
 }
 @media (max-width: 760px) {
     /* 手机：LoRa 同款顶部横向页签与自然滚动；不固定底部导航。 */
+    :root { --sea-top: 56%; }
     .page { padding: 10px 13px calc(34px + env(safe-area-inset-bottom, 0px)); }
     body[data-v2-top-tab="models"] .page,
     body[data-v2-top-tab="backend"] .page {
@@ -1031,4 +1181,10 @@ body[data-v2-top-tab="backend"] #toast { bottom: 96px; }
         line-height: 16px;
     }
     .v2-native-pipe > div { grid-template-columns: 26px minmax(64px, auto) minmax(0, 1fr); gap: 8px; }
+}
+
+/* 手机：原生入口隐藏（非 App 环境）时幽灵链接收内容宽居中，
+ * 不拉成整行下划线；触控高度仍 >=44px。 */
+@media (max-width: 760px) {
+    .v2-hero-actions .v2-btn.ghost { flex: 0 0 auto; align-self: center; min-width: 160px; }
 }
