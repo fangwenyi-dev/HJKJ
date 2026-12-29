@@ -24,8 +24,9 @@ def test_models_and_backend_use_responsive_two_three_column_card_grid():
     css = _read("css", "v2.css")
     js = _read("js", "v2.js")
     for card_id in ("cardStt", "cardTts", "cardNlu", "cardLlmLegacy",
-                    "cardModelPackages", "cardModelOps"):
+                    "cardModelPackages"):
         assert f'id="{card_id}"' in html, card_id
+    assert 'id="cardModelOps"' not in html, "热操作已并入模型包卡片，不再单独占一张卡"
     assert "@media (min-width: 900px)" in css
     assert "grid-template-columns: repeat(2, minmax(0, 1fr));" in css
     assert "@media (min-width: 1100px)" in css
@@ -33,7 +34,10 @@ def test_models_and_backend_use_responsive_two_three_column_card_grid():
     assert ".page { max-width: 1800px; padding: 18px 30px 48px; }" in css
     assert "#tab-backend.on > #cardLlmLegacy," in css
     assert "#tab-backend.on > #v2LlmManager { grid-column: 1 / -1; }" in css
-    assert "#tab-models.on > #cardModelPackages { grid-column: span 2; }" in css
+    assert "#tab-settings.on > #cardNlu { grid-column: 1 / -1; }" in css
+    assert "#tab-settings.on { grid-template-columns: repeat(2, minmax(0, 1fr)); }" in css
+    assert "#tab-models.on > #cardModelPackages { grid-column: 1 / -1; }" in css
+    assert "grid-column: span 2;" not in css, "模型页不再用 2/3 列错位排列"
     assert "#tab-status.on > .v2-hero-voice { grid-column: 1 / -1; }" in css
     # 多后端档案只在「大模型后端」页，紧接大模型兜底卡；模型页不再承载它。
     assert '<section id="tab-backend"' in html
@@ -57,6 +61,35 @@ def test_icl_is_collapsed_high_advanced_as_default():
     assert ".v2-icl-details {" in css and ".v2-icl-summary {" in css
     assert '.v2-disclosure::after { content: "展开"; }' in css
     assert '.v2-icl-details[open] .v2-disclosure::after { content: "收起"; }' in css
+
+
+def test_models_page_keeps_one_flow_and_folds_advanced_tools():
+    """语音模型页整理：STT/TTS 并排、NLU 与模型包整行；NLU 高级 JSON 与
+    调试工具默认收起；热操作并入模型包，不再留下孤立的小卡片。
+    """
+    html = _read("index.html")
+    css = _read("css", "v2.css")
+    adv = html[html.index('<details class="v2-advanced-details">'):]
+    adv = adv[:adv.index("</details>")]
+    for field in ("nlu_corr", "sat_areas"):
+        assert f'id="{field}"' in adv, f"高级字段 {field} 应在折叠层内"
+    assert '<details class="v2-debug-details">' in html
+    dbg = html[html.index('<details class="v2-debug-details">'):]
+    dbg = dbg[:dbg.index("</details>")]
+    for tool in ("funnelBtn", "dbgBtn", "ttsBtn"):
+        assert f'id="{tool}"' in dbg, f"调试工具 {tool} 应在折叠层内"
+    pkg = html[html.index('<div class="card" id="cardModelPackages">'):]
+    pkg = pkg[:pkg.index("</section>")]
+    assert 'id="reloadBtn"' in pkg and 'id="reloadMsg"' in pkg
+    assert 'id="cardModelOps"' not in html
+    for rule in (
+        ".v2-advanced-details > summary {",
+        ".v2-debug-summary {",
+        ".v2-debug-grid { display: grid;",
+        "#tab-settings.on > #cardNlu { grid-column: 1 / -1; }",
+        "#tab-models.on > #cardModelPackages { grid-column: 1 / -1; }",
+    ):
+        assert rule in css, f"语音模型页整理规则缺失：{rule}"
 
 
 def test_performance_mode_removes_star_layers_animations_and_backdrop_filters():

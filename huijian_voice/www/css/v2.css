@@ -680,6 +680,63 @@ textarea.v2-input { min-height: 112px; resize: vertical; line-height: 1.65; }
     font-weight: 500;
 }
 .v2-legacy-details[open] > summary::before { content: "−"; }
+
+/* 语音模型页：NLU 的高级 JSON 字段默认收起，避免把常用开关淹没。 */
+.v2-advanced-details {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, .07);
+}
+.v2-advanced-details > summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    line-height: 1.55;
+    cursor: pointer;
+    list-style: none;
+}
+.v2-advanced-details > summary::-webkit-details-marker { display: none; }
+.v2-advanced-details > summary::before {
+    content: "+";
+    display: inline-block;
+    width: 18px;
+    color: var(--primary-light);
+    font-weight: 500;
+}
+.v2-advanced-details[open] > summary::before { content: "−"; }
+.v2-model-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+}
+.v2-model-head h3 { margin: 0; }
+.v2-model-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+#modelTable { width: 100%; table-layout: fixed; }
+#modelTable th, #modelTable td { overflow-wrap: anywhere; word-break: break-word; }
+#modelTable td { vertical-align: top; }
+#modelTable .code { word-break: break-all; }
+.v2-debug-details { margin: 0; }
+.v2-debug-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0;
+    cursor: pointer;
+    list-style: none;
+}
+.v2-debug-summary::-webkit-details-marker { display: none; }
+.v2-debug-summary b { display: block; color: var(--glow); font-size: 15px; }
+.v2-debug-summary small { display: block; margin-top: 3px; color: var(--text-secondary); font-size: 12px; }
+.v2-debug-details[open] .v2-disclosure::after { content: "收起"; }
+.v2-debug-grid { display: grid; gap: 16px; margin-top: 10px; align-items: stretch; }
+.v2-debug-grid > .card { margin: 0; }
 .v2-engine-save {
     display: none;
     flex-wrap: wrap;
@@ -769,7 +826,7 @@ body[data-v2-top-tab="backend"] #toast { bottom: 96px; }
  * 语音模型页：STT → TTS → NLU → 模型包/调试；大模型后端页：LLM 开关
  * → 多后端档案与 ICL。两页各自成网格，卡片不再挤在同一个长页里。 */
 @media (min-width: 900px) {
-    #tab-status.on, #tab-settings.on, #tab-models.on, #tab-debug.on, #tab-system.on,
+    #tab-status.on, #tab-settings.on, #tab-models.on, #tab-system.on,
     #tab-backend.on {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -777,7 +834,7 @@ body[data-v2-top-tab="backend"] #toast { bottom: 96px; }
         align-items: start;
     }
     #tab-status.on > .card, #tab-settings.on > .card,
-    #tab-models.on > .card, #tab-debug.on > .card, #tab-system.on > .card,
+    #tab-models.on > .card, #tab-system.on > .card,
     #tab-backend.on > .card {
         margin: 0;
     }
@@ -787,16 +844,23 @@ body[data-v2-top-tab="backend"] #toast { bottom: 96px; }
         margin-bottom: 0;
     }
     #tab-status.on > .v2-hero-voice { grid-column: 1 / -1; }
+    /* 语音模型：STT/TTS 两列；NLU 与模型包各自整行，不再让三列高低错位。 */
+    #tab-settings.on { align-items: stretch; }
+    #tab-settings.on > #cardNlu { grid-column: 1 / -1; }
+    #tab-models.on > #cardModelPackages { grid-column: 1 / -1; }
+    .v2-debug-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     /* 后端页只有「兜底开关」与「档案/ICL」两块：都占满整行，避免多列留白。 */
     #tab-backend.on > #cardLlmLegacy,
     #tab-backend.on > #v2LlmManager { grid-column: 1 / -1; }
-    #tab-models.on > #cardModelPackages { grid-column: span 2; }
 }
 @media (min-width: 1100px) {
-    #tab-status.on, #tab-settings.on, #tab-models.on, #tab-debug.on, #tab-system.on,
+    #tab-status.on, #tab-models.on, #tab-system.on,
     #tab-backend.on {
         grid-template-columns: repeat(3, minmax(0, 1fr));
     }
+    /* 语音模型页保持两列：STT/TTS 并排、NLU 整行，文字不被三列挤断。 */
+    #tab-settings.on { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .v2-debug-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 @media (max-width: 1000px) {

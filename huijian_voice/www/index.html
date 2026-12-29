@@ -17,9 +17,9 @@
 <meta name="theme-color" content="#071426">
 <title>慧尖语音 · 管理后台</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/huijian.css?v=1.7.17">
-<link rel="stylesheet" href="css/voice.css?v=1.7.17">
-<link rel="stylesheet" href="css/v2.css?v=1.7.17">
+<link rel="stylesheet" href="css/huijian.css?v=1.7.18">
+<link rel="stylesheet" href="css/voice.css?v=1.7.18">
+<link rel="stylesheet" href="css/v2.css?v=1.7.18">
 </head>
 <body>
 <!-- 「星辰大海」背景层（与网关加载项同一设计标准/同一固定种子＝同一片天）：
@@ -179,21 +179,21 @@
   <div class="v2-page-lead">
     <p class="v2-kicker">本地引擎</p>
     <h2>语音模型</h2>
-    <p>语音识别、语音合成与本地理解都在本页；模型包下载、热操作和调试也在这里。大模型兜底与多后端档案已移到「大模型后端」页。</p>
-    <p class="v2-save-lead">本页字段改完点底部常驻的「保存设置」；模型包在下方下载。</p>
+    <p>语音识别、语音合成与本地理解都在本页；模型包和调试在下方。大模型与多后端档案在「大模型后端」页。</p>
+    <p class="v2-save-lead">本页字段改完点底部常驻的「保存设置」；模型包在下方。</p>
   </div>
   <div class="card" id="cardStt"><h3>语音识别（STT）</h3>
     <div class="hj-row">
       <div><label class="hj-field">引擎</label>
         <select id="stt_provider">
-          <option value="local_paraformer">本地 · 离线识别（默认，模型可选见下）</option>
-          <option value="cloud">云端 · OpenAI 兼容 /audio/transcriptions</option>
+          <option value="local_paraformer">本地 · 离线识别（默认）</option>
+          <option value="cloud">云端 · OpenAI 兼容接口</option>
         </select></div>
       <div id="sttLocalBox"><label class="hj-field">本地模型（离线引擎切换）</label>
         <select id="stt_local_model">
-          <option value="firered_ctc">FireRedASR2-CTC · 中英+20多种方言（回落档，离线整句，包 776MB）</option>
-          <option value="firered_aed">FireRedASR2-AED · 中英（默认，同权重带 attention decoder，中文同音段更稳；开发机实测比 CTC 慢约 2×、比 SenseVoice 慢约 15×，包 1.23GB）</option>
-          <option value="sensevoice">SenseVoice-Small · 中英粤（小体积可选，离线整句）</option>
+          <option value="firered_ctc">FireRedASR2-CTC · 中英+方言（回落档）</option>
+          <option value="firered_aed">FireRedASR2-AED · 中英（默认）</option>
+          <option value="sensevoice">SenseVoice-Small · 中英粤（小体积）</option>
         </select></div>
     </div>
     <div id="sttEnvHint" class="hint" style="display:none;color:#e6a23c;margin-top:6px"></div>
@@ -208,20 +208,22 @@
       <div class="hint" id="stt_cloud_rate_hint">0＝按后端模型表自动带率（只容 8k 的电话档模型自动降到 8000，其余保持 16000 不转）；填非 0 值＝显式覆盖。此处只改**送出去的音频率**（真重采样），不会把该值当字段发给端点——百炼/OpenAI 兼容的 `/audio/transcriptions` 没有这个参数。</div>
       <label class="hj-field">API Key（显示为 **** 即未变更；输入新值才覆盖）</label><input id="stt_cloud_key" type="password">
     </div>
-    <div class="hint">默认引擎本地优先；云端失败自动回落本地（日志可见）。本地模型切换保存后自动生效（未装的模型自动下载，约 1 分钟内换绑，进行中的会话不受影响；进度见「语音模型」页）。</div>
+    <div class="hint">默认引擎本地优先；云端失败自动回落本地（日志可见）。本地模型切换保存后自动生效（未装的模型自动下载，约 1 分钟内换绑，进行中的会话不受影响；进度见下方「模型包」）。</div>
   </div>
 
   <div class="card" id="cardTts"><h3>语音合成（TTS）</h3>
     <div class="hj-row">
       <div><label class="hj-field">引擎</label>
         <select id="tts_provider">
-          <option value="local_kokoro">本地 · Kokoro 多语（离线可用，音色可选）</option>
-          <option value="local_matcha">本地 · Matcha 中英（单女声，最快档，离线可用）</option>
-          <option value="local_melo">本地 · MeloTTS 中英（单女声，默认，离线可用）</option>
-          <option value="cloud">云端 · OpenAI 兼容 /audio/speech</option>
+          <option value="local_kokoro">本地 · Kokoro 多语（离线）</option>
+          <option value="local_matcha">本地 · Matcha 中英（最快档）</option>
+          <option value="local_melo">本地 · MeloTTS 中英（默认）</option>
+          <option value="cloud">云端 · OpenAI 兼容接口</option>
         </select></div>
       <div><label class="hj-field">音色（本地）</label><select id="tts_sid"></select>
         <span class="hint" id="tts_single_hint" style="display:none"></span></div>
+    </div>
+    <div class="hj-row">
       <div style="flex:0 1 140px"><label class="hj-field">语速 0.6–2.0</label><input id="tts_speed" type="number" step="0.05" min="0.6" max="2"></div>
     </div>
     <div class="hj-row" style="align-items:flex-end" id="tv_row">
@@ -264,10 +266,13 @@
            （每批测试后把开过的设备逐一关回并留证），不是产品功能。产品口径：说打开就打开、
            说关闭就关闭，设备终态由人决定。不要把它当"漏配"再补回来。 -->
     </div>
-    <label class="hj-field">自定义纠错词条（JSON，一行一组；在内置 61 条之上叠加）</label>
-    <textarea id="nlu_corr" placeholder='{"西顶灯": "吸顶灯"}'></textarea>
-    <label class="hj-field">卫星→区域映射（JSON；"开灯"类无目标句落在说话卫星所在区域。例：{"192.168.1.31": "卧室"}）</label>
-    <textarea id="sat_areas" placeholder='{"192.168.1.31": "卧室"}'></textarea>
+    <details class="v2-advanced-details">
+      <summary>高级：纠错词条与卫星区域 <span class="mut">（JSON，点击展开）</span></summary>
+      <label class="hj-field">自定义纠错词条（JSON，一行一组；在内置 61 条之上叠加）</label>
+      <textarea id="nlu_corr" placeholder='{"西顶灯": "吸顶灯"}'></textarea>
+      <label class="hj-field">卫星→区域映射（JSON；"开灯"类无目标句落在说话卫星所在区域。例：{"192.168.1.31": "卧室"}）</label>
+      <textarea id="sat_areas" placeholder='{"192.168.1.31": "卧室"}'></textarea>
+    </details>
   </div>
 
   <div class="card"><h3>音乐（语音点歌 · 过渡带）</h3>
@@ -328,14 +333,17 @@
 
 <!-- ══ 模型 ══ -->
 <section id="tab-models">
-  <div class="card" id="cardModelPackages"><h3>模型包</h3>
+  <div class="card" id="cardModelPackages">
+    <div class="v2-model-head">
+      <h3>模型包</h3>
+      <div class="v2-model-actions">
+        <button class="act gray" id="reloadBtn" title="改配置后想立即生效可点">释放/重载模型</button>
+        <span id="reloadMsg" class="mut"></span>
+      </div>
+    </div>
     <table id="modelTable"><thead><tr><th>模型</th><th>状态</th><th>大小/进度</th><th></th></tr></thead><tbody></tbody></table>
     <div class="hint">下载中断可直接点重试（断点校验 sha256）。手动投放：把<b>解包后</b>的模型目录放到
       加载项 /data/models/import/&lt;顶层目录名&gt;/（默认档是 sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26/），重启即可识别，零网络。</div>
-  </div>
-  <div class="card" id="cardModelOps"><h3>热操作</h3>
-    <button class="act gray" id="reloadBtn">释放/重载模型（改配置后想立即生效可点）</button>
-    <span id="reloadMsg" class="mut"></span>
   </div>
 </section>
 
@@ -407,26 +415,34 @@
 
 <!-- ══ 调试 ══ -->
 <section id="tab-debug">
-  <div class="card"><h3>NLU 理解漏斗（v1.0.63 · 本进程累计，重启清零）</h3>
-    <div id="funnelBox" class="hint">点「刷新」拉取 /api/telemetry。兜底/LLM 档占比偏高＝语料缺口信号（回流语料在 nlu_mining.jsonl，只存本机）。</div>
-    <div class="hj-row"><div style="flex:0 1 120px"><button class="act" id="funnelBtn">刷新</button></div>
-      <div id="funnelMeta" class="hint" style="flex:1"></div></div>
-  </div>
-  <div class="card"><h3>一句话理解（干跑不执行；勾选后可真执行）</h3>
-    <div class="hj-row">
-      <div style="flex:3"><label class="hj-field">输入语句</label><input id="dbgText" placeholder="打开客厅的灯"></div>
-      <div style="flex:0 1 150px"><label><input id="dbgExec" type="checkbox" style="width:auto"> 真执行</label></div>
-      <div style="flex:0 1 120px"><button class="act" id="dbgBtn">测试</button></div>
+  <details class="v2-debug-details">
+    <summary class="card v2-debug-summary">
+      <span><b>调试与试听</b><small>NLU 理解漏斗 · 一句话理解 · TTS 试听</small></span>
+      <span class="v2-disclosure" aria-hidden="true"></span>
+    </summary>
+    <div class="v2-debug-grid">
+      <div class="card"><h3>NLU 理解漏斗（v1.0.63 · 本进程累计，重启清零）</h3>
+        <div id="funnelBox" class="hint">点「刷新」拉取 /api/telemetry。兜底/LLM 档占比偏高＝语料缺口信号（回流语料在 nlu_mining.jsonl，只存本机）。</div>
+        <div class="hj-row"><div style="flex:0 1 120px"><button class="act" id="funnelBtn">刷新</button></div>
+          <div id="funnelMeta" class="hint" style="flex:1"></div></div>
+      </div>
+      <div class="card"><h3>一句话理解（干跑不执行；勾选后可真执行）</h3>
+        <div class="hj-row">
+          <div style="flex:3"><label class="hj-field">输入语句</label><input id="dbgText" placeholder="打开客厅的灯"></div>
+          <div style="flex:0 1 150px"><label><input id="dbgExec" type="checkbox" style="width:auto"> 真执行</label></div>
+          <div style="flex:0 1 120px"><button class="act" id="dbgBtn">测试</button></div>
+        </div>
+        <pre id="dbgOut" class="hj-term">—</pre>
+      </div>
+      <div class="card"><h3>TTS 试听</h3>
+        <div class="hj-row">
+          <div style="flex:3"><input id="ttsText" value="好的，客厅的灯打开了。" placeholder="要合成的句子"></div>
+          <div style="flex:0 1 120px"><button class="act" id="ttsBtn">合成</button></div>
+        </div>
+        <div id="ttsPlayer" style="margin-top:8px"></div>
+      </div>
     </div>
-    <pre id="dbgOut" class="hj-term">—</pre>
-  </div>
-  <div class="card"><h3>TTS 试听</h3>
-    <div class="hj-row">
-      <div style="flex:3"><input id="ttsText" value="好的，客厅的灯打开了。" placeholder="要合成的句子"></div>
-      <div style="flex:0 1 120px"><button class="act" id="ttsBtn">合成</button></div>
-    </div>
-    <div id="ttsPlayer" style="margin-top:8px"></div>
-  </div>
+  </details>
 </section>
 
 <!-- ══ 配对 ══ -->
@@ -453,7 +469,7 @@
 
 <script>
 "use strict";
-const CURRENT_VERSION = "1.7.17";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
+const CURRENT_VERSION = "1.7.18";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
 // 音色表 = kokoro-multi-lang-v1_1 官方 103 sid 全表（k2-fsa docs sid 表实证；
 // 标注=对用户上传试听样本的 CAM++ 声纹溯源榜：v1_1 不含晓晓/云扬，
 // sid18=zf_026 女声最似晓晓(0.454 全场最近)，sid81=zm_055 最似云扬）
@@ -1459,8 +1475,8 @@ $("#regenBtn").onclick = async ()=>{
   try { await post("/api/token/regenerate",{}); toast("已重置"); loadEndpoints(); } catch(e){ toast(e.message); }
 };
 </script>
-<script src="js/starsky.js?v=1.7.17"></script>
-<script src="js/native-assist.js?v=1.7.17"></script>
-<script src="js/v2.js?v=1.7.17"></script>
+<script src="js/starsky.js?v=1.7.18"></script>
+<script src="js/native-assist.js?v=1.7.18"></script>
+<script src="js/v2.js?v=1.7.18"></script>
 </body>
 </html>
