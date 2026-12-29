@@ -14,6 +14,7 @@
 .star-bg .meteor { display: none !important; }
 .brand-logo, .brand-logo::before, main > section.on { animation: none !important; }
 body, body * { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body { background: #071426; }
 .page { max-width: 1800px; padding: 18px 30px 48px; }
 .card {
@@ -34,7 +35,7 @@ body { background: #071426; }
     background: linear-gradient(180deg, rgba(7, 20, 38, .98), rgba(7, 20, 38, .88) 76%, rgba(7, 20, 38, 0));
     flex-wrap: nowrap;
 }
-.brand-text { flex-direction: row; align-items: center; gap: 9px; flex-wrap: wrap; }
+.brand-text { flex-direction: row; align-items: center; gap: 9px; flex-wrap: nowrap; white-space: nowrap; }
 .header h1 { font-size: 20px; letter-spacing: -.03em; }
 .header .ver {
     font-size: 10.5px;
@@ -42,6 +43,7 @@ body { background: #071426; }
     background: rgba(56, 189, 248, .10);
     border-color: rgba(56, 189, 248, .20);
     color: var(--primary-light);
+    white-space: nowrap;
 }
 .brand-logo {
     width: 42px;
@@ -229,6 +231,18 @@ body { background: #071426; }
     font-weight: 650;
     line-height: 1.45;
 }
+/* v1.7.13：手机端 .ver-detail 收起后，版本不一致/核心未就绪仍在状态卡内可见。 */
+.version-alert {
+    margin: 9px 0 0;
+    padding: 8px 10px;
+    border: 1px solid rgba(251, 191, 36, .30);
+    border-radius: 10px;
+    background: rgba(251, 191, 36, .08);
+    color: #fde68a;
+    font-size: 12px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
 
 /* 概览页：手机原生语音入口 */
 .v2-hero-voice {
@@ -260,7 +274,7 @@ body { background: #071426; }
 .v2-hero-actions { display: flex; flex-wrap: wrap; gap: 9px; flex: 0 0 auto; }
 .v2-hero-actions .v2-btn { flex: 0 0 auto; min-height: 44px; padding: 0 14px; border-radius: 11px; }
 
-/* 手机语音页的网页入口卡：HTTP 下这条通道不依赖浏览器麦克风。 */
+/* 手机语音页的网页入口卡：HTTPS 下按住说话；HTTP 下引导 App 原生 Assist 或键盘。 */
 .v2-web-voice-card {
     display: flex;
     align-items: center;
@@ -347,6 +361,7 @@ body { background: #071426; }
 .v2-native-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 11px; }
 .v2-native-actions .v2-btn { margin-top: 0; }
 .v2-native-launch-hint { margin-top: 8px; }
+.label-detail { color: var(--text-secondary); font-weight: 400; }
 .v2-step-list { display: grid; gap: 15px; margin: 15px 0 13px; padding: 0; list-style: none; }
 .v2-step-list li { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; align-items: start; }
 .v2-step-list b { display: block; color: var(--text-primary); font-size: 13.5px; line-height: 1.45; }
@@ -785,6 +800,9 @@ body[data-v2-top-tab="engine"] #toast { bottom: 96px; }
         padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
     }
     .header { padding: 6px 2px 10px; margin: 0 -2px 12px; }
+    /* 手机顶栏只留短版本号，标题与版本始终一行；完整核心状态仍在状态卡里。 */
+    .ver-detail { display: none; }
+    .label-detail { display: none; }
     .brand-logo { width: 38px; height: 38px; border-radius: 12px; }
     .header h1 { font-size: 19px; }
     .v2-web-voice-link { width: 44px; min-height: 44px; padding: 0; font-size: 12px; }
@@ -804,6 +822,7 @@ body[data-v2-top-tab="engine"] #toast { bottom: 96px; }
     .card > h3 { margin-bottom: 10px; gap: 7px; font-size: 13px; }
     .v2-hero-voice { flex-direction: column; align-items: stretch; gap: 12px; padding: 14px; }
     .v2-hero-copy h3 { font-size: 19px; }
+    .v2-hero-copy p:not(.v2-kicker) { display: none; }
     .v2-hero-actions { width: 100%; flex-direction: row; flex-wrap: wrap; }
     .v2-hero-actions .v2-btn { flex: 1 1 0; width: auto; min-height: 44px; padding: 0 10px; font-size: 12.5px; }
     .v2-web-voice-card { flex-direction: column; align-items: stretch; gap: 12px; padding: 14px; }
@@ -854,5 +873,21 @@ body[data-v2-top-tab="engine"] #toast { bottom: 96px; }
     }
 }
 @media (max-width: 420px) {
+    /* 360/320px 不能因 auto-fit 阈值塌成单列；“服务”瓦片固定两列并压缩值。 */
+    #statusGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+    #statusGrid .stat-row { min-height: 54px; padding: 7px 8px; gap: 3px; }
+    #statusGrid .stat-label { font-size: 10.5px; }
+    #statusGrid .stat-val { width: 100%; min-width: 0; font-size: 10.5px; line-height: 1.35; }
+    #statusGrid .stat-val .pill {
+        display: inline-block;
+        max-width: 100%;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        padding: 1px 7px;
+        font-size: 10.5px;
+        line-height: 16px;
+    }
     .v2-native-pipe > div { grid-template-columns: 26px minmax(64px, auto) minmax(0, 1fr); gap: 8px; }
 }

@@ -1213,8 +1213,12 @@ class TtsEngine:
                 return False
             prov = self.active_provider()
             diag["provider"] = prov
-            sid = int(self.settings.get("tts.sid", _default_sid_for(prov)) or 0)
-            speed = float(self.settings.get("tts.speed", 1.05) or 1.05)
+            # L7（2026-12-29 审计）：与播报主链同源解析音色——旧形裸 int(tts.sid)
+            # 对自定义音色名（如 "Amy"）直接 ValueError，被 except 吞掉后仍 return
+            # True 烧掉 1h 预算。这里改用 resolve_sid()/_speed()，并把实际 sid 入诊断。
+            sid = self.resolve_sid()
+            speed = self._speed()
+            diag["sid"] = sid
             audio = self.generate_for_selftest("好的，已经帮你执行了",
                                                sid=sid, speed=speed)
             if audio is None:
@@ -1259,6 +1263,8 @@ class TtsEngine:
                 logger.info("[TTS] 嗓音自测通过（档=%s 占比 %.2f%%）", prov, r * 100)
         except Exception:  # noqa: BLE001
             logger.debug("[TTS] 嗓音自测执行异常（忽略）", exc_info=True)
+            # L7：没判成（异常）不得报到判过——返回 False 由调用方退还预算。
+            return False
         finally:
             self._voice_diag = diag
         return True
@@ -1318,13 +1324,11 @@ class TtsEngine:
                 # TTS 这一路是漏网。修法取更简单的形状：**不清旧档**，成功时 1447 行
                 # 一次性替换；失败时旧档原样留着继续出声（`_loaded_prov` 也只在成功时更新，
                 # 引擎与其 provider 始终自洽，不会出现"新档名＋旧引擎"的混代次）。
-                # 缓存照旧清：跨引擎音频不作废即用这条纪律不变。
-                # （10-24 复核 BUG-6：旧形那句 `self._tts = None` 删掉后这里只剩一个空 `pass`，
-                #  已删——本块的有效语句就是下面两行缓存清零。）
-            self._cache.clear()
-            self._cache_bytes = 0
-            logger.warning("[TTS] 引擎换绑：%s → %s（句级缓存清空，跨引擎音频不作废即用；"
-                           "新档构造失败则本轮保持旧嗓，不再塌成全体静音）",
+                # M2（2026-12-29 审计）：缓存清理也移到构造成功之后——旧形在这里
+                # 先 clear，切到坏包失败时旧引擎虽在，句级缓存已丢（与自定义音色
+                # 被提前清空同族）。本块不再做任何破坏性重置。
+            logger.warning("[TTS] 引擎换绑：%s → %s（新档构造成功才换代缓存；"
+                           "失败则保持旧嗓、旧自定义音色与句级缓存）",
                            self.loaded_provider(), prov)
         d = self.store.model_dir_for(key)
         if not d:
@@ -1355,7 +1359,10 @@ class TtsEngine:
                 model_cfg = so.OfflineTtsModelConfig()
                 main = None
                 voices_path = None
-                self._custom_sids, self._custom_fp = {}, ""   # 非 kokoro 档不注入
+                # M2：新档的自定义音色表先用局部量构造，全部成功后与引擎一起提交；
+                # 失败不得破坏旧引擎正在用的 `_custom_sids/_custom_fp`。
+                custom_sids: dict[str, int] = {}
+                custom_fp = ""
                 if prov == "local_matcha":
                     # Matcha 中英（dengcunqin 导出）：声学+独立声码器，单说话人。
                     # vocos 缺失=sherpa C++ 构造终止进程（台架实锤），required_files
@@ -1407,8 +1414,8 @@ class TtsEngine:
                             d / "voices.bin", const.TTS_VOICES_DIR,
                             d / "voices_custom_merged.bin", _off_n)
                         if names:
-                            voices_path, self._custom_sids = str(merged), names
-                            self._custom_fp = cont_fp
+                            voices_path, custom_sids = str(merged), names
+                            custom_fp = cont_fp
                             logger.info("[TTS] 自定义音色 %d 路已注入（sid≥%d）：%s",
                                         len(names), _off_n,
                                         "、".join(sorted(names)))
@@ -1439,13 +1446,14 @@ class TtsEngine:
                     cfg.rule_fsts = ",".join(str(d / f) for f in fsts)
                 tts = so.OfflineTts(cfg)
                 _vc = self._voices_count(key)
-                if self._custom_sids and tts.num_speakers != _vc + len(self._custom_sids):
+                if custom_sids and tts.num_speakers != _vc + len(custom_sids):
                     # 唯一未实证假设破功（某版 sherpa 不以 voices 文件推音色数）：
                     # 官方 sid 区完全不受影响（合并在尾部），只禁自定义区被选中。
                     logger.error("[TTS] 自定义音色未生效：num_speakers=%d 期望=%d——"
                                  "本 sherpa 版不支持追加音色区，已仅放行官方表",
-                                 tts.num_speakers, _vc + len(self._custom_sids))
-                    self._custom_sids = {}
+                                 tts.num_speakers, _vc + len(custom_sids))
+                    custom_sids = {}
+                    custom_fp = ""
                 # fail-loud：kokoro multi-lang 对含英文/拼音字母的词走 espeak-ng
                 # 音素通道，缺数据目录时 sherpa 只在 stderr 报
                 # "Failed to set eSpeak-ng voice"、Python 侧全句静默失败
@@ -1455,20 +1463,15 @@ class TtsEngine:
                 if prov == "local_kokoro" and not (d / "espeak-ng-data").is_dir():
                     logger.error("[TTS] 模型目录缺 espeak-ng-data/：含英文字母的句子"
                                  "将合成失败，请重导 kokoro-multi-lang 完整包")
-                self._tts = tts
-                self._loaded_prov = prov
                 # v1.0.85（P6a）：旧形态每次成功加载都无条件清缓存——与 unload
                 # 侧「同代重载输出逐比特一致、缓存刻意保留（省电档秒回旧帧）」
                 # 的承诺直接矛盾：省电档首个含 miss 的轮一过，整张 LRU 白丢。
                 # 代次指纹=主模型+voices 的 (size, mtime)；上传换嗓走「重载模型」
                 # =unload→load，内容变指纹必变→照清，语义与旧行为在换代面等价。
                 _gk = self._model_gen_key(str(main), voices_path)
-                if _gk == getattr(self, "_loaded_gen_key", None):
+                _keep_cache = _gk == getattr(self, "_loaded_gen_key", None)
+                if _keep_cache:
                     logger.info("[TTS] 同代模型重载（省电档回来），保留句级缓存")
-                else:
-                    self._cache.clear(); self._cache_bytes = 0   # 换代模型：旧音频作废
-                self._loaded_gen_key = _gk
-                self.last_used = time.time()
                 if prov == "local_kokoro":
                     logger.warning("[TTS] Kokoro multi-lang 已加载（%d 音色），sid=%s",
                                    tts.num_speakers,
@@ -1486,7 +1489,6 @@ class TtsEngine:
                 # 现场 grep 口径受 test_v1052 钉保护）：带出实际生效线程数，
                 # 抬没抬 HUIJIAN_TTS_THREADS 一眼可辨，不再靠猜配置漂移归因。
                 logger.info("[TTS] Kokoro 推理线程 threads=%d", model_cfg.num_threads)
-                return True
             except Exception as e:
                 logger.error("[TTS] 加载失败: %s", e)
                 # v1.7.5：**不**在这里把引擎清成 None。旧形这一行与换绑段那句
@@ -1495,6 +1497,17 @@ class TtsEngine:
                 # _tts 本来就是 None，语义不变）。`self._tts = tts` 只在构造全部成功后
                 # 执行，所以本处永远不会留着一个半成品引擎。
                 return False
+            # M2 事务提交：引擎 + provider + 自定义音色表/指纹 + 代次键一起落地，
+            # 此前任何失败都未动过旧引擎与旧元数据。句级缓存只在换代成功时清。
+            self._tts = tts
+            self._loaded_prov = prov
+            self._custom_sids = custom_sids
+            self._custom_fp = custom_fp
+            self._loaded_gen_key = _gk
+            self.last_used = time.time()
+            if not _keep_cache:
+                self._cache.clear(); self._cache_bytes = 0   # 换代模型：旧音频作废
+            return True
 
     def unload(self) -> bool:
         with self._lock:

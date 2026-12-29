@@ -2,8 +2,8 @@
 """v1.7.10 基础 / v1.7.11 起：手机语音入口与语音加载项 Web UI 回归。
 
 钉三件事：
-1. 管理页保留 HA 原生 Assist 指南，同时提供 HTTP 可用的网页语音入口
-   （浏览器不开放麦克风时改走系统录音机，不再传播“原生在 HTTP 一定能录”的假前提）；
+1. 管理页保留 HA 原生 Assist 指南，同时提供网页语音入口（HTTPS 下按住说话、
+   松手自动识别并发送；HTTP 下只引导原生 Assist/键盘，不做录音文件回退）；
 2. 大模型四个全局开关改即改即存，并在引擎页保留常驻保存条，修复旧保存
    按钮被移到「设备与设置」导致用户勾选后误以为已保存的根因；
 3. 手机端五入口变成固定底部导航，保存条固定在导航上方，内容不被遮挡。
@@ -72,7 +72,8 @@ def test_voice_page_guides_native_assist_and_the_three_entities():
     assert "iPhone / iPad" in voice and "快捷指令" in voice
     # 官方 Android 原生 Assist 使用原生录音器（HTTP 可用）；网页语音保留为备选。
     assert 'href="assistant.html"' in voice
-    assert "HTTP 可用" in voice and "手机系统录音机" in voice
+    assert "HTTPS 下按住说话" in voice and "HTTPS 麦克风" in voice
+    assert "手机系统录音机" not in voice and "自动改走系统录音机" not in voice
     assert "不需要 HTTPS" in voice and "手机原生录音器" in voice
     assert "HA 仪表盘或手机浏览器里的麦克风属于网页录音" in voice
     assert "getUserMedia" not in voice and "holdMic" not in voice
@@ -198,10 +199,40 @@ def test_lora_style_assistant_mobile_flow():
 
 def test_readme_describes_web_and_native_voice_paths():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "网页语音" in readme and "系统录音机" in readme
+    # v1.7.13 起网页语音不做录音文件回退；README 的最终措辞由文档负责人同步，
+    # 这里只钉网页语音入口与按住说话这条主路径，避免把已删除的备选写死。
+    assert "网页语音" in readme and "按住说话" in readme
     assert "HTTP" in readme
     assert "HA Companion App" in readme or "Home Assistant Companion App" in readme
     assert "Assist" in readme and "慧尖语音" in readme
     assert "手机浏览器打开加载项" not in readme, "旧浏览器直取麦克风的不实承诺不得回潮"
     assert "HTTPS 前提" not in readme
     assert "PWA" not in readme
+
+
+def test_mobile_compact_header_labels_and_status_tiles():
+    html = _read("index.html")
+    css = _read("css", "v2.css")
+    assert '<span class="ver-detail">' in html
+    assert html.count('class="label-detail"') >= 5
+    brand = css[css.index(".brand-text {"):css.index("}", css.index(".brand-text {"))]
+    assert "flex-wrap: nowrap;" in brand and "white-space: nowrap;" in brand
+    assert ".ver-detail { display: none; }" in css
+    assert ".label-detail { display: none; }" in css
+    assert "grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;" in css
+    assert "#statusGrid .stat-val .pill {" in css
+
+
+def test_mobile_assistant_is_compact_and_keeps_http_fallback_secondary():
+    html = _read("assistant.html")
+    js = _read("js", "assistant.js")
+    css = _read("css", "assistant.css")
+    assert "当前不是 HTTPS：网页内无法使用麦克风" in html
+    assert "原生 Assist" in html and "键盘" in html
+    assert "原始音频仅用于本次识别，不保存。高风险动作仍会先请你确认。" in html
+    assert "系统录音机（备选）" not in js
+    assert "text-size-adjust: 100%;" in css
+    assert ".dispatch-grid { align-items: stretch; }" in css
+    assert ".session-empty span { display: none; }" in css
+    assert ".hold-key .hold-copy small { display: none; }" in css
+    assert ".context-rail .context-block:nth-last-child(-n+2) { display: none; }" in css

@@ -54,7 +54,7 @@ from .entry_data import ESPHomeConfigEntry
 from .huijian import (Dict, clear_setup, deliver_setup_data,
                       generate_qr_code, get_haid, get_setup_data,
                       register_setup_uuid)
-from .huijian.http import async_setup_https
+from .huijian.http import _redact_setup_uuid, async_setup_https
 from .manager import async_replace_device
 
 ERROR_REQUIRES_ENCRYPTION_KEY = "requires_encryption_key"
@@ -149,9 +149,18 @@ def _redact_setup_for_log(data) -> dict:
 def _voice_endpoint_url(host: str, channel: str) -> str:
     """构造语音引擎单通道端点 URL（assist 自动装配用）。
 
-    host 应为不带 scheme/路径的局域网主机（IPv4 或主机名）；通道 ∈ VOICE_CHANNELS
-    （llm/stt/tts），路径与加载项 core/ws_server.py 的 /xiaozhi/v1/{channel} 对齐。
+    host 应为不带 scheme/路径的局域网主机（IPv4、IPv6 或主机名）；通道 ∈
+    VOICE_CHANNELS（llm/stt/tts），路径与加载项 core/ws_server.py 的
+    /xiaozhi/v1/{channel} 对齐。
+
+    L11（2026-12-29 深审）：IPv6 字面量必须加方括号——`urlparse().hostname`
+    返回的是无括号的 `fe80::1`，直接拼 `ws://{host}:{port}` 得到
+    `ws://fe80::1:8000/...`（端口被解析成 IPv6 地址的一段），yarl/aiohttp
+    直接 ValueError，auto 建出来的 assist 条目永久连不上。
     """
+    host = str(host or "").strip()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
     return f"ws://{host}:{VOICE_WS_PORT}/xiaozhi/v1/{channel}"
 
 
@@ -210,7 +219,9 @@ class BaseFlow(ConfigEntryBaseFlow):
         if uuid:
             self._extra.setup_uuid = uuid
             register_setup_uuid(self.hass, uuid)
-            _LOGGER.info("Waiting for setup data: %s", uuid)
+            # L13（2026-12-29 深审）：uuid 是配网一次性 capability，明文落 HA
+            # 日志会被日志读取者抢在设备前 POST setup_data；只留不可逆引用。
+            _LOGGER.info("Waiting for setup data: %s", _redact_setup_uuid(uuid))
 
     def clean_setup(self):
         clear_setup(self.hass, getattr(self._extra, "setup_uuid", None))
@@ -569,7 +580,7 @@ class ConfigFlowHandler(ConfigFlow, BaseFlow, domain=DOMAIN):
         _LOGGER.error(
             "Timeout waiting for setup data for %s (waited %.0fs)；"
             "请确认设备已被小程序配对（BLE CMD20 完成后设备会 POST 本流程）",
-            self.setup_uuid,
+            _redact_setup_uuid(self.setup_uuid),
             self._WAIT_SETUP_ROUNDS * self._WAIT_SETUP_INTERVAL,
         )
 
@@ -1631,7 +1642,14 @@ class OptionsFlowHandler(OptionsFlowWithReload):
             trigger = auto.get("trigger", {}).get("entity_id", "未知")
             auto_options[aid] = f"删除自动化「{trigger}」"
 
-        data_schema = vol.Schema({})
+        # L12（2026-12-29 深审）：Options Flow 被改造成场景/自动化管理页后，
+        # async_step_init 仍保留 `to_options` 分流与 async_step_options 表单，
+        # 但 schema 漏了入口字段 ⇒ HA 按 schema 校验提交、前端无法注入额外键，
+        # 新设备条目的 allow_service_calls/subscribe_logs/debounce/tts/stt
+        # 从此永远无法通过 HA UI 修改。显式给出布尔入口。
+        data_schema = vol.Schema({
+            vol.Optional("to_options", default=False): bool,
+        })
         if scene_options:
             data_schema = data_schema.extend(
                 {

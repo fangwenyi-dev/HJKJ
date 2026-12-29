@@ -100,6 +100,9 @@ class Service:
         self.klar = KlarClient(self.settings)
         self.pipeline = Pipeline(self.settings, self.ha, self.scenes, self.textcnn,
                                  self.executor, agent=self.agent, klar=self.klar)
+        # LLM 工具通道也必须经过流水线级目标闸（过宽/点名查无/歧义）；
+        # Agent 只持有执行器，补一条回指让 _tool 能复用同一判据。
+        self.agent.pipeline = self.pipeline
         self.host = local_ip()
         self.ctx = AppContext(settings=self.settings, ha=self.ha, asr=self.asr, tts=self.tts,
                               pipeline=self.pipeline, scenes=self.scenes, textcnn=self.textcnn,
@@ -224,7 +227,9 @@ class Service:
         # OTA 签发那条 v1.0.65 已实时取址，这是剩下的半截）。
         # 只在**真的变了**时才重广播＋重写事实文件（无变化零副作用，不给 nginx 添写）。
         try:
-            if self.mdns.republish_if_changed():
+            # republish 内部的 Zeroconf close/register 是阻塞网络 I/O，禁止在事件
+            # 循环线程直调（与启动/退出路径的 to_thread 同纪律）。
+            if await asyncio.to_thread(self.mdns.republish_if_changed):
                 self._write_endpoints()
         except Exception:  # noqa: BLE001 广播/事实文件坏了不该打死保障循环
             logger.exception("[mDNS] 地址巡检异常（下轮再试）")

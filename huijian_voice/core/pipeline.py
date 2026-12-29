@@ -675,6 +675,71 @@ def _plan_target_domain(plan) -> str:
     return ""
 
 
+def _risk_target_families(args) -> set:
+    """风险步骤指向的实体族：`lock` / `alarm`（P2-13 确认环分域用）。
+
+    复用 `nlu.targets` 的域别名闭包与锁/安防中文词表，不另抄判据。
+    取不到任何证据时按 `lock` 处理——保持 v1.5.0 之前「解锁/上锁」话术与
+    `_lock_family_absent` 预检逐字不变（既有锁族测试不受扰动）。永不抛。
+    """
+    try:
+        a = args if isinstance(args, dict) else {}
+        lock = False
+        alarm = False
+
+        def _name(nm: str) -> None:
+            nonlocal lock, alarm
+            if any(w in nm for w in T._LOCK_NAME_WORDS):
+                lock = True
+            if any(w in nm for w in T._ALARM_NAME_WORDS):
+                alarm = True
+
+        eids = a.get("entity_id")
+        if isinstance(eids, str):
+            eids = [eids]
+        if isinstance(eids, (list, tuple)):
+            for e in eids:
+                if not isinstance(e, str):
+                    continue
+                dom = e.split(".", 1)[0]
+                if dom == "lock":
+                    lock = True
+                elif dom in T._ALARM_DOMAINS:
+                    alarm = True
+        _name(str(a.get("name") or ""))
+        for ent in (a.get("target") or []):
+            if not isinstance(ent, dict):
+                continue
+            for dev in (ent.get("devices") or []):
+                if not isinstance(dev, dict):
+                    continue
+                _name(str(dev.get("name") or ""))
+                doms = dev.get("domains")
+                if isinstance(doms, (list, tuple)):
+                    closed = T._risky_domain_closure(doms)
+                    if "lock" in closed:
+                        lock = True
+                    if closed & set(T._ALARM_DOMAINS):
+                        alarm = True
+        out = set()
+        if lock:
+            out.add("lock")
+        if alarm:
+            out.add("alarm")
+        return out or {"lock"}
+    except Exception:  # noqa: BLE001 —— 判据故障按既有锁族口径，不放松风险闸
+        return {"lock"}
+
+
+def _alarm_risk_verb(intent: str) -> str:
+    """安防族风险步的**正确**动词（撤防/布防，绝不念成解锁/上锁）。"""
+    if intent in ("HassLock", "HassTurnOn", "TurnDeviceOn"):
+        return "布防"
+    if intent == "HassToggle":
+        return "切换布防"
+    return "撤防"
+
+
 _PLAN_NAMED_ABSENT_INTENTS = frozenset({
     "TurnDeviceOn", "TurnDeviceOff", "AdjustDeviceAttribute", "SetDeviceMode",
     "ControlWindow",
@@ -2004,6 +2069,21 @@ class Pipeline:
                             clause, bad_area)
                 return Reply(self._area_say(bad_area), "creation", ok=False,
                              trace=[f"创建拒收:区域不存在:{bad_area}"])
+            # H1（2026-12-29 深审）：创建/修改共用本构造器，旧形只接过宽目标与
+            # 区域闸，**没接即时执行侧的"点名设备查无"闸**。fast_path 会把修饰语
+            # 丢掉（「会飞的灯」→ name=灯），于是「当我说回家就关掉会飞的灯」会把
+            # 一个不存在的名字入库成真实泛称，之后触发时无人值守误动同一类设备
+            # （门锁同理）。与即时路径同一判据、同一如实查无话术，整单拒收。
+            absent = _plan_named_absent_target(plan, self._device_names(),
+                                               self._known_areas(),
+                                               self._real_areas())
+            if absent:
+                logger.info("[创建] 子句点名设备查无「%s」→ 整单拒收 %r", absent,
+                            clause)
+                return Reply(f"没有找到对应的设备「{absent}」，"
+                             f"换个叫法或带上房间名再试试",
+                             "no_such_device", ok=False,
+                             trace=[f"创建拒收:点名设备查无:{absent}"])
             actions.append({"intent": plan.intent, "params": copy.deepcopy(plan.args)})
             echo_parts.append(clause)
         return actions, "，".join(echo_parts)
@@ -2079,6 +2159,10 @@ class Pipeline:
             return Reply(say, "creation", True, [f"列场景:{len(rows)}"])
         rows = await self._automation_rows()
         if rows is None:
+            # M6（2026-12-29 深审）：列自动化失败也必须让旧回指锚点失效。
+            # 旧形直接 return，刚列过场景的锚点仍在 ⇒ 一句「删第1条」会按旧
+            # kind 删掉场景，而不是用户此刻想删的自动化。
+            self._set_last_list(origin, None)
             return Reply("暂时读不到自动化列表，稍后再试", "creation", ok=False,
                          trace=["列自动化失败"])
         if not rows:
@@ -2163,6 +2247,7 @@ class Pipeline:
         """语音删自动化（v1.0.34）：序号/关键词精准命中才删；裸删列编号引导。"""
         rows = await self._automation_rows()
         if rows is None:
+            self._set_last_list(origin, None)      # M6：列表失败后旧类别锚点作废
             return Reply("暂时读不到自动化列表，稍后再试", "creation", ok=False,
                          trace=["删自动化:列表失败"])
         if not rows:
@@ -2221,6 +2306,7 @@ class Pipeline:
         执行走集成 HassUpdateAutomation（trigger/actions 可给其一），不删旧建新。"""
         rows = await self._automation_rows()
         if rows is None:
+            self._set_last_list(origin, None)      # M6：列表失败后旧类别锚点作废
             return Reply("暂时读不到自动化列表，稍后再试", "creation", ok=False,
                          trace=["改自动化:列表失败"])
         if not rows:
@@ -2543,12 +2629,20 @@ class Pipeline:
         for _idx, p in enumerate(plans):
             if _idx:                     # 首腿本体已在 merged.intent/args 里
                 steps.append({"name": p.intent, "args": p.args, "source": p.source,
-                              "utterance": p.utterance or ""})
+                              "utterance": p.utterance or "",
+                              # H2（2026-12-29 深审）：旗标随腿走。旧形合链只搬
+                              # intent/args/source，FLAG_CTX_RELAY / FLAG_AREA_BULK
+                              # 等留在原 Plan 上被丢弃 ⇒ 代词继承腿被送进 intent
+                              # 通道假成功。列表形制须保持 extra_steps 可 JSON 序列化。
+                              "flags": sorted(p.flags or ())})
             for st in (p.extra_steps or []):
                 if isinstance(st, dict) and st.get("name"):
+                    _st_flags = st.get("flags")
                     steps.append({"name": st["name"], "args": st.get("args"),
                                   "source": p.source,
-                                  "utterance": st.get("utterance") or p.utterance or ""})
+                                  "utterance": st.get("utterance") or p.utterance or "",
+                                  "flags": (list(_st_flags) if isinstance(
+                                      _st_flags, (list, tuple, set)) else [])})
         merged = Plan(intent=first.intent, args=first.args, source=first.source,
                       utterance=text,
                       trace=list(first.trace) + chain_notes + [f"复合x{len(plans)}"],
@@ -2564,7 +2658,10 @@ class Pipeline:
                       # 执行层读整句 plan.utterance ⇒ 「打开客厅的灯然后关上推拉窗」
                       # 的灯腿被窗腿的词误拒，整链零执行（v1.1.21 注释自述病灶的
                       # 首腿漏修）。首腿分句原话单独交付，执行层 idx==0 优先取它。
-                      first_utterance=first.utterance or "")
+                      first_utterance=first.utterance or "",
+                      # H2：首腿旗标必须跟到 merged 上（执行层第一步读 plan.flags；
+                      # 后续步读各自 step 的 flags，见 executor.run）。
+                      flags=set(first.flags or ()))
         return (None, merged, plans, end_in_chain)
 
     async def _try_compound(self, text: str, origin: str) -> Optional[Reply]:
@@ -3063,26 +3160,36 @@ class Pipeline:
 
     def _spec_of(self, plan: Plan) -> Optional[dict]:
         """从计划抽「明示目标」三形态 spec（不带 ts）；无明示目标返回 None。
-        链内回指与跨轮继承共用（同一抽取纪律，行为可对齐单测钉）。"""
-        args = plan.args or {}
-        try:
-            if isinstance(args.get("entity_id"), str) and "." in args["entity_id"]:
-                # P5.1：记账不再按 source 挑形——klar 具名轮与 P5.1 改写出的
-                # Hass*+entity_id 继承轮都算焦点实体；但 **scene.* 永不记账**
-                # （场景是"一串动作"不是设备，「观影场景」后说「关掉它」绝不能
-                # 去关场景实体）。
-                if args["entity_id"].startswith("scene."):
-                    return None
-                return {"kind": "entity_id", "target": args["entity_id"]}
-            if _target_names(args) or _target_areas(args):
-                tgt = copy.deepcopy(args.get("target")) or None
-                if tgt is None and args.get("area"):
-                    return {"kind": "area", "target": str(args["area"])}
-                if tgt:
-                    return {"kind": "target", "target": tgt}
-        except Exception:
-            return None
-        return None
+        链内回指与跨轮继承共用（同一抽取纪律，行为可对齐单测钉）。
+
+        L14（2026-12-29 深审）：klar 把并列宾语折成「首步 + extra_steps」的
+        多步计划时，旧形只读顶层 args ⇒ 只记首步目标，下一轮「关掉它」指到
+        错误设备。现按 args → extra_steps 顺序取**最后一个**具名目标
+        （与链式路径"末个具名目标定格"同一纪律；scene.* 排除照旧）。"""
+        seq = [plan.args or {}]
+        for st in (getattr(plan, "extra_steps", None) or []):
+            if isinstance(st, dict):
+                seq.append(st.get("args") or {})
+        out: Optional[dict] = None
+        for args in seq:
+            try:
+                if isinstance(args.get("entity_id"), str) and "." in args["entity_id"]:
+                    # P5.1：记账不再按 source 挑形——klar 具名轮与 P5.1 改写出的
+                    # Hass*+entity_id 继承轮都算焦点实体；但 **scene.* 永不记账**
+                    # （场景是"一串动作"不是设备，「观影场景」后说「关掉它」绝不能
+                    # 去关场景实体）。
+                    if args["entity_id"].startswith("scene."):
+                        continue
+                    out = {"kind": "entity_id", "target": args["entity_id"]}
+                elif _target_names(args) or _target_areas(args):
+                    tgt = copy.deepcopy(args.get("target")) or None
+                    if tgt is None and args.get("area"):
+                        out = {"kind": "area", "target": str(args["area"])}
+                    elif tgt:
+                        out = {"kind": "target", "target": tgt}
+            except Exception:
+                continue
+        return out
 
     def _note_target(self, origin: str, plan: Plan) -> None:
         """执行成功的明示目标入上下文。只存不改写（空目标句不覆写，保留最近具名目标）。"""
@@ -3446,14 +3553,12 @@ class Pipeline:
             return False
         return self._plan_has_risky_step(plan)
 
-    def _lock_family_absent(self) -> bool:
-        """v1.5.0（深审⑮）：「家里根本没有锁」的存在性判据（仅供锁族风险环预审）。
+    def _family_absent(self, prefixes: tuple, label: str) -> bool:
+        """实体族存在性预审的共用本体（锁族/安防族各传各的前缀）。
 
         三态收两态：快照不可得（空 dict＝从未读成功/代理故障窗）一律 False＝不可判、
         照旧挂环——判据故障绝不放松风险闸（v1.1.35 查无闸的 fail-open 同律）；
-        快照可信且 `lock.` 前缀零实体才 True。现网证据：1.4.9 线上 234 实体、lock 域
-        0 台，「解锁大门」仍挂环问「接下来要解锁门」——无锁的家被索要解锁许可，
-        用户答「确认」后执行侧才失败＝拿假许可空转一轮。"""
+        快照可信且前缀零实体才 True。"""
         try:
             states = getattr(self.ha, "_states", None) or {}
             if not states:
@@ -3469,12 +3574,26 @@ class Pipeline:
             except Exception:  # noqa: BLE001 尺本身故障＝不可判
                 why = "新鲜度判据异常"
             if why:
-                logger.info("[环] 锁族存在性不可判（%s）→ 照旧挂环", why)
+                logger.info("[环] %s存在性不可判（%s）→ 照旧挂环", label, why)
                 return False
-            return not any(str(k).startswith("lock.") for k in states)
+            return not any(str(k).startswith(prefixes) for k in states)
         except Exception:  # noqa: BLE001 判据故障＝不可判＝照旧挂环
-            logger.exception("[环] 锁族存在性判据异常（按不可判处理）")
+            logger.exception("[环] %s存在性判据异常（按不可判处理）", label)
             return False
+
+    def _lock_family_absent(self) -> bool:
+        """v1.5.0（深审⑮）：「家里根本没有锁」的存在性判据（仅供锁族风险环预审）。
+
+        三态收两态：快照不可得（空 dict＝从未读成功/代理故障窗）一律 False＝不可判、
+        照旧挂环——判据故障绝不放松风险闸（v1.1.35 查无闸的 fail-open 同律）；
+        快照可信且 `lock.` 前缀零实体才 True。现网证据：1.4.9 线上 234 实体、lock 域
+        0 台，「解锁大门」仍挂环问「接下来要解锁门」——无锁的家被索要解锁许可，
+        用户答「确认」后执行侧才失败＝拿假许可空转一轮。"""
+        return self._family_absent(("lock.",), "锁族")
+
+    def _alarm_family_absent(self) -> bool:
+        """H3：安防族存在性判据——只看 `alarm_control_panel.*`，不掺锁。"""
+        return self._family_absent(("alarm_control_panel.",), "安防族")
 
     @staticmethod
     def _plan_has_risky_step(plan: Plan) -> bool:
@@ -3567,6 +3686,7 @@ class Pipeline:
             # 才解锁时，拿主步 args 问「解锁该设备」会问错对象。
             rargs = args
             rverb = None
+            rintent = plan.intent
             for st in (getattr(plan, "extra_steps", None) or []):
                 if not isinstance(st, dict):
                     continue
@@ -3575,6 +3695,7 @@ class Pipeline:
                         sn in ("TurnDeviceOff", "HassTurnOff", "HassToggle")
                         and T.args_target_lock(sa)):
                     rargs = sa
+                    rintent = sn
                     # v1.1.27：风险步的**方向**按意图取（HassLock=上锁；
                     # 其余风险步＝解锁族，含 D7 反转形态 TurnDeviceOff×锁）。
                     rverb = "上锁" if sn == "HassLock" else "解锁"
@@ -3583,18 +3704,39 @@ class Pipeline:
                              or ["该设备"])
             # v1.1.27：HassLock 进闸后旧写法会把"上锁"问成"解锁"（语义反转，
             # 用户按「确认」时以为在解锁）——按意图名取动词，主步同理。
-            verb = rverb or ("上锁" if plan.intent == "HassLock" else "解锁")
-            # v1.5.0（深审⑮，1.4.9 线上复验实锤）：**家里没有锁**也照问解锁许可——
-            # 现网 234 实体快照 lock 域 0 台，「解锁大门」仍挂环念「接下来要解锁门」。
-            # 判"无锁"只在快照可信时做：读到过快照且 lock 域零实体 ⇒ 如实报查无、
-            # **零下发**（执行侧其实会失败，但把失败留到用户答完"确认"之后＝拿假许可
-            # 空转一轮）；快照不可得（冷启动/代理故障窗）＝不可判 ⇒ 照旧挂环——
-            # 判据故障永不放松风险闸，这条方向与 v1.1.35 查无闸的 fail-open 同理。
-            if verb in ("解锁", "上锁") and self._lock_family_absent():
-                logger.info("[环] %s族：快照里没有锁实体 → 不挂环、零下发", verb)
-                return Reply(f"家里没找到能{verb}的锁——这条没执行",
-                             "no_such_device", ok=False,
-                             trace=list(getattr(plan, "trace", [])) + ["确认环:锁族零在位"])
+            # H3（2026-12-29 深审）：风险域早已扩到 alarm_control_panel，但本预审
+            # 只扫 lock.* 并把动词一律写成解锁/上锁 ⇒ 只有安防、没有锁的家说
+            # 「撤防」被回成"家里没找到能解锁的锁"，合法动作永远挂不上环。按
+            # 风险步实际指向的实体族分流：安防族查安防、念撤防/布防；锁族逐字
+            # 保留 v1.5.0 行为。无快照/判据故障照旧保守挂环（绝不放松风险闸）。
+            fams = _risk_target_families(rargs)
+            if fams == {"alarm"}:
+                verb = _alarm_risk_verb(rintent)
+                if self._alarm_family_absent():
+                    logger.info("[环] %s族：快照里没有安防实体 → 不挂环、零下发", verb)
+                    return Reply(f"家里没找到能{verb}的安防设备——这条没执行",
+                                 "no_such_device", ok=False,
+                                 trace=list(getattr(plan, "trace", []))
+                                 + ["确认环:安防族零在位"])
+            else:
+                verb = rverb or ("上锁" if rintent == "HassLock" else "解锁")
+                # v1.5.0（深审⑮，1.4.9 线上复验实锤）：**家里没有锁**也照问解锁许可——
+                # 现网 234 实体快照 lock 域 0 台，「解锁大门」仍挂环念「接下来要解锁门」。
+                # 判"无锁"只在快照可信时做：读到过快照且 lock 域零实体 ⇒ 如实报查无、
+                # **零下发**（执行侧其实会失败，但把失败留到用户答完"确认"之后＝拿假许可
+                # 空转一轮）；快照不可得（冷启动/代理故障窗）＝不可判 ⇒ 照旧挂环——
+                # 判据故障永不放松风险闸，这条方向与 v1.1.35 查无闸的 fail-open 同理。
+                lock_absent = self._lock_family_absent()
+                if lock_absent and "alarm" in fams \
+                        and not self._alarm_family_absent():
+                    # 混合目标（锁+安防同槽）：安防实体在位时不得凭"没有锁"拒整单
+                    lock_absent = False
+                if verb in ("解锁", "上锁") and lock_absent:
+                    logger.info("[环] %s族：快照里没有锁实体 → 不挂环、零下发", verb)
+                    return Reply(f"家里没找到能{verb}的锁——这条没执行",
+                                 "no_such_device", ok=False,
+                                 trace=list(getattr(plan, "trace", []))
+                                 + ["确认环:锁族零在位"])
             act = f"{verb}{what}"
         text = f"接下来要{act}，说「确认」执行，或说「取消」放弃"
         self._confirm[origin] = {"plan": plan, "ts": time.time(),

@@ -11,15 +11,15 @@
  *
  * 安全/隐私约定：
  *   - HTTPS 下麦克风只在按住按钮时采集；松开、取消、切到后台、离开页面都会停掉并释放。
- *   - HTTP 下浏览器不开放麦克风：按钮改为打开系统录音机/音频选择器，选中的文件
- *     在浏览器内解码成 16k 单声道 WAV 后上传同一 STT 端点；不绕过浏览器安全边界。
+ *   - HTTP（非安全上下文）下浏览器不开放麦克风：不提供音频文件选择、解码或
+ *     上传路径；页面明确提示需要 HTTPS，并引导使用官方 App 原生 Assist 或键盘输入。
  *   - 识别成功后直接进入同一 /api/voice/web/turn 管线；开窗/解锁等高风险动作
  *     仍由管线确认环先问后办。不后台常听，不把音频写出内存以外的存储。
  *   - “确认/取消”只是把这两个词作为新的一轮发送，客户端不解释待确认动作。
  *   - 动态文本一律走 textContent，不拼 HTML；图标是本地内联 SVG。
  *   - 原始音频与文本只在内存中，不写入 localStorage；会话 id 只在内存中。
  *
- * 版本：1.7.12
+ * 版本：1.7.13
  */
 (function () {
   'use strict';
@@ -35,7 +35,6 @@
 
   const MAX_RECORD_MS = 20000;
   const MIN_RECORD_MS = 350;
-  const TARGET_SAMPLE_RATE = 16000;
   const TURN_TIMEOUT_MS = 60000;
   const STT_TIMEOUT_MS = 55000;
   const TTS_TIMEOUT_MS = 35000;
@@ -93,7 +92,7 @@
     quickCommands: QUICK_DEFAULTS.slice(),
     taskSeq: 0,
     reducedMotion: false,
-    httpRecorder: false
+    micUnsupported: false
   };
 
   const voice = {
@@ -101,6 +100,9 @@
     request: null,         // 当前按住/录音请求
     uploadController: null
   };
+  // 指针/键盘产生的 click 与按住说话共用同一按钮；给这些 click 一个短暂屏蔽窗，
+  // 只让读屏/开关控制的纯 click 走“点一下开始、再点一下结束”的替代路径。
+  let suppressClickUntil = 0;
 
   const tts = {
     ticket: 0,
@@ -338,8 +340,7 @@
       composerSend: $('#composerSend'),
       backToVoice: $('#backToVoice'),
       dockFeedback: $('#dockFeedback'),
-      httpRecorderNotice: $('#httpRecorderNotice'),
-      systemRecorderInput: $('#systemRecorderInput'),
+      micHttpsNotice: $('#micHttpsNotice'),
       pendingPill: $('#pendingPill'),
       pendingText: $('#pendingText'),
       pendingHint: $('#pendingHint'),
@@ -372,7 +373,7 @@
     if (!dom.appShell || !dom.taskStack || !dom.holdMic || !dom.statusText || !dom.sessionId) return;
 
     state.session = makeSessionId();
-    state.httpRecorder = !FILE_MODE && !canUseDirectMic();
+    state.micUnsupported = !canUseDirectMic();
     state.reducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     if (window.matchMedia) {
       try {
@@ -429,16 +430,13 @@
       });
     }
 
-    if (state.httpRecorder) {
-      dom.holdMic.addEventListener('click', openRecorderPicker);
-    } else {
-      dom.holdMic.addEventListener('pointerdown', onHoldPointerDown);
-      dom.holdMic.addEventListener('keydown', onHoldKeyDown);
-    }
+    // HTTPS：pointerdown/keydown 负责按住说话；click 给读屏/开关控制提供
+    // “点一下开始、再点一下结束”的替代路径。HTTP：click 只给出 HTTPS/替代入口提示。
+    dom.holdMic.addEventListener('pointerdown', onHoldPointerDown);
+    dom.holdMic.addEventListener('keydown', onHoldKeyDown);
+    dom.holdMic.addEventListener('click', onHoldClick);
+    dom.holdMic.addEventListener('lostpointercapture', onHoldLostPointerCapture);
     dom.holdMic.addEventListener('contextmenu', function (event) { event.preventDefault(); });
-    if (dom.systemRecorderInput) {
-      dom.systemRecorderInput.addEventListener('change', onSystemRecorderChange);
-    }
     window.addEventListener('pointerup', onWindowPointerUp);
     window.addEventListener('pointercancel', onWindowPointerCancel);
     window.addEventListener('keyup', onWindowKeyUp);
@@ -1052,9 +1050,13 @@
     task.setAttribute('aria-busy', 'false');
   }
 
-  function retireActiveConfirms(mode) {
-    const cards = $$('.confirm-card[data-active="true"]', dom.taskStack);
+  function activeConfirmCards() {
+    return $$('.confirm-card[data-active="true"]', dom.taskStack);
+  }
+
+  function retireConfirmCards(cards, mode) {
     cards.forEach(function (card) {
+      if (!card || card.dataset.active !== 'true') return;
       card.dataset.active = 'false';
       card.classList.add('is-retired');
       const actions = card.querySelector('.confirm-actions');
@@ -1080,6 +1082,18 @@
       }
       card.appendChild(el('p', 'confirm-footnote', note));
     });
+  }
+
+  function retireActiveConfirms(mode) {
+    retireConfirmCards(activeConfirmCards(), mode);
+  }
+
+  // 键盘/语音等文本轮的确认/取消由服务端裁决；等 reply.source 回来再收口旧卡，
+  // 且只处理本轮开始前就已在场的卡，避免误伤本轮新建的确认卡。
+  function confirmRetireModeForReply(reply) {
+    if (reply && reply.source === 'confirm_exec') return 'submitted-confirm';
+    if (reply && reply.source === 'confirm_cancel') return 'submitted-cancel';
+    return 'superseded';
   }
 
   function getReplyText(task) {
@@ -1127,11 +1141,16 @@
   async function runTurn(text, options, restoreFocus) {
     const epoch = state.epoch;
     const task = createPendingTask(text);
-    const confirmMode = options && options.origin === 'confirm'
+    const origin = options && options.origin;
+    const isButtonConfirm = origin === 'confirm';
+    const confirmMode = isButtonConfirm
       ? (options.action === 'cancel' ? 'submitted-cancel' : 'submitted-confirm')
       : 'superseded';
+    // 只有明确的按钮点击才在提交前把旧卡标成“已提交”。键盘/语音说“确认/取消”
+    // 也走同一服务端确认环，提前标成“确认已失效”会与服务端实际执行自相矛盾。
+    const deferredConfirmCards = isButtonConfirm ? [] : activeConfirmCards();
 
-    retireActiveConfirms(confirmMode);
+    if (isButtonConfirm) retireActiveConfirms(confirmMode);
     state.pendingConfirm = null;
     state.turnBusy = true;
     const controller = new AbortController();
@@ -1168,10 +1187,12 @@
       if (epoch !== state.epoch) return;
 
       if (error) {
+        retireConfirmCards(deferredConfirmCards, 'superseded');
         renderFailure(task, error.message || '请求失败，请稍后重试。');
         state.pendingConfirm = null;
         renderPending();
       } else if (reply) {
+        retireConfirmCards(deferredConfirmCards, confirmRetireModeForReply(reply));
         renderReply(task, reply);
         if (reply.ok && reply.source === 'confirm') {
           state.pendingConfirm = { task: task, prompt: reply.text || '请确认是否执行该动作。' };
@@ -1240,33 +1261,34 @@
   function updateVoiceUI() {
     if (!dom || !dom.holdMic) return;
     const phase = voice.phase;
-    const fallback = !!state.httpRecorder;
-    if (dom.httpRecorderNotice) dom.httpRecorderNotice.hidden = !fallback;
-    dom.holdMic.classList.toggle('fallback-recorder', fallback);
-    if (dom.holdHint) dom.holdHint.textContent = fallback ? '系统录音' : '最长 20 秒';
+    const unsupported = !!state.micUnsupported;
+    const clickMode = !!(voice.request && voice.request.source === 'click');
+    if (dom.micHttpsNotice) dom.micHttpsNotice.hidden = !unsupported;
+    dom.holdMic.classList.toggle('mic-unsupported', unsupported);
+    if (dom.holdHint) dom.holdHint.textContent = unsupported ? '需 HTTPS' : '最长 20 秒';
     dom.holdMic.classList.toggle('listening', phase === 'recording');
     dom.holdMic.classList.toggle('recognizing', phase === 'uploading');
 
     if (phase === 'starting') {
       dom.holdLabel.textContent = '正在开启麦克风…';
-      dom.holdSub.textContent = '请保持按住';
-      dom.holdMic.setAttribute('aria-label', '正在开启麦克风');
+      dom.holdSub.textContent = clickMode ? '再点一下取消' : '请保持按住';
+      dom.holdMic.setAttribute('aria-label', clickMode ? '正在开启麦克风，再点一下取消' : '正在开启麦克风');
     } else if (phase === 'recording') {
-      dom.holdLabel.textContent = '正在听，松开结束';
-      dom.holdSub.textContent = '最长 20 秒，自动停止';
-      dom.holdMic.setAttribute('aria-label', '正在听，松开结束');
+      dom.holdLabel.textContent = clickMode ? '正在听，再点一下结束' : '正在听，松开结束';
+      dom.holdSub.textContent = clickMode ? '识别后自动发送' : '最长 20 秒，自动停止';
+      dom.holdMic.setAttribute('aria-label', clickMode ? '正在录音，再点一下结束并发送' : '正在听，松开结束');
     } else if (phase === 'uploading') {
-      dom.holdLabel.textContent = fallback ? '正在识别录音…' : '正在识别…';
+      dom.holdLabel.textContent = '正在识别…';
       dom.holdSub.textContent = '识别后自动发送';
       dom.holdMic.setAttribute('aria-label', '正在识别，请稍候');
-    } else if (fallback) {
-      dom.holdLabel.textContent = '点一下开始录音';
-      dom.holdSub.textContent = '打开系统录音机，录完自动识别并发送';
-      dom.holdMic.setAttribute('aria-label', '打开手机录音机');
+    } else if (unsupported) {
+      dom.holdLabel.textContent = '网页麦克风需要 HTTPS';
+      dom.holdSub.textContent = '请改用 App 原生 Assist 或键盘输入';
+      dom.holdMic.setAttribute('aria-label', '网页麦克风需要 HTTPS；点击查看替代方式：官方 App 原生 Assist 或键盘输入');
     } else {
       dom.holdLabel.textContent = '按住说话';
-      dom.holdSub.textContent = '松开后直接识别并发送';
-      dom.holdMic.setAttribute('aria-label', '按住说话，松开结束');
+      dom.holdSub.textContent = '松开后自动识别并发送';
+      dom.holdMic.setAttribute('aria-label', '按住说话，松开自动发送；也可点按开始和结束录音');
     }
     updateBoardStatus();
   }
@@ -1362,111 +1384,13 @@
     if (message) setFeedback(message, 'info');
   }
 
-  function openRecorderPicker() {
-    if (!state.httpRecorder) return;
-    if (state.turnBusy || state.sheetOpen || voice.phase !== 'idle') return;
-    if (!dom.systemRecorderInput) {
-      setFeedback('当前浏览器不支持系统录音机，请用键盘输入。', 'error');
+  function showMicGuidance() {
+    if (!state.micUnsupported) return;
+    if (FILE_MODE) {
+      setFeedback('网页麦克风不可用：当前以本地文件方式打开，无法连接语音服务。请通过 Home Assistant 加载项访问本页。', 'warn');
       return;
     }
-    stopTts();
-    setFeedback('已打开手机录音机。录完后返回本页，会自动识别并发送。', 'info');
-    try {
-      dom.systemRecorderInput.value = '';
-      dom.systemRecorderInput.click();
-    } catch (error) {
-      setFeedback('无法打开手机录音机：' + (error && error.message ? error.message : '请重试'), 'error');
-    }
-  }
-
-  function onSystemRecorderChange() {
-    const input = dom.systemRecorderInput;
-    const file = input && input.files && input.files[0];
-    if (input) input.value = '';
-    if (!file) return;                         // 取消选择：保持当前页面状态
-    if (state.turnBusy || state.sheetOpen || voice.phase !== 'idle') return;
-    handleRecordedFile(file).catch(noop);
-  }
-
-  function recordedFileErrorMessage(error) {
-    const name = error && error.name ? String(error.name) : '';
-    const message = error && error.message ? String(error.message) : '';
-    if (name === 'EncodingError' || /decode|解码|unable to decode/i.test(message)) {
-      return '系统录音格式无法解析，请换一个 WAV/M4A 文件，或直接用键盘输入。';
-    }
-    return message || '请换一个录音文件重试。';
-  }
-
-  function decodeAudioFile(file) {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    if (!Ctx || !Offline) return Promise.reject(new Error('当前浏览器不支持音频解码'));
-    return file.arrayBuffer().then(function (buffer) {
-      const decodeCtx = new Ctx();
-      return new Promise(function (resolve, reject) {
-        let settled = false;
-        function ok(value) { if (!settled) { settled = true; resolve(value); } }
-        function bad(error) { if (!settled) { settled = true; reject(error); } }
-        try {
-          const pending = decodeCtx.decodeAudioData(buffer, ok, bad);
-          if (pending && typeof pending.then === 'function') pending.then(ok, bad);
-        } catch (error) {
-          bad(error);
-        }
-      }).finally(function () {
-        try {
-          const closing = decodeCtx.close();
-          if (closing && typeof closing.catch === 'function') closing.catch(noop);
-        } catch (error) { /* 忽略 */ }
-      });
-    }).then(function (audioBuffer) {
-      if (!audioBuffer || !audioBuffer.length || !audioBuffer.duration) {
-        throw new Error('录音文件为空或无法解码');
-      }
-      if (audioBuffer.duration * 1000 < MIN_RECORD_MS) throw new Error('录音太短，请重新录一段');
-      const seconds = Math.min(audioBuffer.duration, MAX_RECORD_MS / 1000);
-      const frames = Math.max(1, Math.ceil(seconds * TARGET_SAMPLE_RATE));
-      const offline = new Offline(1, frames, TARGET_SAMPLE_RATE);
-      const source = offline.createBufferSource();
-      source.buffer = audioBuffer;
-      source.connect(offline.destination);
-      source.start(0, 0, seconds);
-      return offline.startRendering();
-    }).then(function (rendered) {
-      return encodeWav([rendered.getChannelData(0)], TARGET_SAMPLE_RATE);
-    });
-  }
-
-  async function handleRecordedFile(file) {
-    if (!file) return;
-    if (!file.size) {
-      setFeedback('录音文件为空，请重新录一段。', 'error');
-      return;
-    }
-    if (file.size > 24 * 1024 * 1024) {
-      setFeedback('录音文件过大（最多 24MB），请录短一些或换一个文件。', 'warn');
-      return;
-    }
-    const epoch = state.epoch;
-    const controller = new AbortController();
-    voice.phase = 'uploading';
-    voice.uploadController = controller;
-    updateVoiceUI();
-    syncControls();
-    setFeedback('正在处理手机录音…', 'info');
-    try {
-      const wavBlob = await decodeAudioFile(file);
-      if (epoch !== state.epoch || voice.uploadController !== controller) return;
-      await uploadRecording(wavBlob, epoch, controller);
-    } catch (error) {
-      if (epoch !== state.epoch || voice.uploadController !== controller) return;
-      if (voice.uploadController === controller) voice.uploadController = null;
-      if (voice.phase === 'uploading') voice.phase = 'idle';
-      updateVoiceUI();
-      syncControls();
-      if (error && error.code === 'aborted') return;
-      setFeedback('录音处理失败：' + recordedFileErrorMessage(error), 'error');
-    }
+    setFeedback('网页麦克风需要 HTTPS。请改用官方 App 的原生 Assist，或点键盘按钮用文字输入。', 'warn');
   }
 
   function startPress(source, meta) {
@@ -1799,13 +1723,20 @@
     return new Blob([buffer], { type: 'audio/wav' });
   }
 
+  function guardClickFromPointerOrKey() {
+    suppressClickUntil = Date.now() + 700;
+  }
+
   function onHoldPointerDown(event) {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     if (event.isPrimary === false) return;
     if (dom.holdMic.disabled) return;
+    // HTTP/非安全上下文：不拦截 pointerdown，让随后的 click 走 HTTPS 提示路径。
+    if (state.micUnsupported) return;
     // 按住说话不是 click 控件：阻止默认的文本选择/焦点迁移，
     // 也避免禁用时把焦点从键盘输入框抢回按钮。pointer capture 不受影响。
     event.preventDefault();
+    guardClickFromPointerOrKey();
     if (!startPress('pointer', { pointerId: event.pointerId })) return;
     try { dom.holdMic.setPointerCapture(event.pointerId); } catch (error) { /* 旧浏览器忽略 */ }
   }
@@ -1815,13 +1746,47 @@
     if (key !== ' ' && key !== 'Spacebar' && key !== 'Enter') return;
     if (event.repeat || event.isComposing) return;
     if (dom.holdMic.disabled) return;
+    // HTTP/非安全上下文：不拦截按键，让原生按钮 click 给出替代入口提示。
+    if (state.micUnsupported) return;
     event.preventDefault();
+    guardClickFromPointerOrKey();
     startPress('keyboard', { key: key });
+  }
+
+  // 读屏/TalkBack/开关控制发出的合成 click（没有 pointerdown/keydown）：
+  // HTTPS 下点一下开始录音，再点一下结束并经同一管线识别、自动发送。
+  function onHoldClick() {
+    if (Date.now() < suppressClickUntil) {
+      suppressClickUntil = 0;
+      return;
+    }
+    if (state.micUnsupported) {
+      showMicGuidance();
+      return;
+    }
+    if (dom.holdMic.disabled || state.turnBusy || state.sheetOpen) return;
+    if (voice.phase === 'idle') {
+      startPress('click', {});
+      return;
+    }
+    if ((voice.phase === 'starting' || voice.phase === 'recording') &&
+        voice.request && voice.request.source === 'click') {
+      releasePress();
+    }
+  }
+
+  function onHoldLostPointerCapture(event) {
+    const req = voice.request;
+    if (!req || req.source !== 'pointer' || req.pointerId !== event.pointerId) return;
+    if (voice.phase === 'starting' || voice.phase === 'recording') {
+      cancelVoiceCapture('录音已取消，请重新按住按钮说话。');
+    }
   }
 
   function onWindowPointerUp(event) {
     const req = voice.request;
     if (!req || req.source !== 'pointer' || req.pointerId !== event.pointerId) return;
+    guardClickFromPointerOrKey();
     releasePress();
   }
 
@@ -1841,12 +1806,15 @@
       ((req.key === ' ' || req.key === 'Spacebar') && (key === ' ' || key === 'Spacebar'));
     if (!matches) return;
     event.preventDefault();
+    guardClickFromPointerOrKey();
     releasePress();
   }
 
   function onWindowBlur() {
-    const req = voice.request;
-    if (req && req.source === 'keyboard' && (voice.phase === 'starting' || voice.phase === 'recording')) {
+    // 失焦时所有来源（pointer/keyboard/click）的采集都必须停止，不能留下页面外录音。
+    if (voice.phase === 'starting' || voice.phase === 'recording') {
+      // 失焦取消后可能仍补发一次 pointer click；临时屏蔽，避免同一次松手又启动新录音。
+      guardClickFromPointerOrKey();
       cancelVoiceCapture('录音已取消，请重新按住按钮说话。');
     }
   }
@@ -2017,16 +1985,16 @@
     if (!btn) return;
     const labelMap = {
       idle: '播报回复',
-      loading: '合成中…',
-      starting: '准备播报…',
+      loading: '合成中 · 点此取消',
+      starting: '准备播报 · 点此取消',
       playing: '停止播报',
       blocked: '点此播报',
       error: '播报失败，重试'
     };
     const ariaMap = {
       idle: '播报回复',
-      loading: '正在合成语音',
-      starting: '正在准备语音',
+      loading: '正在合成语音，点按取消',
+      starting: '正在准备语音，点按取消',
       playing: '停止播报',
       blocked: '点此播报回复',
       error: '播报失败，点击重试'

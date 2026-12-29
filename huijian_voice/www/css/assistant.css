@@ -3,7 +3,7 @@
  * 方案 A + 调度台 Dispatch。本文件自包含，不依赖管理页的 huijian.css / voice.css。
  * 视觉令牌沿用「星辰大海」：深蓝夜空、天青强调、琥珀确认、红色错误、玻璃卡片。
  * 结构：令牌/重置 → 背景 → 页头 → 通用件 → 三栏 → 任务板 → 语音坞 → 上下文 → 识别层 → 响应式。
- * 版本：1.7.12
+ * 版本：1.7.13
  */
 
 :root {
@@ -1208,7 +1208,7 @@ summary:focus-visible,
 
 .dock-composer .text-action { flex: 0 0 auto; padding: 0 6px; }
 
-.recorder-fallback {
+.mic-notice {
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -1221,9 +1221,9 @@ summary:focus-visible,
   font-size: 12px;
   line-height: 1.55;
 }
-.recorder-fallback b { color: #fef3c7; font-size: 12.5px; }
-.hold-key.fallback-recorder { touch-action: manipulation; }
-.hold-key.fallback-recorder .hold-key-hint { color: var(--pale); }
+.mic-notice b { color: #fef3c7; font-size: 12.5px; }
+.hold-key.mic-unsupported { touch-action: manipulation; }
+.hold-key.mic-unsupported .hold-key-hint { color: var(--pale); }
 
 .dock-feedback {
   margin: 9px 2px 0;
@@ -1705,7 +1705,7 @@ summary:focus-visible,
 }
 
 /* =====================================================================
- * LoRa 网关同源外壳（v1.7.12 候选）
+ * LoRa 网关同源外壳（v1.7.12 引入，v1.7.13 继续沿用）
  * 方 Logo、标题/版本同行、圆形管理按钮、粘性顶栏、暗色渐变卡片；
  * 不同尺寸只改列数/间距；手机端自然滚动，不再把页面锁成满屏空任务板。
  * ===================================================================== */
@@ -1969,4 +1969,71 @@ summary:focus-visible,
   .native-assist-btn .icon { display: none; }
   .native-assist-long { display: none; }
   .native-assist-short { display: inline; }
+}
+
+/* v1.7.13 手机排版修正：
+ * - 管理页/网页语音页统一按手机宽度收紧次要说明和空状态；
+ * - 按住说话在手机端收成微信式单行输入条，松手自动发送；
+ * - HTTP 页面不提供录音文件回退，只提示需要 HTTPS 并保留官方原生 Assist 入口。 */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+@media (max-width: 760px) {
+  /* 基础布局是 grid（align-items:start）；手机改 flex 列后要恢复横向铺满，
+   * 否则隐藏隐私/会话块后 context-rail 会缩到内容宽度，与任务卡不等宽。 */
+  .dispatch-grid { align-items: stretch; }
+
+  .section-head.dispatch-head {
+    margin: 0 0 10px;
+    padding: 10px 14px;
+    border-radius: 18px;
+  }
+
+  .dispatch-head h2 { font-size: 19px; }
+  .dispatch-head .dispatch-desc { display: none; }
+
+  .task-stack {
+    min-height: 0;
+    max-height: min(38vh, 320px);
+    padding: 8px 2px 6px 0;
+  }
+
+  .session-empty { padding: 8px 6px 6px; }
+  .session-empty span { display: none; }
+
+  .voice-dock { padding-top: 8px; }
+
+  .hold-key {
+    min-height: 52px;
+    padding: 8px 12px;
+    gap: 10px;
+    border-radius: 16px;
+  }
+
+  .hold-key .mic-bubble { width: 34px; height: 34px; }
+  .hold-copy b { font-size: 14px; }
+  .hold-key .hold-copy small { display: none; }
+  .hold-key .hold-key-hint { display: none; }
+
+  .dock-icon-btn {
+    width: 52px;
+    min-height: 52px;
+    border-radius: 16px;
+  }
+
+  .dock-note {
+    margin-top: 6px;
+    font-size: 11.5px;
+    line-height: 1.5;
+  }
+
+  .mic-notice {
+    margin-bottom: 8px;
+    padding: 9px 10px;
+    font-size: 11.5px;
+  }
+
+  .context-rail .context-block { padding: 10px 0; }
+  /* 手机只保留“待确认”和“运行状态”；隐私长文与会话 ID 从页面收起。 */
+  .context-rail .context-block:nth-last-child(-n+2) { display: none; }
+  .runtime-list { gap: 7px; }
 }

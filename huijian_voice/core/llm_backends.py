@@ -40,6 +40,10 @@ BACKENDS = (
     BACKEND_ANTHROPIC,
 )
 
+# 审计优化（2026-12-29）：probe 的连通性测试响应体给上限——base_url 误指
+# 大文件/滴流代理时旧形 `await r.text()` 整包进内存（20–60s 时间窗）。
+_LLM_PROBE_MAX_BYTES = 1 << 20
+
 BACKEND_LABELS = {
     BACKEND_OPENAI_CHAT: "OpenAI 兼容 · Chat Completions",
     BACKEND_OLLAMA: "Ollama · 本地",
@@ -577,9 +581,21 @@ def feed_stream_event(state: dict, ev: Any) -> str:
         return ""
 
     # OpenAI Chat Completions 家族
+    # M3（2026-12-29 审计）：OpenAI 兼容后端会在 HTTP 200 的 SSE 流里发
+    # `data: {"error": {...}}`（限流/过载/网关中途报错）；旧形只读
+    # choices[].delta ⇒ 当正常 EOF 收束，错误传播与多档兜底链断裂。
+    # 对齐 Anthropic / Responses 的显式 raise。
+    _err = ev.get("error")
     ch = (ev.get("choices") or [{}])[0]
     if not isinstance(ch, dict):
         ch = {}
+    if not isinstance(_err, (dict, str)):
+        _err = ch.get("error")
+    if isinstance(_err, (dict, str)) and _err:
+        msg = _err.get("message") if isinstance(_err, dict) else str(_err)
+        if msg is None and isinstance(_err, dict):
+            msg = json.dumps(_err, ensure_ascii=False)
+        raise RuntimeError(f"LLM 流错误：{str(msg)[:300]}")
     delta = ch.get("delta") or {}
     if not isinstance(delta, dict):
         delta = {}
@@ -680,7 +696,10 @@ async def probe(profile: dict, timeout_s: float = 20.0) -> dict:
     t0 = time.monotonic()
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=to, connect=8)) as sess:
         async with sess.post(url, json=body, headers=headers) as r:
-            text = await r.text()
+            raw = await r.content.read(_LLM_PROBE_MAX_BYTES + 1)
+            if len(raw) > _LLM_PROBE_MAX_BYTES:
+                raise RuntimeError("响应过大（上限 1MiB）")
+            text = raw.decode("utf-8", "replace")
             if r.status != 200:
                 raise RuntimeError(f"HTTP {r.status}: {text[:200]}")
             try:

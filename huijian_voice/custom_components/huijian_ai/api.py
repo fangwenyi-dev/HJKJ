@@ -60,24 +60,49 @@ async def async_setup_api(hass: HomeAssistant):
 
 
 def _extract_device_info(action: dict) -> str:
-    """Extract device info from action for display."""
+    """Extract device info from action for display.
+
+    L10（2026-12-29 深审）：存量/旧 LLM 写入的 `params.target` 可能是扁平
+    dict（旧版语义，同 admin_api._scene_row 的兼容口径）或其它非 list 形态；
+    原实现 `for t in target` 对 dict 只迭代出字符串键、对 None/int 直接
+    TypeError，整张列表 500。这里统一归一为 [dict] / 跳过坏项，永不抛。
+    """
+    if not isinstance(action, dict):
+        return "Unknown"
     intent_name = action.get("intent") or action.get("name", "Unknown")
     params = action.get("params") or action.get("parameters", {})
+    if not isinstance(params, dict):
+        params = {}
     target = params.get("target", [])
+    if isinstance(target, dict):
+        target = [target]
+    elif not isinstance(target, list):
+        target = []
 
     device_info_parts = []
     for t in target:
+        if not isinstance(t, dict):
+            continue
         area = t.get("area", "")
         devices = t.get("devices", [])
+        if not isinstance(devices, list):
+            continue
         for device in devices:
+            if not isinstance(device, dict):
+                continue
             domains = device.get("domains", [])
+            if not isinstance(domains, list):
+                domains = []
+            domains_s = "/".join(str(d) for d in domains if d is not None)
             name = device.get("name", "")
             if area:
-                device_info_parts.append(f"{area} {'/'.join(domains)}")
+                device_info_parts.append(f"{area} {domains_s}")
             elif name:
-                device_info_parts.append(f"{name}({','.join(domains)})")
+                device_info_parts.append(
+                    f"{name}({','.join(str(d) for d in domains if d is not None)})"
+                )
             else:
-                device_info_parts.append("/".join(domains))
+                device_info_parts.append(domains_s)
 
     if not device_info_parts:
         return intent_name
@@ -86,27 +111,44 @@ def _extract_device_info(action: dict) -> str:
 
 
 def _get_action_summary(action: dict) -> str:
-    """Get a short summary of an action."""
+    """Get a short summary of an action（L10：legacy dict/非法 target 容错）。"""
+    if not isinstance(action, dict):
+        return ""
     intent_name = action.get("intent") or action.get("name", "Unknown")
     params = action.get("params") or action.get("parameters", {})
+    if not isinstance(params, dict):
+        params = {}
     target = params.get("target", [])
+    if isinstance(target, dict):
+        target = [target]
+    elif not isinstance(target, list):
+        target = []
 
     summaries = []
     for t in target:
+        if not isinstance(t, dict):
+            continue
         area = t.get("area", "")
         devices = t.get("devices", [])
+        if not isinstance(devices, list):
+            continue
         for device in devices:
+            if not isinstance(device, dict):
+                continue
             domains = device.get("domains", [])
+            if not isinstance(domains, list):
+                domains = []
+            domains_s = "/".join(str(d) for d in domains if d is not None)
             name = device.get("name", "")
             if area:
                 if domains:
-                    summaries.append(f"{area} {'/'.join(domains)}")
+                    summaries.append(f"{area} {domains_s}")
                 else:
                     summaries.append(area)
             elif name:
                 summaries.append(f"{name}")
             else:
-                summaries.append("/".join(domains) if domains else "")
+                summaries.append(domains_s)
 
     return f"{intent_name} {', '.join(filter(None, summaries))}"
 
@@ -154,6 +196,18 @@ def _validate_scene_body(body) -> str:
                 params = a.get("params") or a.get("parameters") or {}
                 if not isinstance(params, dict):
                     return "actions.params"
+                # L10（2026-12-29 深审）：target 只接受 None / 旧版扁平 dict /
+                # list[dict]；str/int/list 混脏元素在读取侧虽已容错，但不应
+                # 再让新的脏形态进 .storage（写入闸只拦形态，不拦业务值）。
+                target = params.get("target")
+                if target is not None:
+                    if isinstance(target, dict):
+                        pass
+                    elif isinstance(target, list):
+                        if any(not isinstance(t, dict) for t in target):
+                            return "actions.target"
+                    else:
+                        return "actions.target"
         return ""
     except Exception:  # noqa: BLE001
         return "body"
@@ -181,6 +235,16 @@ def _validate_automation_actions(actions) -> str:
             params = a.get("params") or a.get("parameters") or {}
             if not isinstance(params, dict):
                 return "actions.params"
+            # L10（2026-12-29 深审）：同场景写闸，target 仅允许 dict / list[dict]。
+            target = params.get("target")
+            if target is not None:
+                if isinstance(target, dict):
+                    pass
+                elif isinstance(target, list):
+                    if any(not isinstance(t, dict) for t in target):
+                        return "actions.target"
+                else:
+                    return "actions.target"
         return ""
     except Exception:  # noqa: BLE001
         return "actions"
@@ -245,23 +309,40 @@ class VoiceScenesListView(HomeAssistantView):
 
             scene_list = []
             for scene in scenes:
-                actions = scene.get("actions", [])
-                if not isinstance(actions, list):
-                    actions = []          # M7 存量脏形态韧性：非 list 按空处理
-                safe_actions = [a for a in actions if isinstance(a, dict)]
-                device_details = [_extract_device_info(a) for a in safe_actions]
-                action_summaries = [_get_action_summary(a) for a in safe_actions]
+                try:
+                    if not isinstance(scene, dict):
+                        raise TypeError("scene row is not a dict")
+                    actions = scene.get("actions", [])
+                    if not isinstance(actions, list):
+                        actions = []          # M7 存量脏形态韧性：非 list 按空处理
+                    safe_actions = [a for a in actions if isinstance(a, dict)]
+                    device_details = [_extract_device_info(a) for a in safe_actions]
+                    action_summaries = [_get_action_summary(a) for a in safe_actions]
 
-                scene_list.append(
-                    {
-                        "scene_id": scene.get("scene_id"),
-                        "trigger_phrase": scene.get("trigger_phrase"),
-                        "action_count": len(actions),
-                        "device_details": device_details,
-                        "action_summaries": action_summaries,
-                        "created_at": scene.get("created_at"),
-                    }
-                )
+                    scene_list.append(
+                        {
+                            "scene_id": scene.get("scene_id"),
+                            "trigger_phrase": scene.get("trigger_phrase"),
+                            "action_count": len(actions),
+                            "device_details": device_details,
+                            "action_summaries": action_summaries,
+                            "created_at": scene.get("created_at"),
+                        }
+                    )
+                except Exception as e:  # noqa: BLE001 —— L10：单行降级，保整表
+                    _LOGGER.warning("语音场景行渲染异常，已降级该行: %s", e)
+                    row = scene if isinstance(scene, dict) else {}
+                    scene_list.append(
+                        {
+                            "scene_id": row.get("scene_id"),
+                            "trigger_phrase": row.get("trigger_phrase"),
+                            "action_count": 0,
+                            "device_details": [],
+                            "action_summaries": [],
+                            "created_at": row.get("created_at"),
+                            "error": "数据形态异常，已跳过",
+                        }
+                    )
 
             return self.json({"success": True, "scenes": scene_list})
         except Exception as e:
@@ -275,8 +356,36 @@ class VoiceSceneDeleteView(HomeAssistantView):
     url = "/api/huijian-ai/voice-scenes/{scene_id}"
     name = "api:huijian-ai:voice-scenes:delete"
 
+    @staticmethod
+    def _is_admin_request(request) -> bool:
+        """M12（2026-12-29 深审）：破坏性写要求 HA 管理员（普通用户也有令牌）。
+
+        与 huijian/http.py 的 HuijianHttpView._is_admin_request 同口径。放在
+        视图类内是刻意的：本仓单测按 AST 只摘视图类执行，类内自带判据不会
+        因模块级 helper 未被摘取而 NameError。生产 aiohttp Request 缺
+        hass_user 时 fail-closed；无 `.get` 的极简测试桩维持旧行为。
+        """
+        getter = getattr(request, "get", None)
+        if not callable(getter):
+            return True  # 极简测试桩：认证闸仍由 requires_auth 承担
+        try:
+            user = getter("hass_user")
+        except Exception:  # noqa: BLE001
+            return False
+        if user is None:
+            user = getattr(request, "hass_user", None)
+        if user is None:
+            return False
+        if isinstance(user, dict):
+            return bool(user.get("is_admin", False))
+        return bool(getattr(user, "is_admin", False))
+
     async def delete(self, request: web.Request, scene_id: str):
         """Delete a voice scene."""
+        if not self._is_admin_request(request):
+            return self.json(
+                {"success": False, "error": "需要 Home Assistant 管理员权限"}, 403
+            )
         hass = request.app[KEY_HASS]
         try:
             store = get_voice_scene_store(hass)
@@ -292,6 +401,10 @@ class VoiceSceneDeleteView(HomeAssistantView):
 
     async def put(self, request: web.Request, scene_id: str):
         """Update a voice scene's trigger phrase and/or actions."""
+        if not self._is_admin_request(request):
+            return self.json(
+                {"success": False, "error": "需要 Home Assistant 管理员权限"}, 403
+            )
         hass = request.app[KEY_HASS]
         try:
             body = await request.json()
@@ -526,7 +639,11 @@ class CombinedManageView(HomeAssistantView):
                 except Exception:
                     created_display = str(created)
             actions_raw = scene.get("actions", [])
-            action_summaries = [_action_to_text(a) for a in actions_raw]
+            if not isinstance(actions_raw, list):
+                actions_raw = []
+            action_summaries = [
+                _action_to_text(a) for a in actions_raw if isinstance(a, dict)
+            ]
             action_count = len(action_summaries)
 
             actions_html = ""
@@ -621,7 +738,11 @@ class CombinedManageView(HomeAssistantView):
                     trigger_info = " | 已触发"
 
             actions_raw = auto.get("actions", [])
-            summaries = [_action_to_text(a) for a in actions_raw]
+            if not isinstance(actions_raw, list):
+                actions_raw = []
+            summaries = [
+                _action_to_text(a) for a in actions_raw if isinstance(a, dict)
+            ]
             count = len(summaries)
             actions_html = ""
             for s in summaries:
@@ -685,10 +806,22 @@ def _entity_id_to_friendly(hass: HomeAssistant, entity_id: str) -> str:
 
 
 def _action_to_text(action: dict) -> str:
-    """Convert an action dict to user-friendly text like '打开办公室筒灯'."""
+    """Convert an action dict to user-friendly text like '打开办公室筒灯'。
+
+    L10（2026-12-29 深审）：legacy dict target / 坏 target 容错，避免单条
+    脏动作把整个列表或管理页打成 500。
+    """
+    if not isinstance(action, dict):
+        return ""
     intent_name = action.get("name") or action.get("intent", "")
     params = action.get("parameters") or action.get("params", {})
+    if not isinstance(params, dict):
+        params = {}
     target = params.get("target", [])
+    if isinstance(target, dict):
+        target = [target]
+    elif not isinstance(target, list):
+        target = []
     action_text = ""
     if intent_name == "ControlWindow":
         action_map = {"open": "打开", "close": "关闭", "pause": "暂停", "a": "内倒"}
@@ -707,17 +840,26 @@ def _action_to_text(action: dict) -> str:
 
     device_parts = []
     for t in target:
+        if not isinstance(t, dict):
+            continue
         area = t.get("area", "")
         devices = t.get("devices", [])
+        if not isinstance(devices, list):
+            continue
         for d in devices:
+            if not isinstance(d, dict):
+                continue
             name = d.get("name", "")
             domains = d.get("domains", [])
+            if not isinstance(domains, list):
+                domains = []
+            domains_s = "/".join(str(x) for x in domains if x is not None)
             if area:
-                device_parts.append(f"{area}的{name or '/'.join(domains)}")
+                device_parts.append(f"{area}的{name or domains_s}")
             elif name:
                 device_parts.append(name)
             else:
-                device_parts.append("/".join(domains))
+                device_parts.append(domains_s)
 
     if device_parts:
         return f"{action_text}{'、'.join(device_parts)}"
@@ -726,6 +868,8 @@ def _action_to_text(action: dict) -> str:
 
 def _trigger_to_text(trigger: dict) -> str:
     """Convert a trigger dict to user-friendly text like '办公室温度 > 27度'."""
+    if not isinstance(trigger, dict):
+        return ""
     entity_id = trigger.get("entity_id", "")
     above = trigger.get("above")
     below = trigger.get("below")
@@ -741,8 +885,14 @@ def _extract_automation_info(
     automation: dict, hass: HomeAssistant | None = None
 ) -> dict:
     """Extract automation info for display with user-friendly names."""
+    if not isinstance(automation, dict):
+        automation = {}
     trigger = automation.get("trigger", {})
+    if not isinstance(trigger, dict):
+        trigger = {}
     actions = automation.get("actions", [])
+    if not isinstance(actions, list):
+        actions = []
 
     entity_id = trigger.get("entity_id", "")
     friendly_name = entity_id
@@ -763,7 +913,7 @@ def _extract_automation_info(
         else friendly_name
     )
 
-    action_summaries = [_action_to_text(a) for a in actions]
+    action_summaries = [_action_to_text(a) for a in actions if isinstance(a, dict)]
 
     return {
         "automation_id": automation.get("automation_id"),
@@ -790,7 +940,29 @@ class AutomationsListView(HomeAssistantView):
             store = get_automation_store(hass)
             automations = await store.get_all_automations()
 
-            automation_list = [_extract_automation_info(a, hass) for a in automations]
+            automation_list = []
+            for automation in automations:
+                try:
+                    automation_list.append(
+                        _extract_automation_info(automation, hass)
+                    )
+                except Exception as e:  # noqa: BLE001 —— L10：单行降级，保整表
+                    _LOGGER.warning("自动化行渲染异常，已降级该行: %s", e)
+                    row = automation if isinstance(automation, dict) else {}
+                    automation_list.append(
+                        {
+                            "automation_id": row.get("automation_id"),
+                            "trigger_entity": "",
+                            "trigger_friendly": "",
+                            "trigger_condition": "",
+                            "trigger_display": "",
+                            "action_count": 0,
+                            "action_summaries": [],
+                            "created_at": row.get("created_at"),
+                            "last_triggered": row.get("last_triggered"),
+                            "error": "数据形态异常，已跳过",
+                        }
+                    )
 
             return self.json({"success": True, "automations": automation_list})
         except Exception as e:
@@ -804,8 +976,30 @@ class AutomationDeleteView(HomeAssistantView):
     url = "/api/huijian-ai/automations/{automation_id}"
     name = "api:huijian-ai:automations:delete"
 
+    @staticmethod
+    def _is_admin_request(request) -> bool:
+        """M12（2026-12-29 深审）：破坏性写要求 HA 管理员（口径同场景删除视图）。"""
+        getter = getattr(request, "get", None)
+        if not callable(getter):
+            return True
+        try:
+            user = getter("hass_user")
+        except Exception:  # noqa: BLE001
+            return False
+        if user is None:
+            user = getattr(request, "hass_user", None)
+        if user is None:
+            return False
+        if isinstance(user, dict):
+            return bool(user.get("is_admin", False))
+        return bool(getattr(user, "is_admin", False))
+
     async def delete(self, request: web.Request, automation_id: str):
         """Delete an automation."""
+        if not self._is_admin_request(request):
+            return self.json(
+                {"success": False, "error": "需要 Home Assistant 管理员权限"}, 403
+            )
         hass = request.app[KEY_HASS]
         try:
             store = get_automation_store(hass)
@@ -828,6 +1022,10 @@ class AutomationDeleteView(HomeAssistantView):
 
     async def put(self, request: web.Request, automation_id: str):
         """Update an automation's trigger and/or actions."""
+        if not self._is_admin_request(request):
+            return self.json(
+                {"success": False, "error": "需要 Home Assistant 管理员权限"}, 403
+            )
         hass = request.app[KEY_HASS]
         try:
             body = await request.json()

@@ -17,8 +17,9 @@
         if (!el) return;
         el.textContent = message;
         el.classList.add("show");
-        clearTimeout(toast._timer);
-        toast._timer = setTimeout(function () { el.classList.remove("show"); }, 2600);
+        // 与 index.html 内联 toast 共用同一 setTimeout 句柄，连续 toast 不会提前隐藏。
+        clearTimeout(el._hideTimer);
+        el._hideTimer = setTimeout(function () { el.classList.remove("show"); }, 2600);
     }
 
     function ingressUrl(path) {
@@ -65,8 +66,27 @@
     }
 
     // ── 顶部页签 ─────────────────────────────────────────────────
+    // 设置表单只在首次进入 / 显式刷新时载入；页签往返只切换显示，不得重拉覆盖未保存编辑。
+    var settingsLoaded = false;
+    var settingsSnapshot = null;
+
+    function rememberSettings(settings) {
+        if (settings && typeof settings === "object") {
+            settingsLoaded = true;
+            settingsSnapshot = settings;
+        }
+        return settings;
+    }
+
+    function loadSettingsOnce() {
+        if (settingsLoaded) return Promise.resolve(settingsSnapshot);
+        if (typeof window.loadSettings !== "function") return Promise.resolve(null);
+        return Promise.resolve(window.loadSettings()).then(rememberSettings);
+    }
+
     function setTopTab(name) {
         if (!TOP_GROUPS[name]) return;
+        var alreadyActive = currentTab === name;
         currentTab = name;
         document.body.setAttribute("data-v2-top-tab", name);
         topTabs.forEach(function (btn) {
@@ -83,30 +103,42 @@
         Array.prototype.forEach.call(document.querySelectorAll("main > section"), function (section) {
             section.classList.toggle("on", visible.indexOf(section.id) !== -1);
         });
+        // 重复点击当前页签：只保持选中，不重载设置/模型/场景（旧形态会静默清空未保存编辑）。
+        if (alreadyActive) return;
         if (name === "overview") {
             if (typeof window.refreshStatus === "function") window.refreshStatus();
         } else if (name === "engine") {
-            if (typeof window.loadSettings === "function") {
-                Promise.resolve(window.loadSettings()).catch(function (e) {
-                    toast("读取设置失败：" + e.message);
-                });
-            }
+            ensureEngineLoaded();
             if (typeof window.loadModels === "function") window.loadModels();
-            refreshManager();
         } else if (name === "scenes") {
             if (typeof window.loadScenes === "function") window.loadScenes();
             if (typeof window.loadAutomations === "function") window.loadAutomations();
         } else if (name === "devices") {
-            if (typeof window.loadSettings === "function") {
-                Promise.resolve(window.loadSettings()).catch(function (e) {
-                    toast("读取设置失败：" + e.message);
-                });
-            }
+            loadSettingsOnce().catch(function (e) {
+                toast("读取设置失败：" + e.message);
+            });
             if (typeof window.loadOta === "function") window.loadOta();
             if (typeof window.loadEndpoints === "function") window.loadEndpoints();
         } else if (name === "voice") {
             // 原生 Assist 指南是静态设置页：不加载模型、不请求麦克风。
         }
+    }
+
+    function ensureEngineLoaded() {
+        if (!managerEl()) return;
+        if (manager.loaded && settingsLoaded) return;
+        var rev0 = manager.settingsRev;
+        loadSettingsOnce().then(function (settings) {
+            if (manager.settingsRev !== rev0) return;   // 载入期间用户已开始编辑，丢弃旧快照
+            if (settings) {
+                // 复用 loadSettings 的同一份 settings，避免进入引擎页发两次 GET。
+                refreshManager(settings);
+            } else if (!manager.loaded) {
+                refreshManager();
+            }
+        }).catch(function (e) {
+            toast("读取设置失败：" + (e && e.message ? e.message : "请稍后重试"));
+        });
     }
 
     function initTopTabs() {
@@ -202,6 +234,7 @@
     var manager = {
         loaded: false,
         optionsLoaded: false,
+        optionsLoading: false,
         profiles: [],
         active: "",
         chain: [],
@@ -210,7 +243,24 @@
         builtins: [],
         iclEnabled: true,
         iclExamples: "",
-        busy: false
+        busy: false,
+        // dirty：本地已改但还没落盘；局部保存必须保留另一区块的未保存编辑。
+        editorDirty: false,
+        iclDirty: false,
+        // 本地编辑/自动保存版本号：异步 GET 返回时版本变了就丢弃旧快照（M8/M9）。
+        settingsRev: 0,
+        autosavePending: 0,
+        // 测试连接绑定到具体档案；切档时 abort 并清空结果（L4）。
+        testTicket: 0,
+        testActive: false,
+        testController: null
+    };
+
+    function bumpSettingsRev() { manager.settingsRev += 1; }
+
+    // 供 index.html 的 loadSettings 查询：自动保存/管理页保存在途时不得用旧 GET 快照覆盖。
+    window.v2SettingsBusy = function () {
+        return manager.autosavePending > 0 || manager.busy;
     };
 
     var presetDefaults = {
@@ -459,6 +509,7 @@
             node.appendChild(mark);
             node.appendChild(copy);
             node.addEventListener("click", function () {
+                if (p.id !== manager.selectedId) cancelProfileTest();
                 commitEditor();
                 manager.selectedId = p.id;
                 renderProfileList();
@@ -526,6 +577,7 @@
             button.appendChild(protocol);
             button.appendChild(model);
             button.addEventListener("click", function () {
+                if (p.id !== manager.selectedId) cancelProfileTest();
                 commitEditor();
                 manager.selectedId = p.id;
                 renderProfileList();
@@ -647,42 +699,73 @@
         });
     }
 
-    function applySettings(settings) {
+    function applySettings(settings, options) {
+        var opts = options || {};
         var llm = (settings && settings.llm) || {};
-        manager.profiles = Array.isArray(llm.profiles) ? llm.profiles.map(clone) : [];
-        var wanted = llm.active || (manager.profiles[0] && manager.profiles[0].id) || "";
-        manager.chain = normalizeChain(llm.chain, wanted, manager.profiles);
-        manager.active = manager.chain[0] || "";
-        manager.iclEnabled = llm.icl_enabled !== false;
-        manager.iclExamples = llm.icl_examples || "";
-        if (!byId(manager.profiles, manager.selectedId)) {
-            manager.selectedId = manager.active || (manager.profiles[0] && manager.profiles[0].id) || "";
+        // 局部保存后回填服务端快照时，保留另一区块尚未保存的本地编辑。
+        var preserveProfiles = !!opts.preserveProfiles && manager.editorDirty;
+        var preserveIcl = !!opts.preserveIcl && manager.iclDirty;
+        if (!preserveProfiles) {
+            manager.profiles = Array.isArray(llm.profiles) ? llm.profiles.map(clone) : [];
+            var wanted = llm.active || (manager.profiles[0] && manager.profiles[0].id) || "";
+            manager.chain = normalizeChain(llm.chain, wanted, manager.profiles);
+            manager.active = manager.chain[0] || "";
+            if (!byId(manager.profiles, manager.selectedId)) {
+                manager.selectedId = manager.active || (manager.profiles[0] && manager.profiles[0].id) || "";
+            }
+            manager.editorDirty = false;   // 这份档案快照已与服务端对齐
+            renderProfileList();
+            renderEditor();
+        }
+        if (!preserveIcl) {
+            manager.iclEnabled = llm.icl_enabled !== false;
+            manager.iclExamples = llm.icl_examples || "";
+            manager.iclDirty = false;
+            renderIcl();
         }
         manager.loaded = true;
-        renderProfileList();
-        renderEditor();
-        renderIcl();
     }
 
     async function loadBackendOptions() {
         if (manager.optionsLoaded) return;
+        if (manager.optionsLoading) return;   // 并发刷新共用一次在途请求
+        manager.optionsLoading = true;
         try {
             var data = await fetchJson("/api/llm/options");
             if (Array.isArray(data.backends) && data.backends.length) manager.backends = data.backends;
             manager.builtins = Array.isArray(data.icl_builtin) ? data.icl_builtin : [];
+            manager.optionsLoaded = true;
         } catch (e) {
-            manager.builtins = [];
+            // 瞬时失败不得永久锁死：不置位，下次进入/刷新继续重试。
+            manager.optionsLoaded = false;
+        } finally {
+            manager.optionsLoading = false;
         }
-        manager.optionsLoaded = true;
         renderBackendOptions();
         renderIcl();
     }
 
-    async function refreshManager() {
+    async function refreshManager(settingsArg, options) {
         if (!managerEl()) return;
+        var opts = options || {};
+        if (manager.autosavePending > 0) {
+            toast("大模型开关正在保存，请稍后再刷新");
+            return;
+        }
+        if (opts.confirmDiscard && (manager.editorDirty || manager.iclDirty)) {
+            if (!window.confirm("有未保存的档案或 ICL 修改，刷新会丢弃它们。确定继续？")) return;
+        }
+        var rev0 = manager.settingsRev;
         await loadBackendOptions();
+        if (manager.autosavePending > 0 || manager.settingsRev !== rev0) return;
+        var settings = settingsArg && typeof settingsArg === "object" ? settingsArg : null;
+        if (settings) {
+            applySettings(settings);
+            return;
+        }
         try {
-            var settings = await fetchJson("/api/settings");
+            settings = await fetchJson("/api/settings");
+            if (manager.autosavePending > 0 || manager.settingsRev !== rev0) return;
             applySettings(settings);
         } catch (e) {
             toast("读取后端档案失败：" + e.message);
@@ -732,12 +815,15 @@
             toast("至少保留一套后端档案");
             return false;
         }
+        manager.editorDirty = true;
+        bumpSettingsRev();
         setBusy(true);
         try {
             var data = await postJson("/api/settings", {
                 llm: { profiles: manager.profiles, active: manager.active, chain: manager.chain }
             });
-            applySettings(data.settings || {});
+            // 保存档案不回填 ICL 区块：用户可能正有未保存的 ICL 编辑。
+            applySettings(data.settings || {}, { preserveIcl: true });
             var p = byId(manager.profiles, manager.active);
             syncLegacyFields(p);
             toast(message || "后端档案已保存");
@@ -767,6 +853,27 @@
         };
     }
 
+    function clearTestLine() {
+        var line = el("v2LlmTestLine");
+        if (!line) return;
+        line.className = "v2-test-line";
+        line.textContent = "";
+    }
+
+    // 切档时取消在途测试并清空共享结果行，避免 A 档案的结果显示在 B 档案下。
+    function cancelProfileTest() {
+        var hadTest = manager.testActive;
+        manager.testTicket = (manager.testTicket || 0) + 1;
+        manager.testActive = false;
+        if (manager.testController) {
+            var controller = manager.testController;
+            manager.testController = null;
+            try { controller.abort(); } catch (e) { /* 忽略 */ }
+        }
+        clearTestLine();
+        if (hadTest) setBusy(false);
+    }
+
     async function testConnection() {
         commitEditor();
         var p = selectedProfile();
@@ -776,8 +883,12 @@
             line.className = "v2-test-line";
             line.textContent = "正在测试 " + backendLabel(p.backend) + "…";
         }
+        manager.testTicket = (manager.testTicket || 0) + 1;
+        var ticket = manager.testTicket;
+        manager.testActive = true;
         setBusy(true);
         var controller = new AbortController();
+        manager.testController = controller;
         var timer = setTimeout(function () { controller.abort(); }, 35000);
         try {
             var data = await fetchJson("/api/llm/probe", {
@@ -786,18 +897,24 @@
                 body: JSON.stringify({ profile: p }),
                 signal: controller.signal
             });
+            if (manager.testTicket !== ticket || manager.selectedId !== p.id) return;
             if (line) {
                 line.className = "v2-test-line ok";
                 line.textContent = "连接成功 · " + backendLabel(data.backend) + (data.latency_ms != null ? " · " + data.latency_ms + " ms" : "");
             }
         } catch (e) {
+            if (manager.testTicket !== ticket || manager.selectedId !== p.id) return;
             if (line) {
                 line.className = "v2-test-line bad";
                 line.textContent = "连接失败：" + (e.name === "AbortError" ? "请求超时" : e.message);
             }
         } finally {
             clearTimeout(timer);
-            setBusy(false);
+            if (manager.testTicket === ticket) {
+                manager.testActive = false;
+                manager.testController = null;
+                setBusy(false);
+            }
         }
     }
 
@@ -827,8 +944,8 @@
 
     function bindManager() {
         [
-            ["v2LlmRefresh", refreshManager],
-            ["v2LlmRefresh2", refreshManager],
+            ["v2LlmRefresh", function () { refreshManager(null, { confirmDiscard: true }); }],
+            ["v2LlmRefresh2", function () { refreshManager(null, { confirmDiscard: true }); }],
             ["v2LlmAdd", openAddModal],
             ["v2LlmSave", function () { saveProfiles(); }],
             ["v2LlmTest", testConnection],
@@ -893,6 +1010,7 @@
                 renderEditor();
             }],
             ["v2IclSave", async function () {
+                commitEditor();   // 档案编辑先落到内存，避免保存 ICL 时被 renderEditor 清掉
                 setBusy(true);
                 try {
                     var data = await postJson("/api/settings", {
@@ -901,7 +1019,8 @@
                             icl_examples: (el("v2IclText") && el("v2IclText").value) || ""
                         }
                     });
-                    applySettings(data.settings || {});
+                    // 保存 ICL 不回填档案区块：用户可能正有未保存的档案编辑。
+                    applySettings(data.settings || {}, { preserveProfiles: true });
                     toast("ICL 设置已保存");
                 } catch (e) {
                     toast("保存 ICL 设置失败：" + e.message);
@@ -920,12 +1039,16 @@
                 var info = backendInfo(backendSelect.value);
                 var base = el("v2LlmBase");
                 if (base && !base.value.trim() && info) base.value = info.default_base_url || "";
+                manager.editorDirty = true;
+                bumpSettingsRev();
                 updateBackendHint();
             });
         }
         ["v2LlmNameInput", "v2LlmBase", "v2LlmModel", "v2LlmKey"].forEach(function (id) {
             var input = el(id);
             if (input) input.addEventListener("input", function () {
+                manager.editorDirty = true;
+                bumpSettingsRev();
                 if (id === "v2LlmNameInput") {
                     var p = selectedProfile();
                     if (p) p.name = input.value.trim();
@@ -938,8 +1061,16 @@
                 var p = manager.iclEnabled;
                 manager.iclEnabled = iclToggle.checked;
                 if (p !== manager.iclEnabled) {
-                    // 需要用户点保存；不静默写盘
+                    manager.iclDirty = true;
+                    bumpSettingsRev();
                 }
+            });
+        }
+        var iclText = el("v2IclText");
+        if (iclText) {
+            iclText.addEventListener("input", function () {
+                manager.iclDirty = true;
+                bumpSettingsRev();
             });
         }
         var modal = el("v2LlmAddModal");
@@ -954,6 +1085,8 @@
                     var p = newProfile(btn.getAttribute("data-v2-preset"));
                     manager.profiles.push(p);
                     manager.selectedId = p.id;
+                    manager.editorDirty = true;
+                    bumpSettingsRev();
                     closeAddModal();
                     renderProfileList();
                     renderEditor();
@@ -994,7 +1127,8 @@
             var result = await original.call(this, ev);
             // 旧“保存设置”仍可改全局开关与方案级 stream。保存完成后重读一次
             // /api/settings，避免多后端面板里的旧快照把刚保存的字段覆盖回去。
-            if (managerEl() && manager.loaded) {
+            // 但管理页还有未保存的档案/ICL 编辑时不得用服务端快照把它们清掉。
+            if (managerEl() && manager.loaded && !manager.editorDirty && !manager.iclDirty) {
                 try { await refreshManager(); } catch (e) { /* 旧保存已自行提示 */ }
             }
             return result;
@@ -1024,10 +1158,17 @@
                 var key = spec[1];
                 var label = spec[2];
                 input.disabled = true;
+                manager.autosavePending += 1;   // 在途期间禁止设置重载覆盖这个复选框
+                bumpSettingsRev();
                 llmAutosaveQueue = llmAutosaveQueue.then(function () {
                     var patch = { llm: {} };
                     patch.llm[key] = desired;
-                    return postJson("/api/settings", patch).then(function () {
+                    return postJson("/api/settings", patch).then(function (data) {
+                        // 以服务端返回值为准回写：慢网下旧 GET 快照不能把已保存的开关翻回去。
+                        var saved = data && data.settings && data.settings.llm;
+                        if (saved && Object.prototype.hasOwnProperty.call(saved, key)) {
+                            input.checked = !!saved[key];
+                        }
                         toast("已自动保存：" + label + (desired ? "已开启" : "已关闭"));
                         if (typeof window.refreshStatus === "function") {
                             try { window.refreshStatus(); } catch (error) { /* 概览刷新失败不影响已保存事实 */ }
@@ -1037,6 +1178,7 @@
                         toast("自动保存失败，已恢复原状态：" + (error && error.message ? error.message : "请重试"));
                     }).then(function () {
                         input.disabled = false;
+                        manager.autosavePending = Math.max(0, manager.autosavePending - 1);
                     });
                 });
             });

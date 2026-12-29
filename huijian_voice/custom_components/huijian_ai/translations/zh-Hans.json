@@ -239,6 +239,7 @@
                     "allow_service_calls": "允许设备执行 Home Assistant 动作。",
                     "llm_hass_api": "控制 Home Assistant",
                     "subscribe_logs": "订阅来自设备的日志。",
+                    "to_options": "打开设备设置（允许调用服务、日志订阅、防抖、TTS/STT 实体）",
                     "to_delete": "选择要删除的场景",
                     "to_delete_auto": "选择要删除的自动化"
                 },
@@ -253,7 +254,19 @@
             },
             "options": {
                 "description": "配置设备选项。",
-                "title": "选项设置"
+                "title": "选项设置",
+                "data": {
+                    "allow_service_calls": "允许设备执行 Home Assistant 动作。",
+                    "subscribe_logs": "订阅来自设备的日志。",
+                    "debounce_minutes": "防抖分钟数",
+                    "tts_entity_id": "TTS 实体",
+                    "stt_entity_id": "STT 实体"
+                },
+                "data_description": {
+                    "allow_service_calls": "启用后，设备可以执行 Home Assistant 动作或发送事件。请仅在您信任该设备的情况下启用此功能。",
+                    "subscribe_logs": "启用后，设备将向 Home Assistant 发送日志，您可以在日志面板中查看它们。",
+                    "debounce_minutes": "同一条自动化两次触发之间的最小间隔分钟数（0 表示关闭防抖）。"
+                }
             }
         }
     }

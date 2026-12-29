@@ -216,9 +216,14 @@ def _decode_upload(data: bytes, content_type: str, rate_header: Optional[str]) -
             raise _BadAudio(f"WAV 声道数 {channels} 不支持（仅单声道/立体声）")
         if width not in (1, 2, 3, 4):
             raise _BadAudio(f"WAV 位深 {width * 8}bit 不支持（仅 8/16/24/32-bit）")
-        # 既有解码器承担位深换算/立体声混单；上面的预检只为拿到干净 400 而非
-        # read_wav_pcm16 的「解析失败当裸 PCM 返回」宽容分支。
-        pcm, rate2 = audio.read_wav_pcm16(data)
+        # 既有解码器承担位深换算/立体声混单；上面的预检 + L6 的 WavDecodeError
+        # 都只为拿到干净 400（非 WAV 的裸 PCM 宽容分支不在此入口生效）。
+        try:
+            pcm, rate2 = audio.read_wav_pcm16(data)
+        except audio.WavDecodeError as e:
+            # L6（2026-12-29 审计）：WAVE 已识别但数据截断/解码失败 → 400，
+            # 不再让含 RIFF 头的整文件落进裸 PCM 通道。
+            raise _BadAudio(str(e) or "WAV 文件损坏或无法解析") from None
         if not pcm:
             raise _BadAudio("WAV 不含音频数据")
         rate2 = int(rate2 or rate)

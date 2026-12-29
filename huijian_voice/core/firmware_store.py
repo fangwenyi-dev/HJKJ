@@ -175,10 +175,19 @@ class FirmwareStore:
             try:
                 if p.is_file():
                     data = json.loads(p.read_text(encoding="utf-8"))
+                    # L8（2026-12-29 审计）：热修位是文档化运维入口，误写成
+                    # `[]`/标量时旧形 `data.get` 抛 AttributeError 且只捕
+                    # OSError/ValueError ⇒ 整个固件面板全挂。形状非法应跳过并
+                    # 回落镜像内 lock，而不是让异常穿出。
+                    if not isinstance(data, dict):
+                        logger.warning("[固件] lock %s 顶层不是 JSON 对象（%s），"
+                                       "跳过并回落下一来源", p,
+                                       type(data).__name__)
+                        continue
                     rel = data.get("releases")
                     if isinstance(rel, list):
                         return [r for r in rel if isinstance(r, dict)]
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError, TypeError, AttributeError) as e:
                 logger.warning("[固件] lock %s 读取失败：%s", p, e)
         return []
 

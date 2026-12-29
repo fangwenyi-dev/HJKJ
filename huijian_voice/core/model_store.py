@@ -73,6 +73,9 @@ class ModelStore:
         self._manifest = self._load_manifest()
         self._status: dict[str, dict] = {k: {"state": "pending", "pct": 0, "detail": ""} for k in self._manifest}
         self._threads: dict[str, threading.Thread] = {}
+        # v1.6.6 审计优化：ensure_async 的检查-占位必须原子，否则两个调用者
+        # 可能同时通过 is_alive 检查、起两条线程（后到的 force 还会重清一次树）。
+        self._threads_guard = threading.Lock()
         # F2 single-flight：同 key 的 ensure 全局只许一个执行体（下载线程与
         # 识别路径惰性加载线程互斥）；F4：abort 位让停机即时打断下载循环。
         self._key_locks: dict[str, threading.Lock] = {}
@@ -514,6 +517,23 @@ class ModelStore:
                         removed += 1
                 except OSError as e:
                     logger.warning("[模型] 孤儿残留删除失败 %s: %s", stale, e)
+            # 审计优化（2026-12-29）：附属落盘 / 自定义音色合并都会写 .tmp，
+            # SIGKILL 后同样无回收点。只清 models_dir 内、import/ 之外的
+            # *.tmp（用户手动投放目录不动）。.part 是断点续传的持久化残片，
+            # **不**在这里清（M4）。
+            import_dir = getattr(self, "import_dir", None)
+            for stale in self.models_dir.rglob("*.tmp"):
+                try:
+                    if not stale.is_file():
+                        continue
+                    if stale.name.startswith("."):
+                        continue        # 状态文件 / 其他组件的隐藏 tmp 不归这里管
+                    if import_dir is not None and import_dir in stale.parents:
+                        continue
+                    stale.unlink()
+                    removed += 1
+                except OSError as e:
+                    logger.warning("[模型] 临时残留删除失败 %s: %s", stale, e)
         except OSError as e:
             logger.debug("[模型] 孤儿清扫异常（不阻断）: %s", e)
         if removed:
@@ -531,6 +551,24 @@ class ModelStore:
                 shutil.rmtree(target)
         except OSError as e:
             logger.warning("[模型] %s 旧树删除失败: %s", key, e)
+
+    def _delete_main_archive(self, entry: dict) -> None:
+        """L5（2026-12-29 审计）：主包 + 全部附属就绪后删除下载归档。
+
+        旧形只在 `_extract` 的 is_ready 分支删 tar；带 extra_files 的档
+        （Matcha 的 vocos）解包当时附属未下 ⇒ is_ready 必否、tar 保留，随后
+        `_ensure_extra_files` 补齐后没有任何删除点 ⇒ 79MB 永久留在持久卷。
+        只删 models_dir 顶层归档；import/ 是用户手动导入口，绝不触碰。
+        """
+        name = str(entry.get("tarball") or "")
+        if not name:
+            return
+        archive = self.models_dir / name
+        try:
+            if archive.parent == self.models_dir:
+                archive.unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning("[模型] 归档删除失败（不阻断）: %s", e)
 
     def ensure(self, key: str, force: bool = False) -> bool:
         """幂等确保模型就绪。同步执行（调用方放线程）。F2：per-key 锁 single-flight。
@@ -598,6 +636,8 @@ class ModelStore:
     def _ensure_extra_files(self, key: str, entry: dict) -> bool:
         extras = entry.get("extra_files") or []
         if not extras:
+            if self.is_ready(key):
+                self._delete_main_archive(entry)
             return True
         base = self._resolved_dir(key, entry)
         base.mkdir(parents=True, exist_ok=True)
@@ -633,6 +673,9 @@ class ModelStore:
                                  detail=f"附属文件 {name} 获取失败（可放 import/{name}）")
                 return False
         if self.is_ready(key):
+            # L5 收口：主包体 + 全部附属都就绪后才删主包归档。附属获取失败
+            # 会在上面的循环内早退 ⇒ 归档保留，重试不必重拉主包（既有语义）。
+            self._delete_main_archive(entry)
             self._set_status(key, state="ready", pct=100, detail="已就绪")
         return self.is_ready(key)
 
@@ -648,12 +691,17 @@ class ModelStore:
             return False
 
     def ensure_async(self, key: str, force: bool = False) -> None:
-        if (t := self._threads.get(key)) and t.is_alive():
-            return
-        t = threading.Thread(target=self.ensure, args=(key, force),
-                             name=f"model-{key}", daemon=True)
-        self._threads[key] = t
-        t.start()
+        guard = getattr(self, "_threads_guard", None)
+        if guard is None:
+            # 兼容既有测试用 `ModelStore.__new__` 构造的裸实例（无并发初始化）。
+            guard = self._threads_guard = threading.Lock()
+        with guard:
+            if (t := self._threads.get(key)) and t.is_alive():
+                return
+            t = threading.Thread(target=self.ensure, args=(key, force),
+                                 name=f"model-{key}", daemon=True)
+            self._threads[key] = t
+            t.start()
 
     def ensure_all_async(self) -> None:
         for k in self.keys():
@@ -662,7 +710,12 @@ class ModelStore:
 
     def _download_any(self, entry, dest: Path) -> bool:
         import urllib.request
+        import urllib.error
         expected = entry.get("sha256", "")
+        # M4（2026-12-29 审计）：断点续传。part 路径确定（dest + ".part"），
+        # 跨重试/换源/重启复用已有字节；旧形每次 uuid 新 part、异常即清，
+        # 慢链路永远从 0 开始（AED 838MB / 1800s 墙钟）。
+        part = Path(str(dest) + ".part")
         for url in entry.get("urls", []):
             if not url:
                 continue
@@ -673,10 +726,41 @@ class ModelStore:
                 logger.info("[模型] 下载 %s ← %s", entry["tarball"], url)
                 if self.abort.is_set():
                     return False
-                part = str(dest) + ".part." + uuid.uuid4().hex[:8]   # F2：并发唯一 .part
-                req = urllib.request.Request(url, headers={"User-Agent": "huijian-voice/1.0"})
-                with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
-                    got = 0
+                _cap = int(size * 1.5) if size else 0
+                _max = _cap or _DL_ABS_MAX_BYTES
+                try:
+                    have = part.stat().st_size if part.is_file() else 0
+                except OSError:
+                    have = 0
+                if have > _max:
+                    # 旧残片已超本包上限（lock 换包/错源）：丢弃，别拿它续传。
+                    part.unlink(missing_ok=True)
+                    have = 0
+                elif have and size and have >= int(size):
+                    # 残片已达声明体积：上次可能崩在 os.replace 前。sha 命中
+                    # 直接转正；不命中按旧包残片丢弃重下。
+                    if expected and self._sha_ok(part, expected):
+                        os.replace(part, dest)
+                        return True
+                    part.unlink(missing_ok=True)
+                    have = 0
+                headers = {"User-Agent": "huijian-voice/1.0"}
+                if have:
+                    headers["Range"] = f"bytes={have}-"
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=60) as r, open(
+                        part, "ab" if have else "wb") as f:
+                    status = getattr(r, "status", None)
+                    if status is None:
+                        status = getattr(r, "code", None)
+                    if have and status == 206:
+                        got = have                      # 206：服务器按 Range 追加
+                    else:
+                        # 200（或不带 status 的测试桩）：服务器忽略 Range/重下，
+                        # 必须从 0 重写，否则前缀+全文会拼出坏文件。
+                        f.seek(0)
+                        f.truncate(0)
+                        got = 0
                     last_pct = -1
                     # v1.1.41（ACR 下载腿复验的同类漏网）：`HTTPResponse.read(n)` 是
                     # BufferedReader 语义——**攒满 n 才返回**，滴流极慢时下面两道总时限
@@ -687,7 +771,6 @@ class ModelStore:
                     # 第四轮审计 P2（历史遗留⑥）：**字节上限**——旧形在核 sha 前
                     # 无上限落盘，错源/中间盒顶替可把 /data 写满再被拒；按 lock 声
                     # 明体积上浮 50%（缺声明时给绝对兜底）即拒。
-                    _cap = int(size * 1.5) if size else 0
                     _deadline = time.monotonic() + _DL_WALL_TIMEOUT_S
                     while True:
                         if self.abort.is_set():
@@ -700,9 +783,9 @@ class ModelStore:
                         if not chunk:
                             break
                         got += len(chunk)
-                        if got > (_cap or _DL_ABS_MAX_BYTES):
+                        if got > _max:
                             raise RuntimeError(
-                                f"下载超上限：已 {got} 字节，上限 {_cap or _DL_ABS_MAX_BYTES}")
+                                f"下载超上限：已 {got} 字节，上限 {_max}")
                         f.write(chunk)
                         if size:
                             pct = min(100, int(got / size * 100))
@@ -716,14 +799,24 @@ class ModelStore:
                             h.update(blk)
                     if h.hexdigest() != expected:
                         logger.warning("[模型] %s sha256 不符（源 %s），换源", entry["tarball"], url)
-                        Path(part).unlink(missing_ok=True)
+                        part.unlink(missing_ok=True)
                         continue
                 os.replace(part, dest)
                 return True
+            except urllib.error.HTTPError as e:
+                logger.warning("[模型] 源 %s 失败: %s", url, e)
+                if e.code == 416:
+                    # Range 不可满足（残片长度/内容与源不匹配）：丢弃断点重来。
+                    part.unlink(missing_ok=True)
+                if self.abort.is_set():
+                    return False
+                continue
             except Exception as e:
                 logger.warning("[模型] 源 %s 失败: %s", url, e)
-                for stale in dest.parent.glob(dest.name + ".part.*"):
-                    stale.unlink(missing_ok=True)
+                # 超上限是内容级错误 → 删残片；超时/连接中断等可重试错误保留
+                # `.part`，下次（同源重试/换源/重启）带 Range 续传。
+                if isinstance(e, RuntimeError):
+                    part.unlink(missing_ok=True)
                 if self.abort.is_set():
                     return False
                 continue
@@ -732,8 +825,16 @@ class ModelStore:
 
     def _extract(self, key: str, tar_path: Path, entry) -> bool:
         target = self.models_dir / key
+        staging = None
+        backup = None
         try:
-            target.mkdir(parents=True, exist_ok=True)
+            # M1（2026-12-29 审计）：旧形把新包直接 extractall 到旧树（只增/覆盖
+            # 不删），换包/换 sha 后旧包独有文件（Kokoro 的 model.int8.onnx）
+            # 残留，加载器优先选它 ⇒ 新 fp32 权重永不生效。改为解到同卷
+            # staging 树、校验通过后整树替换；失败保留/回滚旧树。
+            self.models_dir.mkdir(parents=True, exist_ok=True)
+            staging = Path(tempfile.mkdtemp(
+                prefix=f".{key}.staging-", dir=str(self.models_dir)))
             self._set_status(key, state="extracting", pct=100, detail="解包中")
             with tarfile.open(tar_path, "r:*") as tf:
                 # F2 收口：越界路径之外，symlink/hardlink/设备成员一并拒绝
@@ -745,23 +846,50 @@ class ModelStore:
                     return not (m.issym() or m.islnk() or m.isdev())
                 members = [m for m in tf.getmembers() if _safe(m)]
                 try:
-                    tf.extractall(target, members=members, filter="data")
+                    tf.extractall(staging, members=members, filter="data")
                 except TypeError:
-                    tf.extractall(target, members=members)
+                    tf.extractall(staging, members=members)
             # 全部成员解包成功后才盖章（见 model_dir_for 的原子性注释）。
             # M11：章内容升级为包身份 `tarball|sha256`（lock 当时期望值）——
             # lock 回填新 sha 后章比对失配 → 自动判不就绪重验，处置预案生效。
-            with open(target / ".extracted_ok", "w", encoding="utf-8") as mf:
+            with open(staging / ".extracted_ok", "w", encoding="utf-8") as mf:
                 mf.write(f"{entry.get('tarball', tar_path.name)}|"
                          f"{entry.get('sha256', '')}")
             # 鸡生蛋根修（2026-09-24 matcha 实锤）：此处只判**主包自带**文件
             # （required_files 剔除 extra_files 附属），齐即返回 True 交
             # _ensure_extra_files 补附属（vocos 声码器等）。此前直接 is_ready 全量
             # 判（含附属）⇒ 附属未下时恒 False ⇒ 补下永不被调用 ⇒ 永久 incomplete。
-            base = self._resolved_dir(key, entry)
+            top = entry.get("top_dir", "")
+            base = staging / top if top else staging
+            if not (base.is_dir() and self._files_ok(
+                    base, self._tarball_required(entry))):
+                base = staging
             if not self._files_ok(base, self._tarball_required(entry)):
                 self._set_status(key, state="incomplete", detail="解包后校验文件缺失")
                 return False
+            # 校验通过才动旧树：先把旧树整树挪到同卷备份，再把 staging 换名
+            # 到位；新树换名失败则回滚备份，旧树原样。成功后再删备份。
+            if target.exists():
+                backup = self.models_dir / f".{key}.old-{uuid.uuid4().hex[:8]}"
+                os.replace(target, backup)
+            try:
+                os.replace(staging, target)
+            except Exception:
+                if backup is not None and not target.exists():
+                    try:
+                        os.replace(backup, target)
+                        backup = None
+                    except OSError as e:
+                        logger.error("[模型] %s 旧树回滚失败: %s", key, e)
+                raise
+            staging = None
+            if backup is not None:
+                import shutil
+                if backup.is_dir():
+                    shutil.rmtree(backup, ignore_errors=True)
+                else:
+                    backup.unlink(missing_ok=True)
+                backup = None
             if self.is_ready(key):
                 self._set_status(key, state="ready", pct=100, detail="已就绪")
                 logger.info("[模型] %s 就绪 @ %s", key, target)
@@ -780,5 +908,18 @@ class ModelStore:
             logger.error("[模型] 解包 %s 失败: %s", key, e)
             self._set_status(key, state="failed", detail=str(e))
             return False
-
-
+        finally:
+            import shutil
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
+            if backup is not None:
+                try:
+                    if not target.exists():
+                        os.replace(backup, target)      # 提交失败：恢复旧树
+                    elif backup.is_dir():
+                        shutil.rmtree(backup, ignore_errors=True)
+                    else:
+                        backup.unlink(missing_ok=True)
+                except OSError as e:
+                    logger.error("[模型] %s 备份清理/回滚失败（旧树留在 %s）: %s",
+                                 key, backup, e)

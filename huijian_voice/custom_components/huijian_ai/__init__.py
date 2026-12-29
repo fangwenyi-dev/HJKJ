@@ -81,6 +81,12 @@ def _assist_default_data(hass: HomeAssistant) -> dict | None:
         return None
     if not host:
         return None
+    # L11（2026-12-29 深审）：urlparse().hostname 对 IPv6 字面量返回不带方括号的
+    # `2001:db8::1`；直接拼 `ws://{host}:{port}` 会得到无法解析的
+    # `ws://2001:db8::1:8000/...`（aiohttp/URL 报 ValueError），自动补建的
+    # assist 条目永久连不上。手拼 netloc 前必须补方括号（已带括号则保留）。
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
     data = {
         CONF_CONFIG_TYPE: "assist",
         CONF_MCP_ENDPOINT: None,
@@ -313,6 +319,33 @@ async def async_reload_entry(hass: HomeAssistant, entry: ESPHomeConfigEntry):
     await hass.config_entries.async_reload(entry.entry_id)
 
 
+def _has_other_loaded_entries(
+    hass: HomeAssistant, entry: ESPHomeConfigEntry
+) -> bool:
+    """是否还有别的 huijian_ai 条目处于「已加载」状态（M11）。
+
+    自动化 manager / 语音场景 manager 是**域级全局单例**，生命周期却挂在
+    每个条目的 unload 上。HA 禁用条目走 unload（不 setup、不 remove），
+    其余已加载条目不会再跑 async_setup_entry ⇒ 旧实现无条件 reset 会把
+    仍在运行的条目上的全部传感器/定时语音自动化停掉，直到 reload/重启。
+    只有最后一个 loaded 条目卸载时才允许复位全局实例。
+
+    `async_loaded_entries` 取真源（状态在 UNLOAD_IN_PROGRESS 的当前条目
+    自然不在其中）；再按 entry_id 排一次当前条目，兼容测试桩/时序差异。
+    判定本身失败时保守按「还有别的条目」处理：少 reset 一次只是让域级
+    manager 多活一会儿（下次 setup/remove 复用），误 reset 则会让仍在跑
+    的条目立刻静默停摆——后者代价大得多。
+    """
+    try:
+        loaded = hass.config_entries.async_loaded_entries(DOMAIN)
+    except Exception:  # noqa: BLE001 —— 判定失败时选破坏性更小的一侧
+        return True
+    for other in loaded:
+        if getattr(other, "entry_id", None) != getattr(entry, "entry_id", None):
+            return True
+    return False
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: ESPHomeConfigEntry) -> bool:
     """Unload an esphome config entry."""
     this_data = get_entry_data(hass, entry)
@@ -329,8 +362,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ESPHomeConfigEntry) -> 
     )
     if unload_ok:
         await cleanup_instance(entry)
-        reset_automation_globals()
-        reset_voice_scene_globals()
+        # M11（2026-12-29 深审）：域级单例只有在本条目是最后一个 loaded
+        # 条目时才复位；否则禁用/卸载任一 huijian_ai 条目会停掉其余条目的
+        # 全部语音自动化（它们不会重新 setup，监听与定时 tick 永不重挂）。
+        if not _has_other_loaded_entries(hass, entry):
+            reset_automation_globals()
+            reset_voice_scene_globals()
     return unload_ok
 
 

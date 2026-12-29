@@ -612,9 +612,15 @@ class AsrEngine:
         # = 只能发 16k——不是标错率（那是诚实的），是**没能力喂只容 8k 的电话档端点**。
         # 率==16k 时 resample 走 `src==dst` 直通支，产出与旧版逐字节一致（等价臂有钉）。
         rate = _cloud_rate(cloud)
-        pcm = (pcm_s16 if rate == const.SAMPLE_RATE
-               else audio.resample_pcm16(pcm_s16, const.SAMPLE_RATE, rate))
-        wav = audio.pcm_to_wav(pcm, rate)
+        # M5（2026-12-29 审计）：16k→8k 重采样与 WAV 打包是纯 CPU 同步活，旧形
+        # 直接跑在事件循环里（30s 音频实测 458ms、目标机 1–2s；期间所有会话/TTS
+        # 帧/超时/取消全停）。与 TTS 侧同类重采样同纪律：挪到工作线程。
+        def _pack_wav() -> bytes:
+            pcm = (pcm_s16 if rate == const.SAMPLE_RATE
+                   else audio.resample_pcm16(pcm_s16, const.SAMPLE_RATE, rate))
+            return audio.pcm_to_wav(pcm, rate)
+
+        wav = await asyncio.to_thread(_pack_wav)
         form = aiohttp.FormData()
         form.add_field("file", wav, filename="utterance.wav", content_type="audio/wav")
         form.add_field("model", str(cloud.get("model") or "whisper-1"))

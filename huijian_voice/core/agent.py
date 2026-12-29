@@ -281,10 +281,14 @@ class Agent:
         "temperature": 0.3, "stream": True, "timeout_s": 0.0, "max_tokens": 0,
     }
 
-    def __init__(self, settings, ha, executor):
+    def __init__(self, settings, ha, executor, pipeline=None):
         self.settings = settings
         self.ha = ha
         self.executor = executor
+        # M7：主程序在 Pipeline 建好后回填（main.py 的 self.agent.pipeline =
+        # self.pipeline）；构造参数留作可选，既有 Agent(settings, ha, executor)
+        # 调用方零改动。None 时 _tool 保持旧形（只走执行器层闸）。
+        self.pipeline = pipeline
         self._session: Optional[aiohttp.ClientSession] = None
         self._no_stream = False        # 平台不认 SSE 一次即 latch（本实例不再试）
         self._no_stream_profiles: set = set()   # 真 Settings 下按档案分别记忆
@@ -748,7 +752,79 @@ class Agent:
         # 拒一次——与执行侧既有红线同向（"宁可当场如实失败，绝不 area 扇出+谎报成功"），
         # 宁多拒不误执行。逐腿原话要 LLM 侧带槽位，属另一刀，不在这里夹带。
         plan = Plan(intent=name, args=args, source="llm", utterance=utterance or "")
+        # M7（2026-12-29 深审）：LLM 工具通道此前绕过流水线级目标闸——过宽
+        # （name=客厅）、点名查无（会飞的灯）、歧义都能直达 Executor.run。
+        # 有 pipeline 回指后复用它同一批评据；任一命中即如实拒给 LLM，不执行。
+        pipe = getattr(self, "pipeline", None)
+        if pipe is not None:
+            refuse = self._pipeline_target_refusal(pipe, plan)
+            if refuse:
+                return False, refuse
         return await self.executor.run(plan)
+
+    def _pipeline_target_refusal(self, pipe, plan) -> Optional[str]:
+        """M7：把流水线目标闸（过宽/点名查无/歧义）接到 LLM 工具计划上。
+
+        歧义判据借 `_ambiguity_ask` 复用（收窄证据与本地路径同源），但临时
+        origin 用后即还原，**绝不**把确认环/风险环挂进真人 origin 的状态；
+        需要用户确认的歧义分支只回拒答（LLM 通道没有可承载确认环的 origin）。
+        """
+        try:
+            over = getattr(pipe, "_overbroad_area_target", None)
+            if callable(over):
+                ob = over(plan)
+                if ob:
+                    say = getattr(pipe, "_overbroad_say", None)
+                    return (say(ob) if callable(say) else
+                            f"「{ob}」里设备不止一台，我不确定你要哪一台，这次先不动。")
+        except Exception:  # noqa: BLE001 —— 判据故障不新增哑口，交回执行层
+            logger.exception("[Agent] LLM 工具计划过宽目标闸异常")
+        try:
+            if callable(getattr(pipe, "_device_names", None)) \
+                    and callable(getattr(pipe, "_known_areas", None)) \
+                    and callable(getattr(pipe, "_real_areas", None)):
+                from .pipeline import _plan_named_absent_target
+                absent = _plan_named_absent_target(
+                    plan, pipe._device_names(), pipe._known_areas(),
+                    pipe._real_areas())
+                if absent:
+                    logger.info("[Agent] LLM 工具计划点名设备查无「%s」→ 不执行",
+                                absent)
+                    return (f"没有找到对应的设备「{absent}」，"
+                            f"换个叫法或带上房间名再试试")
+        except Exception:  # noqa: BLE001
+            logger.exception("[Agent] LLM 工具计划点名查无闸异常")
+        try:
+            amb = getattr(pipe, "_ambiguity_ask", None)
+            if callable(amb):
+                org = "__llm_tool__"
+                confirm = getattr(pipe, "_confirm", None)
+                ots = getattr(pipe, "_origin_ts", None)
+                missing = object()
+                saved = confirm.get(org, missing) if isinstance(confirm, dict) else missing
+                saved_ts = ots.get(org, missing) if isinstance(ots, dict) else missing
+                try:
+                    ask = amb(plan, org)
+                finally:
+                    if isinstance(confirm, dict):
+                        if saved is missing:
+                            confirm.pop(org, None)
+                        else:
+                            confirm[org] = saved
+                    if isinstance(ots, dict):
+                        if saved_ts is missing:
+                            ots.pop(org, None)
+                        else:
+                            ots[org] = saved_ts
+                if ask is not None:
+                    if getattr(ask, "source", "") == "clarify":
+                        return (str(getattr(ask, "text", "") or "").strip()
+                                or "有设备名字相近，请说得更具体再试一次")
+                    return ("有设备名字相近，我不能替您挑——请说得更具体"
+                            "（带上房间名或完整设备名）再试一次")
+        except Exception:  # noqa: BLE001
+            logger.exception("[Agent] LLM 工具计划歧义闸异常")
+        return None
 
 
 def _sentences(text: str) -> list[str]:

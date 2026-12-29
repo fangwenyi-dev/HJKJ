@@ -241,6 +241,7 @@
                     "allow_service_calls": "Allow the device to perform Home Assistant actions.",
                     "llm_hass_api": "Control Home Assistant",
                     "subscribe_logs": "Subscribe to logs from the device.",
+                    "to_options": "Open device settings (service calls, logs, debounce, TTS/STT entities)",
                     "to_delete": "Select scenes to delete",
                     "to_delete_auto": "Select automations to delete"
                 },
@@ -255,7 +256,19 @@
             },
             "options": {
                 "description": "Configure device options.",
-                "title": "Settings"
+                "title": "Settings",
+                "data": {
+                    "allow_service_calls": "Allow the device to perform Home Assistant actions.",
+                    "subscribe_logs": "Subscribe to logs from the device.",
+                    "debounce_minutes": "Debounce minutes",
+                    "tts_entity_id": "TTS entity",
+                    "stt_entity_id": "STT entity"
+                },
+                "data_description": {
+                    "allow_service_calls": "When enabled, the device can perform Home Assistant actions or send events. Only enable this if you trust the device.",
+                    "subscribe_logs": "When enabled, the device will send logs to Home Assistant and you can view them in the logs panel.",
+                    "debounce_minutes": "Minimum minutes between repeated triggers of the same automation (0 disables debouncing)."
+                }
             }
         }
     }

@@ -26,6 +26,14 @@ class OpusError(RuntimeError):
     pass
 
 
+class WavDecodeError(ValueError):
+    """已识别为 RIFF/WAVE 但头/数据解码失败（损坏、截断、布局非法）。
+
+    L6（2026-12-29 审计）：非 WAV 入参仍宽容按裸 PCM 透传；但 WAVE 已识别时
+    解码失败必须显式抛出，不能再把整文件（含 44B 头）当裸 PCM 返回——调用方
+    web_terminal `_decode_upload` 据此回 400。"""
+
+
 def _load_opus():
     """opuslib-next（纯 ctypes → 系统 libopus）。加载失败由调用方降级
     （TTS 不可用/STT 收不到文本）。⚠ 模块名实证为 `opuslib_next`（1.3.1），
@@ -168,7 +176,15 @@ def pcm_to_wav(pcm: bytes, rate: int = const.SAMPLE_RATE) -> bytes:
 
 
 def read_wav_pcm16(data: bytes) -> tuple[bytes, int]:
-    """WAV → (s16le mono pcm, rate)。非 WAV 入参按原始 PCM 返回（宽容）。"""
+    """WAV → (s16le mono pcm, rate)。非 WAV 入参按原始 PCM 返回（宽容）。
+
+    L6（2026-12-29 审计）：`RIFF....WAVE` 已识别但解析失败（坏头/截断/声道重排
+    不可能）抛 `WavDecodeError`，不再走旧形那条 `except Exception: return data`
+    的宽容分支（那会把含 RIFF 头的整文件当裸 PCM 喂给 ASR）。非 WAV 才宽容。"""
+    is_wav = (len(data) >= 12 and data[:4] == b"RIFF"
+              and data[8:12] == b"WAVE")
+    if not is_wav:
+        return data, const.SAMPLE_RATE
     try:
         with wave.open(io.BytesIO(data), "rb") as w:
             rate = w.getframerate()
@@ -176,6 +192,13 @@ def read_wav_pcm16(data: bytes) -> tuple[bytes, int]:
             sw = w.getsampwidth()
             ch = w.getnchannels()
             raw = w.readframes(n)
+        # 头部声明的帧必须真的读全：截断文件 wave 只静默少读（不抛），旧形随后在
+        # stereo reshape 处炸进宽泛 except → 整文件回吐。这里先做完整性闸。
+        expected = n * sw * ch
+        if len(raw) < expected:
+            raise WavDecodeError(
+                f"WAV 数据不完整（头声明 {expected} 字节，实读 {len(raw)} 字节，"
+                "文件可能被截断）")
         # v1.0.41 审查 S17-3：旧实现把所有非 16bit 一律按 int32 重排——8bit WAV
         # （长度常不 %4）与 24bit WAV（3 字节对齐）直接 ValueError 掉进 except，
         # **整个文件含 44 字节头被当裸 PCM 塞给 ASR/TTS（爆音+假识别）**；长度恰好
@@ -197,8 +220,13 @@ def read_wav_pcm16(data: bytes) -> tuple[bytes, int]:
         elif sw != 2:
             return raw, rate
         if ch == 2:
+            if len(raw) % 4:
+                raise WavDecodeError(
+                    f"WAV 立体声样本帧不完整（{len(raw)} 字节无法按 16bit×2 声道重排）")
             samples = np.frombuffer(raw, dtype=np.int16).reshape(-1, 2).mean(axis=1).astype(np.int16)
             raw = samples.tobytes()
         return raw, rate
-    except Exception:
-        return data, const.SAMPLE_RATE
+    except WavDecodeError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise WavDecodeError(f"WAV 文件损坏或无法解析: {e}") from e

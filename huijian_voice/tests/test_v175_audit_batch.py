@@ -587,8 +587,10 @@ def test_tts_failure_branch_also_keeps_the_old_engine():
 
 def test_tts_reverse_arm_restoring_the_clear_is_caught():
     body = _method_of(SRC_TTS_NC, "引擎换绑：%s → %s")
-    mut = body.replace("            self._cache.clear()",
-                       "            self._tts = None\n            self._cache.clear()", 1)
+    # M2（2026-12-29 审计）：清缓存点已从换绑前置挪到构造成功后的提交段
+    # （16 空格，位于 `if not _keep_cache:` 内）；锚点随行为迁移。
+    mut = body.replace("                self._cache.clear()",
+                       "                self._tts = None\n                self._cache.clear()", 1)
     assert mut != body, "锚点漂移＝本臂在测空气"
     assert "self._tts = None" in mut        # 缺陷形必须真能被上面那条抓到
 
@@ -704,12 +706,15 @@ def test_other_two_exits_use_the_live_ip_too():
 
 def test_models_gate_hooks_republish():
     """接线臂：地址巡检不是写了没人调——60s 保障循环里真调，且只在变了时重写事实文件。"""
-    i = SRC_MAIN_NC.find("if self.mdns.republish_if_changed():")
+    # v1.7.13：republish 内部的 Zeroconf close/register 是阻塞网络 I/O，已移入
+    # to_thread（与启动/退出同纪律）；这里同时钉住“仍在 60s 保障循环里接线”。
+    needle = "if await asyncio.to_thread(self.mdns.republish_if_changed):"
+    i = SRC_MAIN_NC.find(needle)
     assert i > 0
     assert "_write_endpoints()" in SRC_MAIN_NC[i:i + 200]
     assert "return _MODELS_CHECK_S" in SRC_MAIN_NC[i:i + 800], \
         "巡检必须挂在模型保障循环里（否则每轮都拆重建一次广播）"
-    mut = SRC_MAIN_NC.replace("if self.mdns.republish_if_changed():", "if False:", 1)
+    mut = SRC_MAIN_NC.replace(needle, "if False:", 1)
     assert mut != SRC_MAIN_NC
 
 
@@ -891,4 +896,4 @@ def test_version_bearing_sources_agree():
     man = json.loads(_raw("custom_components", "huijian_ai", "manifest.json"))
     wv = json.loads(_raw("www", "version.json"))
     assert ver == man["version"] == wv["addon_version"] == wv["integration_version"],         "面板那枚文件是两个键（addon_version/integration_version），不是 version"
-    assert ver == "1.7.12", "本批的钉与代码同批出版本号（旧号＝钉在测上一版的源码）"
+    assert ver == "1.7.13", "本批的钉与代码同批出版本号（旧号＝钉在测上一版的源码）"

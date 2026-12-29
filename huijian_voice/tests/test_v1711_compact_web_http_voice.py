@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""v1.7.11：Web 管理紧凑多列与性能、HTTP 可用网页语音回退。
+"""v1.7.11：Web 管理紧凑多列与性能；v1.7.13 起网页语音取消录音文件回退。
 
 根因回顾：
 - 引擎页单列太长：模型档案卡 1448px（ICL 660px），整页 3977px；
 - 页面卡顿：173 个 will-change 合成层、178 个持续动画、39 个 backdrop-filter；
-- HTTP（非安全上下文）浏览器不提供麦克风 API，HA App 原生 Assist 在部分
-  Android + HTTP 连接下也会失败；网页语音必须改成“系统录音机 → 本地转 WAV →
-  同一 /api/voice/web/stt → turn”的可落地路径。
+- 用户裁定：网页语音不要录音文件/系统录音机回退。HTTPS 下按住说话、松手
+  自动识别并发送；HTTP（非安全上下文）下浏览器不开放麦克风，页面只明确提示
+  需要 HTTPS，并引导使用官方 App 原生 Assist 或键盘输入。
 """
 import re
 from pathlib import Path
@@ -86,40 +86,42 @@ def test_header_overview_and_voice_tab_keep_both_voice_paths():
     assert "不需要 HTTPS" in html
 
 
-def test_web_voice_has_system_recorder_http_fallback_and_no_https_requirement():
+def test_web_voice_removed_system_recorder_and_shows_https_guidance_on_http():
     html = _read("assistant.html")
     js = _read("js", "assistant.js")
     css = _read("css", "assistant.css")
-    assert 'id="httpRecorderNotice"' in html
-    assert "当前是 HTTP 地址，浏览器不开放直接麦克风" in html
-    assert "无需 HTTPS" in html
-    assert "系统录音机" in html
-    rec = re.search(r'<input[^>]*id="systemRecorderInput"[^>]*>', html)
-    assert rec and "file" in rec.group(0) and "audio/*" in rec.group(0) and "capture" in rec.group(0)
+    assert 'id="micHttpsNotice"' in html
+    assert "当前不是 HTTPS：网页内无法使用麦克风" in html
+    assert "系统录音机" not in html and "仅作备选" not in html
+    assert not re.search(r'<input[^>]*id="systemRecorderInput"[^>]*>', html)
+    assert not re.search(r'<input[^>]*type=["\']file["\'][^>]*>', html)
+    assert " capture" not in html
     assert "function canUseDirectMic()" in js
     assert "window.isSecureContext === false" in js
-    assert "state.httpRecorder = !FILE_MODE && !canUseDirectMic();" in js
-    assert "dom.holdMic.addEventListener('click', openRecorderPicker);" in js
-    assert "function openRecorderPicker()" in js
-    assert "dom.systemRecorderInput.click();" in js
-    assert "function decodeAudioFile(file)" in js
-    assert "decodeCtx.decodeAudioData" in js
-    assert "OfflineAudioContext" in js
-    assert "TARGET_SAMPLE_RATE = 16000" in js
-    assert "encodeWav([rendered.getChannelData(0)], TARGET_SAMPLE_RATE)" in js
-    assert "function onSystemRecorderChange()" in js
-    assert "handleRecordedFile(file)" in js
-    assert "function recordedFileErrorMessage(error)" in js
-    assert "WAV/M4A" in js
-    assert "await uploadRecording(wavBlob, epoch, controller)" in js
-    assert ".recorder-fallback" in css
-    assert ".hold-key.fallback-recorder" in css
+    assert "state.micUnsupported = !canUseDirectMic();" in js
+    assert "dom.holdMic.addEventListener('click', onHoldClick);" in js
+    assert "function onHoldClick()" in js
+    assert "function showMicGuidance()" in js
+    assert "网页麦克风需要 HTTPS" in js
+    assert "原生 Assist" in js and "键盘" in js
+    # 录音文件回退的整条链路（文件选择/解码/上传）不得回潮。
+    for gone in (
+        "openRecorderPicker", "decodeAudioFile", "handleRecordedFile",
+        "onSystemRecorderChange", "recordedFileErrorMessage",
+        "systemRecorderInput", "httpRecorderNotice", "OfflineAudioContext",
+        "decodeAudioData", "TARGET_SAMPLE_RATE", "await uploadRecording(wavBlob, epoch, controller)",
+    ):
+        assert gone not in js, f"录音文件回退残留：{gone}"
+    assert ".mic-notice" in css
+    assert ".hold-key.mic-unsupported" in css
+    assert ".recorder-fallback" not in css
+    assert ".hold-key.fallback-recorder" not in css
 
 
 def test_web_voice_sends_recognized_text_immediately_and_keeps_risky_confirm():
     js = _read("js", "assistant.js")
     assert "if (!submitTurn(text, { origin: 'voice' })) showRecognition(text);" in js
     assert "高风险动作的确认环在服务端/任务卡里" in js
-    assert "松开后直接识别并发送" in js
+    assert "松开后自动识别并发送" in js
     html = _read("assistant.html")
-    assert "识别后直接发送；开窗、解锁等高风险动作仍会先请你确认" in html
+    assert "原始音频仅用于本次识别，不保存。高风险动作仍会先请你确认。" in html

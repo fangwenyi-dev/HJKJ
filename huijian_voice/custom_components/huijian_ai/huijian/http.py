@@ -18,6 +18,21 @@ from . import deliver_setup_data, is_pending_setup_uuid, take_pending_setup_uuid
 _LOGGER = logging.getLogger(__name__)
 
 
+def _redact_setup_uuid(uuid) -> str:
+    """L13（2026-12-29 深审）：配网一次性 uuid 是 capability，日志只留不可逆引用。
+
+    uuid 是 `/api/huijian-ai/setup/qrcode` 的唯一门槛（待处理登记表），
+    明文进 HA 日志（waiting / invalid signature / timeout）等于把 5 分钟配对
+    窗口的抢注钥匙交给任何能读日志的人。格式与仓内其它凭据脱敏一致：
+    哈希前缀 + 长度，可关联同一次流程的日志，但不可反推 uuid。
+    """
+    s = str(uuid or "")
+    if not s:
+        return "<empty>"
+    digest = hashlib.sha256(s.encode("utf-8")).hexdigest()
+    return f"{digest[:8]}***len={len(s)}"
+
+
 async def async_setup_https(hass: HomeAssistant):
     this_data = hass.data.setdefault(DOMAIN, {})
     if this_data.get("https_setup"):
@@ -33,6 +48,33 @@ async def async_setup_https(hass: HomeAssistant):
 
 class HuijianHttpView(HomeAssistantView):
     requires_auth = False
+
+    @staticmethod
+    def _is_admin_request(request) -> bool:
+        """M12（2026-12-29 深审）：配置级/固件级端点要求 HA 管理员。
+
+        `requires_auth = True` 只证明「已认证」，不代表管理员——任意普通 HA
+        用户都能建长期访问令牌。生产路径（aiohttp Request，必有 `.get`）缺
+        hass_user 时按非管理员 fail-closed；没有映射接口的极简测试桩维持旧
+        行为（放行），避免为了测旧逻辑而改一圈既有测试。hass_user 既支持
+        HA User 对象也支持测试里的 dict。放在视图基类上而非模块级函数：
+        本仓大量单测按 AST 只摘视图类执行，类内自带判据才不会因缺全局名
+        而使管理员端点单测集体 NameError。
+        """
+        getter = getattr(request, "get", None)
+        if not callable(getter):
+            return True  # 极简测试桩：无 hass_user 可判，认证闸仍由 requires_auth 承担
+        try:
+            user = getter("hass_user")
+        except Exception:  # noqa: BLE001 —— 映射读取异常按非管理员处理
+            return False
+        if user is None:
+            user = getattr(request, "hass_user", None)
+        if user is None:
+            return False
+        if isinstance(user, dict):
+            return bool(user.get("is_admin", False))
+        return bool(getattr(user, "is_admin", False))
 
     async def check_sign(self, request: web.Request, speak_id=None):
         hass = request.app[KEY_HASS]
@@ -103,7 +145,10 @@ class HuijianSetupView(HuijianHttpView):
                 hashlib.sha256,
             ).hexdigest()
             if auth_header != expected_sign:
-                _LOGGER.warning("Setup request with invalid signature for uuid=%s", uuid)
+                _LOGGER.warning(
+                    "Setup request with invalid signature for uuid=%s",
+                    _redact_setup_uuid(uuid),
+                )
                 return self.json_message("invalid signature", 401)
 
         # 2026-10-08 P2：这是 setup_data 进 INFO 日志的**最后一个未脱敏入库口**——
@@ -142,13 +187,17 @@ class HuijianSetupView(HuijianHttpView):
 class HuijianRemoveView(HuijianHttpView):
     # 第四轮审计 P1：解绑是破坏性写，而本口此前匿名 + 签名密钥只是设备 MAC
     # （BLE 广播明文，非秘密）⇒ 局域网内知 speak_id+mac 者可解绑卫星。
-    # 与同文件 satellites/ota/continuous 同口径加 HA 令牌闸；签名校验保留
-    # （双闸：令牌 + 签名，签名算法不删以免动跨端契约）。
+    # 与同文件 satellites/ota/continuous 同口径加 HA 令牌 + 管理员闸
+    # （M12）；签名校验保留（双闸：令牌 + 签名，签名算法不删以免动跨端契约）。
     requires_auth = True
     url = "/api/huijian-ai/remove"
     name = "api:huijian-ai:remove"
 
     async def delete(self, request: web.Request):
+        if not self._is_admin_request(request):
+            return self.json(
+                {"success": False, "error": "需要 Home Assistant 管理员权限"}, 403
+            )
         hass = request.app[KEY_HASS]
         if not (speak_id := request.query.get("speak_id")):
             return self.json_message("speak_id missing", 400)
@@ -173,8 +222,8 @@ class HuijianSatellitesView(HuijianHttpView):
     固件 Phase 1 落地后自动点亮，面板据此在「近场代发」与「远程下发」两态间切换，
     无需再改集成）。
 
-    安全：requires_auth=True——含内网拓扑；加载项 ha_client 已持 HA 长期令牌，
-    经 rest_get 调用（同 /api/huijian-ai/manage 系列数据面口径）。
+    安全：requires_auth=True + 管理员校验（M12）——含内网拓扑；加载项
+    ha_client 已持 HA 长期令牌，经 rest_get 调用（同 manage 系列数据面口径）。
     """
 
     requires_auth = True
@@ -182,6 +231,10 @@ class HuijianSatellitesView(HuijianHttpView):
     name = "api:huijian-ai:satellites"
 
     async def get(self, request: web.Request):
+        if not self._is_admin_request(request):
+            return self.json(
+                {"success": False, "error": "需要 Home Assistant 管理员权限"}, 403
+            )
         hass = request.app[KEY_HASS]
         domain_data = hass.data.setdefault(DOMAIN, {})
         sid_ledger = domain_data.get("satellite_ledger_by_speakid", {})
@@ -273,11 +326,15 @@ class HuijianSatelliteOtaView(HuijianHttpView):
 
     url = "/api/huijian-ai/satellites/ota"
     name = "api:huijian-ai:satellites-ota"
-    # 写命令通道（向设备下发固件 URL）：同卫星台账面口径必须 HA 令牌——
-    # 匿名 POST 能把任意 URL 喷向在线卫星，设备白名单闸只限网段不限意图。
+    # 写命令通道（向设备下发固件 URL）：同卫星台账面口径必须 HA 令牌 + 管理员
+    # ——匿名 POST 能把任意 URL 喷向在线卫星，设备白名单闸只限网段不限意图。
     requires_auth = True
 
     async def post(self, request: web.Request):
+        if not self._is_admin_request(request):
+            return self.json(
+                {"success": False, "error": "需要 Home Assistant 管理员权限"}, 403
+            )
         hass = request.app[KEY_HASS]
         try:
             body = await request.json() or {}
@@ -399,6 +456,10 @@ class HuijianSatelliteContinuousView(HuijianHttpView):
     requires_auth = True
 
     async def post(self, request: web.Request):
+        if not self._is_admin_request(request):
+            return self.json(
+                {"success": False, "error": "需要 Home Assistant 管理员权限"}, 403
+            )
         hass = request.app[KEY_HASS]
         try:
             body = await request.json() or {}

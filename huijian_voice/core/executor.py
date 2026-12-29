@@ -1400,9 +1400,18 @@ class Executor:
         # 首腿是慧尖意图（窗户恒让字面表胜）、次腿就让给了 klar，两腿的参数形制
         # 天然不同。整链只认 plan.source（＝首分句来源）会把次腿的 Klar 直调权
         # 一并没收（2026-09-27 办公 .91 实锤 D6，见 _klar_direct 的取值处）。
+        _extra = getattr(plan, "extra_steps", None) or []
+        _plan_flags = getattr(plan, "flags", None) or ()
         steps = [(plan.intent, plan.args, plan.source)] + [
             (st.get("name"), st.get("args") or {}, st.get("source") or plan.source)
-            for st in (getattr(plan, "extra_steps", None) or [])]
+            for st in _extra]
+        # H2（2026-12-29 深审）：旗标按**当前步**取——首步＝plan.flags，后续步＝
+        # 该 step 自己的 flags（_chain_decide 逐腿搬运）。老调用方构造的
+        # extra_steps 不带 flags 键时回落 plan.flags，逐字保持旧行为。
+        step_flags = [_plan_flags]
+        for st in _extra:
+            sf = st.get("flags", _plan_flags) if isinstance(st, dict) else _plan_flags
+            step_flags.append(_plan_flags if sf is None else sf)
         self.last_run = {"steps": len(steps), "applied": 0, "indeterminate": False}
         self._repointed = []                 # 本轮的"代打"留痕按轮复位（见 _named）
         _REPOINTED.set([])                   # 第四轮审计 P1：任务隔离桶（并发会话不串）
@@ -1415,6 +1424,7 @@ class Executor:
         anon_missing = 0                     # entity_id 形分句查无此台（E1，无名可点）
         skip_note = ""                       # 区域批量"没碰到的台"如实注（v1.2.10）
         for idx, (name, args, src) in enumerate(steps):
+            flags = step_flags[idx] if idx < len(step_flags) else _plan_flags
             # v1.1.21：本步用**副本**——改指（_repoint_offline_twin）会就地写 args，
             # 旧实现把调用方 plan.args/extra_steps 里的同一份引用改掉（同轮二次 run
             # 会静默对改指后的目标执行、且丢"已改指"留痕）
@@ -1536,7 +1546,7 @@ class Executor:
                 # tests/test_chain_leg_channel.py::test_llm_channel_does_not_gain_direct_call
                 # 与 tests/test_klar_nlu.py::test_non_klar_source_never_direct）。
                 direct = None
-                if src == "klar" or FLAG_CTX_RELAY in (getattr(plan, "flags", None) or ()):
+                if src == "klar" or FLAG_CTX_RELAY in (flags or ()):
                     direct = self._klar_direct(name, args)
                 if direct is not None:
                     domain, service, data = direct
@@ -1592,7 +1602,7 @@ class Executor:
             # v1.2.10「(区域)所有设备」：只数**没碰**的台数，成功支与后继腿早退支
             # 共用同一条注（走 _accum_notes），不得因后面一腿被闸拦下而蒸发。
             if not skip_note and _area_bulk_slot(args) and \
-                    _bulk_all_devices_slot(args, getattr(plan, "flags", ())):
+                    _bulk_all_devices_slot(args, flags):
                 # 旗标优先（B2）：旗标传不到（链里次腿不带 flags、旧回放）时
                 # `_bulk_all_devices_slot` 内部退回集合+空名判据，逐字等于旧形。
                 skip_note = await self._bulk_skipped_note(args, result)
@@ -1739,7 +1749,16 @@ class Executor:
         # 台数都是真话，但"其余没动"必须说出来，不能让用户以为整批都办了。
         # 方向安全性：只加限定语，**不改执行面、不拒答**——拒答那版已被证伪（会误杀
         # 「关闭展厅所有窗帘」这类合法具名类别批量，见台账二十四节）。
-        reply = self._scope_underdelivered(reply, plan, results)
+        # 整句口径限定语按**所有步**的旗标判：FLAG_AREA_BULK 可能只在链中某条
+        # 后腿（旧形只读顶层 plan.flags ＝ 只看首腿）。
+        _scope_flags: set = set()
+        for _sf in step_flags:
+            try:
+                _scope_flags.update(_sf or ())
+            except TypeError:
+                pass
+        reply = self._scope_underdelivered(reply, plan, results,
+                                           flags=_scope_flags)
         self.last_run = {"steps": len(steps), "applied": len(steps),
                          "indeterminate": False}
         logger.info("[执行] %s %s%s → 成功 | %s", plan.intent, plan.args, tag, reply)
@@ -2338,7 +2357,8 @@ class Executor:
     # 硬说用户"要的是全部"，那是**新的不实陈述**。复核推翻的第一版正是栽在这类宽判据上。
     _SCOPE_WORDS_RE = re.compile(r"所有|全部|全都|统统|每个|各个|全屋|整屋|一率")
 
-    def _scope_underdelivered(self, reply: str, plan: Plan, results=None) -> str:
+    def _scope_underdelivered(self, reply: str, plan: Plan, results=None,
+                              flags=None) -> str:
         """说的是"全部"、执行的却是点形（没按区域/全屋扇出）⇒ 在句尾加一句如实限定。
 
         还要**把真办成的台补回播报**：P1 把 klar 那句按原话拼的话术置空后，回执派生路径
@@ -2352,8 +2372,10 @@ class Executor:
             utt = plan.utterance or ""
             if not self._SCOPE_WORDS_RE.search(utt):
                 return reply
+            _flags = (flags if flags is not None
+                      else (getattr(plan, "flags", None) or ()))
             if getattr(plan, "whole_house", False) or \
-                    FLAG_AREA_BULK in (getattr(plan, "flags", None) or ()):
+                    FLAG_AREA_BULK in (_flags or ()):
                 return reply          # 确实按集合扇出过，无须限定
             text = reply or ""
             if any(k in text for k in ("没能确定", "没动", "没成功", "离线",

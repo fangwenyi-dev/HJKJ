@@ -44,8 +44,14 @@ class Publisher:
         self._zco = None
         self._info = None
         self._ip = None
+        # L9（2026-12-29 深审）：`_zco is None` 同时表示「从未尝试启动」与
+        # 「尝试过但失败/已拆」。未尝试必须保持 inert（不能凭空实例凭空
+        # 建广播），尝试失败则要在后续巡检里限频重试，否则开机网络未就绪/
+        # Zeroconf 构造或 register 冲突后 mDNS 永久失效到加载项重启。
+        self._started_once = False
 
     def start(self) -> None:
+        self._started_once = True
         try:
             from zeroconf import ServiceInfo, Zeroconf
             ip = local_ip()
@@ -86,9 +92,23 @@ class Publisher:
         刻意走"拆掉再注册"而不是 `update_service`：属性只读的坑（见上方 v1.1.27 注）
         说明这个封装里"看起来能热更"的路都不生效，重注册是唯一被实测能走通的一条。
         失败只留痕——广播坏了不该把 HTTP/WS 本身带下水。
+
+        L9（2026-12-29 深审）：首次启动失败后这里曾直接 `return False`，
+        全仓又只有启动时那一处 `start()` ⇒ 一次失败就永久静默。现区分：
+          · 从未尝试（`_started_once=False`）→ 保持 inert；
+          · 尝试过但当前无注册实例 → 每次调用最多重试一次 `start()`，
+            且仅当 `lan_ip()` 可用（拿不到可路由地址时重试没有意义）；
+          · 已注册 → 维持原地址变化才 close+start 的语义。
+        阻塞 I/O 的 off-loop 由调用方（main.py 的 60s 巡检）用
+        `asyncio.to_thread` 保证。
         """
         if self._zco is None or self._info is None:
-            return False
+            if not self._started_once:
+                return False
+            if not lan_ip():
+                return False
+            self.start()   # 失败启动的补偿重试：一次 republish 最多一次
+            return self._zco is not None and self._info is not None
         now = lan_ip()
         if not now or now == self._ip:
             return False
