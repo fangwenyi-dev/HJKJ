@@ -58,7 +58,8 @@ html[data-theme="dark"] {
     --sea-text: #dce9fa;
     --sea-text2: #b4c9e6;
     --sea-muted: #8aa6c9;
-    --sea-faint: #5d7a9f;
+    /* 3.0.2 P-1：微标注在深海玻璃上需 ≥4.5:1（10px 小字），原 #5d7a9f 实测≈4.49 */
+    --sea-faint: #6b88ad;
     --sea-line: rgba(126, 182, 255, .18);
     --sea-line-strong: rgba(142, 199, 255, .36);
     --sea-pill: rgba(15, 36, 72, .42);
@@ -448,13 +449,14 @@ html[data-theme="dark"] #homePanel .room-grid .device-item:not(.ha-device) .posi
 
 /* 其它 HA 设备（bento）也换成同一块舷窗玻璃 */
 html[data-theme="dark"] #homePanel .room-grid .ha-device.bento-card {
-    background: var(--sea-card); border-color: var(--sea-line); box-shadow: var(--sea-card-shadow);
+    /* 3.0.2 P-6：右上角光晕从 ::after（150px 圆、伸出卡外撑出不可见滚动区）
+     * 改为背景最底层——背景不参与 scrollable overflow，层序与原 z:-1 透玻璃一致。
+     * 圆心/半径与原伪元素盒逐像素等价：center=(100%-39px, 25px)、r=106px。 */
+    background-image: var(--sea-card),
+        radial-gradient(circle 106px at calc(100% - 39px) 25px, rgba(var(--accent-rgb), .16), transparent 64%);
+    background-repeat: no-repeat;
+    border-color: var(--sea-line); box-shadow: var(--sea-card-shadow);
     -webkit-backdrop-filter: none; backdrop-filter: none;
-}
-html[data-theme="dark"] #homePanel .room-grid .ha-device.bento-card::after {
-    content: ""; position: absolute; pointer-events: none; z-index: -1;
-    right: -36px; top: -50px; width: 150px; height: 150px; border-radius: 50%;
-    background: radial-gradient(circle, rgba(var(--accent-rgb), .16), transparent 64%);
 }
 html[data-theme="dark"] #homePanel .room-grid .ha-device.bento-card.is-on {
     border-color: rgba(var(--accent-rgb), .34);
@@ -595,7 +597,9 @@ html[data-theme="light"] {
     --sea-text: #1b344c;
     --sea-text2: #3c576f;
     --sea-muted: #506b84;
-    --sea-faint: #657f98;
+    /* 3.0.2 P-1：晨海浅色玻璃上原 faint≈3.8:1，整档下移保 WCAG 且层级不变 */
+    --sea-muted: #405c78;
+    --sea-faint: #4f6e8d;
     --sea-line: rgba(22, 84, 136, .14);
     --sea-line-strong: rgba(17, 86, 142, .28);
     --sea-pill: rgba(255, 255, 255, .56);
@@ -671,6 +675,8 @@ html[data-theme="light"] .page > .header h1 {
     text-shadow: 0 0 22px rgba(76, 160, 224, .16);
 }
 html[data-theme="light"] .page > .header .ver { color: var(--star-cyan); opacity: .82; letter-spacing: .04em; }
+/* 3.0.2 P-1：9px 版本号不再叠 opacity（实测 4.26:1），改用更深的 accent 实色 */
+html[data-theme="light"] .page > .header .ver { color: var(--sea-accent); opacity: 1; }
 html[data-theme="light"] .page > .header .icon-btn,
 html[data-theme="light"] .theme-switch,
 html[data-theme="light"] #gwOverviewBtn {
@@ -914,13 +920,12 @@ html[data-theme="light"] #homePanel .room-grid .device-item:not(.ha-device) .pos
 
 /* 其它 HA 设备：同一套天空玻璃 */
 html[data-theme="light"] #homePanel .room-grid .ha-device.bento-card {
-    background: var(--sea-card); border-color: var(--sea-line); box-shadow: var(--sea-card-shadow);
+    /* 3.0.2 P-6：同深色档，光晕改背景最底层（见上方注释） */
+    background-image: var(--sea-card),
+        radial-gradient(circle 106px at calc(100% - 39px) 25px, rgba(var(--accent-rgb), .14), transparent 64%);
+    background-repeat: no-repeat;
+    border-color: var(--sea-line); box-shadow: var(--sea-card-shadow);
     -webkit-backdrop-filter: none; backdrop-filter: none;
-}
-html[data-theme="light"] #homePanel .room-grid .ha-device.bento-card::after {
-    content: ""; position: absolute; pointer-events: none; z-index: -1;
-    right: -36px; top: -50px; width: 150px; height: 150px; border-radius: 50%;
-    background: radial-gradient(circle, rgba(var(--accent-rgb), .14), transparent 64%);
 }
 html[data-theme="light"] #homePanel .room-grid .ha-device.bento-card.is-on {
     border-color: rgba(var(--accent-rgb), .28);

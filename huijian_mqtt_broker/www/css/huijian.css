@@ -1111,6 +1111,8 @@ body.sheet-locked { overflow: hidden; }
  * accessibility.md › Mobility（触控目标）。
  * 只覆盖视觉；所有 JS id / onclick / 命令值保持不变。
  * ===================================================================== */
+/* 3.0.2 B-2：按钮文案 span——点击命中归按钮本体，文案不拦截指针 */
+.btn-label { pointer-events: none; }
 .sr-only {
     position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px;
     overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
@@ -1679,8 +1681,8 @@ body.sheet-locked { overflow: hidden; }
    故连一次性入场（fadeUp/slideUp/sheetUp）与 spinner 也须收敛，否则计数非 0。
    星空/行星/流星/星云/logo 呼吸/在线点涟漪/状态呼吸的**声明仍逐字保留**
    （starsky 等回归钉的是 CSS 文本，不是运行时），只是运行时静止＝「静态星空」。
-   交互反馈不受影响：hover/按压走 transition + transform（非 animation），照常。
-   海面流场由 sea-bg.js canvas 一次绘制（无 rAF），不在此列。 */
+    交互反馈不受影响：hover/按压走 transition + transform（非 animation），照常。
+    （3.0.2 B-4：海面流场 sea-bg.js 已随 dir-12 定案废弃删除，不在此列。） */
 *,
 *::before,
 *::after {
@@ -1860,38 +1862,8 @@ body.tab-weapp #homePanel {
  * onclick / 命令值 / 控件结构契约不变，只覆盖视觉与新增装饰/签名视觉。
  * ===================================================================== */
 
-/* ── 海面背景层（z0 装饰，内容 .page z1 在其上）── */
-.sea-bg {
-    position: fixed; inset: 0; z-index: 0;
-    pointer-events: none; overflow: hidden;
-}
-/* 地平线落在视口 58%（dir-4）；海面 canvas 铺满其下 42% */
-.sea-canvas {
-    position: absolute; left: 0; right: 0; top: 58%; bottom: 0;
-    width: 100%; height: 42%; display: block;
-}
-.sea-horizon {
-    position: absolute; left: 0; right: 0; top: 58%; height: 1px;
-    background: linear-gradient(90deg, transparent, rgba(125, 211, 252, .5) 16%, rgba(125, 211, 252, .5) 84%, transparent);
-}
-.sea-horizon::after {
-    content: ''; position: absolute; left: 0; right: 0; top: -13px; height: 13px;
-    background: linear-gradient(180deg, transparent, rgba(56, 189, 248, .09));
-}
-/* 月光路（dir-4 签名构图）：地平线向海面展开的静态光柱，英雄数字悬于其尽头。
-   纯静态渐变 + clip-path，无动画；filter 一次性绘制缓存，非 backdrop-filter。 */
-.sea-moonpath {
-    position: absolute; top: 58%; bottom: 0; left: 25%; width: 200px;
-    transform: translateX(-50%);
-    background: linear-gradient(180deg, rgba(125, 211, 252, .16), rgba(125, 211, 252, .04) 55%, transparent);
-    clip-path: polygon(40% 0, 60% 0, 84% 100%, 16% 100%);
-    filter: blur(2px);
-}
-@media (max-width: 640px) {
-    .sea-canvas { top: 56%; height: 44%; }
-    .sea-horizon { top: 56%; }
-    .sea-moonpath { top: 56%; left: 50%; width: 140px; }
-}
+/* 3.0.2 B-4：海面背景层（.sea-bg/.sea-canvas/.sea-horizon/.sea-moonpath）与
+   sea-bg.js 同批删除——dir-12 已定案去海面，二者均为无引用孤儿代码。 */
 
 /* ── 设备卡浮标化：状态发光（开=青色流光晕 / 关=深蓝静点 / 动作=琥珀 / 锁=琥珀）──
    data-devstate 由 loadDeviceState 写在卡根，判据与状态点同源（不另算一套）。

@@ -1,5 +1,5 @@
 /* ==========================================================================
- * 慧尖网关 Web UI · 星辰大海（v3.0.1）
+ * 慧尖网关 Web UI · 星辰大海（v3.0.2）
  * 首页／平台页的最终版式：
  *   1) 平台页签用短名：设备总览 / 华为Beta / 涂鸦Beta / AppleBeta / vivoBeta / 小程序；
  *      手机六枚页签同一行。
@@ -74,7 +74,8 @@ html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .win-frame {
 html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .win-sash { border-width: 3px; }
 html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-hero-read {
     display: flex !important; align-items: baseline !important; gap: 3px !important;
-    flex: 1 1 auto; width: auto; min-width: 0; align-self: center;
+    /* 3.0.2 P-3：读数行按内容收拢，不再拉伸把「位置」推到卡缘留下空腔 */
+    flex: 0 1 auto; width: auto; min-width: 0; align-self: center;
 }
 html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-position-num {
     grid-column: auto !important; grid-row: auto !important;
@@ -89,6 +90,10 @@ html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-positio
     grid-column: auto !important; grid-row: auto !important; margin: 0 0 0 auto;
     font-family: var(--sea-ui); font-size: 10px; font-weight: 500; line-height: 1.2;
     letter-spacing: .04em; color: var(--sea-faint); text-align: right;
+}
+/* 3.0.2 P-3：「位置」紧跟单位（同排定案不变），消除大读数与标注之间的空腔 */
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-position-cap {
+    margin: 0 0 0 6px;
 }
 html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) [data-devstate="closed"] .dev-position-num { color: var(--sea-muted); }
 html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) [data-devstate="moving"] .dev-position-num { color: var(--sea-brass); }
@@ -131,20 +136,23 @@ html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn {
 html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn:hover {
     color: var(--sea-ink); background: var(--sea-pill-strong); border-color: var(--sea-line-strong);
 }
-html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.primary {
+/* 3.0.2 B-1：信号色三档只写深色档。此前用 html[data-theme]（不分明暗）+ 硬编码
+ * 深色渐变，在本文件（后加载）覆盖了 starsea.css 的浅色暖珊瑚/冰蓝规则，
+ * 晨海下关闭/内倒看起来像禁用。浅色档交回 starsea.css:877-899。 */
+html[data-theme="dark"] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.primary {
     color: #04202e; border-color: rgba(173, 238, 255, .65);
     background: linear-gradient(180deg, #a8efff 0%, #4bb8ff 100%);
     box-shadow: 0 6px 24px -10px rgba(70, 180, 255, .85), inset 0 1px 0 rgba(255, 255, 255, .55);
 }
-html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.primary:hover {
+html[data-theme="dark"] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.primary:hover {
     color: #011722; background: linear-gradient(180deg, #c1f5ff 0%, #65c8ff 100%);
     border-color: rgba(194, 246, 255, .8);
 }
-html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.danger {
+html[data-theme="dark"] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.danger {
     color: var(--star-rose, #ff9d88); border-color: rgba(255, 155, 135, .25);
     background: linear-gradient(180deg, rgba(90, 39, 42, .28), rgba(30, 17, 35, .40));
 }
-html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.tilt {
+html[data-theme="dark"] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.tilt {
     color: var(--star-cyan, #7fe9ff); border-color: rgba(124, 208, 255, .26);
     background: linear-gradient(180deg, rgba(30, 70, 126, .36), rgba(7, 23, 48, .42));
 }
@@ -591,5 +599,46 @@ html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn .c
     }
     html[data-theme] .page > .header .theme-option {
         width: 30px; height: 30px;
+    }
+}
+
+/* ==========================================================================
+ * 3.0.2 补丁（复核 2026-12-31）· 命中区 / 场景孤行 / 读数空腔
+ * P-2：视觉尺寸是用户定案不动，用透明伪元素把命中区扩到接近 44px；
+ *      横向只扩 2px，避免齿轮/改名两钮命中区互相重叠抢点击。
+ * P-4：桌面 ≥1180px 且第 4 张场景可见时四等分，消除孤行；≤3 张保持三等分定案。
+ * ========================================================================== */
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-actions .btn-icon {
+    position: relative;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-actions .btn-icon::after {
+    content: ""; position: absolute; inset: -8px -2px;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-hint {
+    position: relative;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-hint::after {
+    content: ""; position: absolute; inset: -4px 0;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .room-chip {
+    position: relative;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .room-chip::after {
+    content: ""; position: absolute; inset: -4px -2px;
+}
+@media (max-width: 640px) {
+    /* 滑杆轨道视觉高度不变（8px），只把 input 命中高度 22→28 */
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .position-slider {
+        height: 28px; padding: 10px 0;
+    }
+}
+@media (max-width: 340px) {
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .position-slider {
+        height: 26px; padding: 9px 0;
+    }
+}
+@media (min-width: 1180px) {
+    html[data-theme] #sceneRow:has(> .scene-card:nth-child(4):not([hidden])) {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
     }
 }

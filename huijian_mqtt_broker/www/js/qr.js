@@ -70,11 +70,17 @@
             var c = text.charCodeAt(i)
             if (c < 0x80) out.push(c)
             else if (c < 0x800) { out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f)) }
-            else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
-                var c2 = text.charCodeAt(++i)
-                var cp = 0x10000 + ((c - 0xd800) << 10) + (c2 - 0xdc00)
-                out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f))
-            } else { out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f)) }
+            else if (c >= 0xd800 && c <= 0xdbff) {
+                // 3.0.2 B-5：仅当后随低代理才合成码点；不成对代理按 WHATWG
+                // 输出 U+FFFD 且不吞下一字符（旧实现无条件消费并按合法对计算）
+                var c2 = i + 1 < text.length ? text.charCodeAt(i + 1) : 0
+                if (c2 >= 0xdc00 && c2 <= 0xdfff) {
+                    i++
+                    var cp = 0x10000 + ((c - 0xd800) << 10) + (c2 - 0xdc00)
+                    out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f))
+                } else { out.push(0xef, 0xbf, 0xbd) }
+            } else if (c >= 0xdc00 && c <= 0xdfff) { out.push(0xef, 0xbf, 0xbd) }
+            else { out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f)) }
         }
         return out
     }

@@ -3,6 +3,21 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [3.0.2] - 2026-12-31 · 复核驱动根因修复（浅色信号色 · 复制图标 · 版本转义 · 命中区 · 对比度 · 光晕溢出 · 死代码）
+
+- **B-1 浅色信号色回归修复**：`starsea-views.css` 的 `.ctrl-btn.primary/.danger/.tilt`（含 hover）由 `html[data-theme]`（不分明暗）收为 `html[data-theme="dark"]`。此前后加载的深色硬编码渐变覆盖了 `starsea.css` 的晨海暖珊瑚/冰蓝规则，浅色下关闭/内倒钮看起来像禁用；现浅色档交回 starsea.css，深色观感不变。
+- **B-2 复制绑定码图标不再丢失**：`#copyCodeBtn` 文案包入 `<span class="btn-label">`，`copyBindCode` 只更新该 span（审计 Q-04 同族漏网修复），SVG 图标与命中区保持不变。
+- **B-3 版本转义与校验**：更新卡三处 `CURRENT_VERSION` 裸拼 innerHTML 统一 `escapeHtml`；`/api/version` 采纳前过 `/^\d+(\.\d+)+$/` 闸（畸形回包不再注入 HTML / 不再让版本比较出 NaN 误亮徽章）；`haClimateDial` 目标温度同批转义。
+- **B-4 死代码清理**：删除无引用的 `js/sea-bg.js` 与孤儿 CSS `.sea-bg/.sea-canvas/.sea-horizon/.sea-moonpath`（dir-12 已定案去海面）。
+- **B-5 qr.js 代理对边界**：不成对高/低代理按 WHATWG 输出 U+FFFD 且不再吞下一字符；补单测。
+- **P-1 对比度**：晨海 `--sea-faint #657f98→#4f6e8d`、`--sea-muted #506b84→#405c78`（层级不变、微标注 ≥4.5:1）；深夜 `--sea-faint #5d7a9f→#6b88ad`；晨海 9px 版本号去掉 `opacity:.82` 改 accent 实色。
+- **P-2 命中区**：齿轮/改名、参数摘要行、房间芯片用透明伪元素扩命中区（视觉尺寸不变，横向仅扩 2px 避免相邻钮互抢）；手机位置滑杆 input 命中高度 22→28（≤340 为 26），轨道视觉高度不变。
+- **P-3 读数空腔**：`.dev-hero-read` 改按内容收拢（`flex:0 1 auto`）、「位置」标注紧跟单位（同排定案不变），消除大读数与卡缘之间的空腔。
+- **P-4 场景孤行**：桌面 ≥1180px 且第 4 张场景可见时 `#sceneRow` 四等分（`:has` 判定）；≤3 张保持三等分定案。
+- **P-6 不可见溢出**：bento 卡右上角光晕从 `::after`（150px 圆伸出卡外、撑出不可见滚动区）改为背景最底层 radial-gradient（圆心/半径逐像素等价），卡片 scrollHeight 回归 clientHeight。
+- **不改范围**：布局栅格、方卡 1:1、概览 2×2/313px、短页签、单档明暗圆、DOM/onclick/命令值、桌面与手机既有定案尺寸均不变。
+- **验证**：见本版本提交说明与 `测试_v300复核_20261231/`（50 视图复审 + 金标复测记录）。
+
 ## [3.0.1] - 2026-12-31 · 手机顶栏按钮比例修正（概览定宽 · 明暗圆形与图标同尺寸）
 
 - **网关概览不再拉宽**：≤640px 时顶栏由「品牌 / 概览 / 操作组」用 `space-between` 分布，`#gwOverviewBtn` 从旧规则 `flex: 1 1 auto` 改为 `flex: 0 0 auto` 按内容定宽并居中；390px 实测宽度 160→86px、360px 146→78px、320px 78px，箭头紧跟文案。操作组保持贴右。

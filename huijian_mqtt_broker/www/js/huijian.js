@@ -108,7 +108,10 @@
                 const verResp = await fetchT(INGRESS_BASE + 'api/version', { cache: 'no-store' }, 8000);
                 if (verResp.ok) {
                     const verData = await verResp.json();
-                    CURRENT_VERSION = verData.addon_version || CURRENT_VERSION;
+                    // 3.0.2 B-3：只采纳纯数字段格式的版本号——畸形回包不得裸拼进
+                    // innerHTML（同源 XSS 落点），也不得让 compareVersions 出 NaN 误亮徽章
+                    const adoptedVer = String(verData.addon_version || '');
+                    if (/^\d+(\.\d+)+$/.test(adoptedVer)) CURRENT_VERSION = adoptedVer;
                     document.getElementById('addonVersion').textContent = 'v' + CURRENT_VERSION;
                     document.getElementById('footerVersion').textContent = 'v' + CURRENT_VERSION;
                     if (releaseVersion) releaseVersion.textContent = CURRENT_VERSION;
@@ -897,9 +900,12 @@
                 sel.addRange(range);
             }
             if (btn) {
-                btn.textContent = done ? '已复制' : '按 Ctrl+C';
+                // 3.0.2 B-2：只更新文案 span。对整钮赋 textContent 会永久抹掉
+                // SVG 图标（审计 Q-04 同族漏网）；无 span 的旧结构才回退整钮。
+                const label = btn.querySelector('.btn-label') || btn;
+                label.textContent = done ? '已复制' : '按 Ctrl+C';
                 if (_copyTimer) clearTimeout(_copyTimer);
-                _copyTimer = setTimeout(function () { btn.textContent = '复制'; }, 1800);
+                _copyTimer = setTimeout(function () { label.textContent = '复制'; }, 1800);
             }
         }
 
@@ -2023,8 +2029,8 @@
                 '</svg>' +
                 '<div class="thermo-copy">' +
                     '<span class="thermo-label">目标温度</span>' +
-                    '<span class="thermo-value">' + haNumberText(d.target) +
-                        '<span class="degree">°</span></span>' +
+                '<span class="thermo-value">' + escapeHtml(haNumberText(d.target)) +
+                    '<span class="degree">°</span></span>' +
                     '<span class="thermo-current">室温 ' + escapeHtml(current) + '°C' +
                         (d.humidity !== null && d.humidity !== undefined
                             ? ' · 湿度 ' + escapeHtml(String(d.humidity)) + '%' : '') + '</span>' +
@@ -6109,7 +6115,7 @@
                         '注意：部分更新源不可用或未返回有效版本，以上为当前可用源中发现的最高版本，可能不是最终最新。</div>';
                     content.innerHTML = '<div class="update-box"><div class="update-info">' +
                         '<div class="update-title">发现新版本 v' + escapeHtml(latestVersion) + '</div>' +
-                        '<div class="update-desc">当前版本 v' + CURRENT_VERSION + '</div></div>' +
+                        '<div class="update-desc">当前版本 v' + escapeHtml(CURRENT_VERSION) + '</div></div>' +
                         '<button class="btn btn-success" onclick="doUpgrade()">去加载项页面更新</button>' +
                         '<a class="btn btn-primary" href="' + safeReleaseUrl(latestRelease.html_url) + '" target="_blank" rel="noopener noreferrer">查看详情</a></div>' +
                         partialNote + sourceDetail +
@@ -6130,7 +6136,7 @@
                             : '部分更新源不可用或未返回有效 Release');
                     }
                     if (behindCurrent) {
-                        reasonParts.push('更新源版本低于当前 v' + CURRENT_VERSION + '，可能陈旧');
+                        reasonParts.push('更新源版本低于当前 v' + escapeHtml(CURRENT_VERSION) + '，可能陈旧');
                     }
                     const reason = (reasonParts.length ? reasonParts.join('；') + '；' : '') +
                         '当前仅见 v' + escapeHtml(latestVersion) + '，无法确认最新。';
@@ -6139,7 +6145,7 @@
                         '<div class="update-desc">' + reason + '</div></div></div>' + sourceDetail;
                 } else {
                     content.innerHTML = '<div class="update-box update-ok"><div class="update-info">' +
-                        '<div class="update-title">✅ 已是最新版本 v' + CURRENT_VERSION + '</div>' +
+                        '<div class="update-title">✅ 已是最新版本 v' + escapeHtml(CURRENT_VERSION) + '</div>' +
                         '<div class="update-desc">发布源最新版本: v' + escapeHtml(latestVersion) + '</div></div></div>' +
                         sourceDetail;
                 }

@@ -40,7 +40,8 @@ def test_window_visual_is_restored_on_opener_cards():
     for token in (
         "display: flex !important; align-items: center !important; gap: 6px;",
         "width: 50px; height: 65px; perspective: 420px;",
-        "flex: 1 1 auto; width: auto; min-width: 0; align-self: center;",
+        # 3.0.2 P-3：读数行按内容收拢（原 flex:1 1 auto 把「位置」推到卡缘留空腔）
+        "flex: 0 1 auto; width: auto; min-width: 0; align-self: center;",
     ):
         assert token in VIEWS, "窗景/读数同排契约缺失：" + token
     # 桌面向下到手机三档尺寸；≤430 与 ≤360 各有明确档位
@@ -58,10 +59,11 @@ def test_light_group_gap_and_square_tile_constraint():
         "方格卡必须放弃 min-height:120px，否则三列网格里的灯卡会溢出并挤掉列间距"
 
 
-def test_release_version_is_3_0_1():
-    # 用户裁定：2.12.0 之后进入 3.0.0，随后按三段 0–9 序列递增到 3.0.1
+def test_release_version_is_3_0_2():
+    # 用户裁定：2.12.0 之后进入 3.0.0，随后按三段 0–9 序列递增到 3.0.2
     config = (ROOT / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "3.0.1"' in config
+    assert 'version: "3.0.2"' in config
+    assert 'version: "3.0.1"' not in config
     assert 'version: "3.0.0"' not in config
     assert 'version: "2.12.0"' not in config
 
