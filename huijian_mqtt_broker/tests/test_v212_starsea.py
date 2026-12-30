@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
-"""v2.12.0 星辰大海产品化（二）回归：
+"""v3.0.0 星辰大海产品化（二）回归：
 
 - 「潮汐」主题层/命名从活动前端清除，只留下星辰大海（深夜/晨海）；
 - 平台页签短名 + Beta（华为Beta / 涂鸦Beta / AppleBeta / vivoBeta / 小程序），
   手机六枚同一行；
-- 开窗器卡回到 v2.9.5 的尺寸和图标：圆钮、齿轮/改名圆角方形、无窗景插画、
-  位置读数与「位置」同排；
+- 开窗器卡沿用 v2.9.5 的控件尺寸：圆钮、齿轮/改名圆角方形、位置读数与「位置」同排；
+  下一版恢复带窗景的开合视觉（用户 2026-12-30 反馈，见 test_v300_starsea.py）；
+- 手机端等 HA 方格卡（灯等）的真实列/行间距 16px，方格卡的 min-height 不再反推撑宽；
 - 小程序页落地图 2 版式，保留全部真实 id/接口接线，配置说明覆盖 9 个 schema 键；
 - 新样式不引入常驻毛玻璃/动画。
 """
@@ -23,7 +24,7 @@ STARSEA = (WWW / "css/starsea.css").read_text(encoding="utf-8")
 VIEWS = (WWW / "css/starsea-views.css").read_text(encoding="utf-8")
 WEAPP = (WWW / "css/starsea-weapp.css").read_text(encoding="utf-8")
 CONFIG = (ROOT / "config.yaml").read_text(encoding="utf-8")
-VERSION = "2.12.0"
+VERSION = "3.0.0"
 
 
 def _weapp_block():
@@ -101,9 +102,8 @@ def test_platform_tabs_are_short_with_beta_and_fit_on_mobile():
 def test_opener_cards_use_v295_dimensions_and_icons():
     assert '<span class="dev-position-cap">位置</span>' in JS
     assert "开启位置" not in JS
-    # 无窗景插画；圆钮 44px 上限 / 手机按列宽，图标 20 / 15px；设置/改名 32 / 26px
+    # 圆钮 44px 上限 / 手机按列宽，图标 20 / 15px；设置/改名 32 / 26px
     for token in (
-        ".win-vis { display: none !important; }",
         "width: 32px; height: 32px; min-height: 32px", "width: 26px; height: 26px; min-height: 26px",
         "border-radius: 50%;", "max-width: 44px;", "aspect-ratio: 1 / 1;",
         "width: 20px; height: 20px; stroke-width: 2;", "width: 15px; height: 15px;",

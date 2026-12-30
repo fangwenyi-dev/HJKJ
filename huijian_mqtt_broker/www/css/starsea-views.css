@@ -1,11 +1,12 @@
 /* ==========================================================================
- * 慧尖网关 Web UI · 星辰大海（v2.12.0）
+ * 慧尖网关 Web UI · 星辰大海（v3.0.0）
  * 首页／平台页的最终版式：
  *   1) 平台页签用短名：设备总览 / 华为Beta / 涂鸦Beta / AppleBeta / vivoBeta / 小程序；
  *      手机六枚页签同一行。
  *   2) 开窗器卡恢复 v2.9.5 星海版的尺寸与图标：圆钮控制（桌面 44px、手机随列宽）、
- *      齿轮/改名圆角方形、无窗景插画、位置大读数和「位置」同排。
+ *      齿轮/改名圆角方形、重开窗景插画（窗 + 大读数 + 位置同一排）。
  *   3) 圆钮按 3/4 列等分，不重叠。
+ *   4) 手机端「其他 HA 设备」分组（灯等方格卡）拉大列/行间距，避免卡片贴在一起。
  * 本文件在产品最后加载；仍复用底座的 3/4 等分网格与数据钩子。
  * ========================================================================== */
 
@@ -23,7 +24,7 @@ html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) {
     padding: 11px 11px 10px;
     border-radius: 18px;
 }
-html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .win-vis { display: none !important; }
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .win-vis { display: block; }
 html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-top { column-gap: 6px; }
 html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-name {
     gap: 5px; flex-wrap: wrap; row-gap: 3px; align-items: center;
@@ -60,14 +61,20 @@ html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) > .device-st
     width: 5px; height: 5px; margin-top: -2.5px;
 }
 
-/* 位置主读数：v2.9.5 没有窗景插画，数字与「位置」同排，右侧收口 */
+/* 位置主读数：窗景在左，数字/单位与「位置」在右；恢复窗景驾驶舱的直观开合反馈 */
 html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) > .dev-hero {
-    display: flex !important; align-items: baseline !important; gap: 4px;
-    margin-top: 6px; min-height: 34px;
+    display: flex !important; align-items: center !important; gap: 6px;
+    margin-top: 6px; min-height: 0;
 }
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .win-vis {
+    width: 50px; height: 65px; perspective: 420px;
+    display: block; flex: 0 0 auto;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .win-frame { border-width: 4px; }
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .win-sash { border-width: 3px; }
 html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-hero-read {
     display: flex !important; align-items: baseline !important; gap: 3px !important;
-    width: 100%; align-self: baseline; grid-template-columns: none !important; grid-template-rows: none !important;
+    flex: 1 1 auto; width: auto; min-width: 0; align-self: center;
 }
 html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-position-num {
     grid-column: auto !important; grid-row: auto !important;
@@ -86,6 +93,14 @@ html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-positio
 html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) [data-devstate="closed"] .dev-position-num { color: var(--sea-muted); }
 html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) [data-devstate="moving"] .dev-position-num { color: var(--sea-brass); }
 html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) [data-devstate="offline"] .dev-position-num { color: var(--sea-coral); }
+
+/* 其它 HA 设备：手机端灯等方格卡保持三列，但把列/行间距放开，卡片不再互相贴靠 */
+@media (max-width: 640px) {
+    html[data-theme] #homePanel .ha-group-body { gap: 16px; }
+    /* 方格卡必须随 3 列网格收成正方形：底座在 ≤560px 写的 min-height:120px
+       会让卡片宽度反向撑到 120px，挤掉列间距并溢出容器（灯卡贴一起的根因）。 */
+    html[data-theme] #homePanel .ha-group-body > .ha-tile { min-height: 0; }
+}
 
 /* 滑杆、参数摘要与 v2.9.5 等高 */
 html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) > .slider-group { margin-top: 1px; }
@@ -167,7 +182,10 @@ html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn .c
         margin-top: 4px; padding-left: 8px; font-size: 9.5px; line-height: 1.3;
     }
     html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) > .dev-hero {
-        margin-top: 3px; min-height: 26px; gap: 2px;
+        margin-top: 3px; min-height: 0; gap: 6px;
+    }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .win-vis {
+        width: 42px; height: 54px; perspective: 380px;
     }
     html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-position-num { font-size: 26px; }
     html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-position-unit { font-size: 11px; }
@@ -187,8 +205,356 @@ html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn .c
     }
     html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn .ctrl-icon { width: 15px; height: 15px; }
 }
+@media (max-width: 430px) {
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .win-vis {
+        width: 40px; height: 52px;
+    }
+}
 @media (max-width: 360px) {
     html[data-theme] #topTabs .top-tab { font-size: 10px; gap: 0; padding: 0 1px; }
     html[data-theme] #topTabs .top-tab-beta { font-size: 7.8px; }
     html[data-theme] #topTabs .top-tab#tabHome { font-size: 11px; }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .win-vis {
+        width: 34px; height: 44px;
+    }
+}
+
+/* ==========================================================================
+ * v3.0.0（用户 2026-12-30，taste-muse：瑞士网格 × 极简）
+ *   1) 手机端收起非核心页面文案：房间来源提示、全屋设备标题/摘要、搜索框；
+ *      筛选按钮（范围/在线）全部保留，方便一人一屏快速操作。
+ *   2) 手机开窗器卡改为正方形（1:1）：卡面只留「名称 + 窗景/位置 + 位置滑杆
+ *      + 主控圆钮」；房间芯片、SN、状态行、速度/力度摘要退到设置层。
+ *      圆钮/窗景/读数尺寸不缩水（390px：窗景 40×52、圆钮 3 键 44 / 4 键 36）。
+ *   3) 用 space-between 把正方形多出来的高度均分到行间，430/480px 不死贴顶部。
+ *      556–640px 开窗器由两列改三列，让方卡维持在 ~172–199px，不因平板宽变巨卡。
+ * ========================================================================== */
+@media (max-width: 640px) {
+    html[data-theme] #homePanel .room-note { display: none !important; }
+    html[data-theme] #homePanel .room-head > div:first-child { display: none; }
+    html[data-theme] #homePanel .room-head .search-box { display: none; }
+}
+
+@media (max-width: 640px) {
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) {
+        aspect-ratio: 1 / 1;
+        height: auto;
+        min-height: 0;
+        padding: 9px 10px 8px;
+        justify-content: space-between;
+        overflow: hidden;
+    }
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) .room-chip,
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) .device-sn,
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) > .device-status,
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) > .device-hint {
+        display: none !important;
+    }
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) .device-top { align-items: center; }
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) .device-name {
+        flex-wrap: nowrap; min-width: 0;
+    }
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) .dev-name-text {
+        display: block; flex: 1 1 auto; min-width: 0;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) > .dev-hero,
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) > .slider-group,
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) > .dev-controls {
+        margin-top: 0;
+    }
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) > .dev-controls {
+        padding-top: 4px;
+    }
+}
+
+@media (max-width: 340px) {
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) {
+        padding: 8px 9px 7px;
+    }
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) .win-vis {
+        width: 30px; height: 40px; perspective: 340px;
+    }
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) .position-slider {
+        height: 18px; padding: 5px 0;
+    }
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) .dev-controls {
+        padding-top: 3px;
+    }
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) .ctrl-btn {
+        max-width: 32px;
+    }
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) .device-top { column-gap: 3px; }
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) .device-name {
+        font-size: 12.5px; gap: 3px;
+    }
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) .device-actions { gap: 2px; }
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) .device-actions .btn-icon {
+        width: 23px; height: 23px; min-height: 23px; border-radius: 7px;
+    }
+    html[data-theme] #homePanel #roomDeviceGrid .device-item:not(.ha-device) .device-actions .btn-icon .mini-icon {
+        width: 12px; height: 12px;
+    }
+}
+
+@media (min-width: 556px) and (max-width: 640px) {
+    html[data-theme] #homePanel #roomDeviceGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+/* ==========================================================================
+ * v3.0.0（用户 2026-12-30 22:57，taste-muse：瑞士网格 × 数据仪表）
+ *   A. 手机端字号阶梯（只作用于 ≤640px，统一 6 级）：
+ *        10 微型标注 / 11 辅助与控件 / 12 正文 / 14 标题 / 16 分区标题 / 26 位置读数
+ *      页面顶栏与六枚平台页签沿用各自已确认的紧凑档，不在这套正文阶梯内重排。
+ *   B. 网关概览压缩：头/摘要小一号、隐藏更新时间；四个状态固定 2×2 等宽等格
+ *      （≤360px 也不再退化单列）；网关行 77px → 紧凑一行，隐藏 SN、缩小头像光晕；
+ *      配对按钮 48px → 36px。桌面端不应用。
+ * ========================================================================== */
+@media (max-width: 640px) {
+    html[data-theme] {
+        --mob-fs-caption: 10px;
+        --mob-fs-label: 11px;
+        --mob-fs-body: 12px;
+        --mob-fs-title: 14px;
+        --mob-fs-section: 16px;
+        --mob-fs-metric: 26px;
+        --mob-fs-sensor: 15px;
+    }
+
+    /* A. 首页正文的完整字号阶梯 */
+    html[data-theme] #homePanel .group-label,
+    html[data-theme] #homePanel .scene-head .group-label {
+        margin: 10px 0 8px; gap: 6px;
+        font-size: var(--mob-fs-section); font-weight: 500; line-height: 1.25;
+        letter-spacing: .035em;
+    }
+    html[data-theme] #homePanel .group-label .group-count { font-size: var(--mob-fs-label); }
+    html[data-theme] #homePanel .room-label { font-size: var(--mob-fs-label); }
+    html[data-theme] #homePanel .room-tab { font-size: var(--mob-fs-body); }
+    html[data-theme] #homePanel .room-tab .cnt { font-size: var(--mob-fs-caption); }
+    html[data-theme] #homePanel .scene-card-name { font-size: var(--mob-fs-body); }
+    html[data-theme] #homePanel .scene-card-meta { font-size: var(--mob-fs-caption); }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-name {
+        font-size: var(--mob-fs-title);
+    }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-position-num {
+        font-size: var(--mob-fs-metric);
+    }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-position-unit {
+        font-size: var(--mob-fs-label);
+    }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-position-cap {
+        font-size: var(--mob-fs-caption);
+    }
+    html[data-theme] #homePanel .ha-sensor-chip .sc-name { font-size: var(--mob-fs-body); }
+    html[data-theme] #homePanel .ha-sensor-chip .sc-val { font-size: var(--mob-fs-sensor); }
+    html[data-theme] #homePanel .ha-tile-name { font-size: var(--mob-fs-title); }
+    html[data-theme] #homePanel .ha-tile-state { font-size: var(--mob-fs-body); }
+
+    /* B. 网关概览：压缩整体，状态格固定 2×2 */
+    html[data-theme] #homePanel #statusCard {
+        padding: 12px 12px 11px; border-radius: 18px;
+    }
+    html[data-theme] #homePanel #statusCard .status-top {
+        align-items: flex-start; gap: 8px; margin-bottom: 8px;
+    }
+    html[data-theme] #homePanel #statusCard .status-top > div { display: block; min-width: 0; }
+    html[data-theme] #homePanel #statusCard .status-top h2 {
+        font-size: var(--mob-fs-section); line-height: 1.25; font-weight: 600;
+        letter-spacing: .035em; white-space: normal;
+    }
+    html[data-theme] #homePanel #statusCard .status-top p {
+        display: block; margin-top: 2px; font-size: var(--mob-fs-label);
+        line-height: 1.35; white-space: normal;
+    }
+    html[data-theme] #homePanel #statusCard .status-top .panel-sync-tip { display: none !important; }
+    html[data-theme] #homePanel #statusSummary {
+        height: auto; min-height: 0; padding: 3px 8px; gap: 5px;
+        font-size: var(--mob-fs-label); line-height: 1.3; letter-spacing: .02em;
+    }
+    html[data-theme] #homePanel #statusGrid {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 7px !important;
+        margin: 0 0 10px !important;
+        align-items: stretch;
+    }
+    html[data-theme] #homePanel #statusGrid .status-item {
+        display: grid !important;
+        grid-template-columns: 6px minmax(0, 1fr);
+        grid-template-rows: auto auto;
+        column-gap: 5px; row-gap: 1px;
+        align-items: center; align-content: center;
+        min-width: 0; min-height: 42px;
+        margin: 0 !important; padding: 7px 8px;
+        border: 1px solid var(--sea-line); border-radius: 11px;
+        background: var(--sea-pill); box-shadow: none;
+        overflow: hidden;
+    }
+    html[data-theme] #homePanel #statusGrid .status-item:hover {
+        background: var(--sea-pill); transform: none; box-shadow: none;
+    }
+    html[data-theme] #homePanel #statusGrid .status-item + .status-item::before {
+        display: none !important; content: none !important;
+    }
+    html[data-theme] #homePanel #statusGrid .status-item .dot {
+        position: static !important; grid-column: 1; grid-row: 1;
+        width: 6px; height: 6px; margin: 0; align-self: center; justify-self: center;
+    }
+    html[data-theme] #homePanel #statusGrid .status-item .label {
+        grid-column: 2; grid-row: 1; max-width: none; min-width: 0;
+        font-size: var(--mob-fs-caption); line-height: 1.25; font-weight: 500;
+        color: var(--sea-muted); white-space: normal; overflow: visible; text-overflow: clip;
+    }
+    html[data-theme] #homePanel #statusGrid .status-item .value {
+        grid-column: 2; grid-row: 2; min-width: 0; margin: 0; padding: 0;
+        font-size: var(--mob-fs-label); line-height: 1.25; font-weight: 600;
+        color: var(--sea-ink); white-space: normal; overflow-wrap: anywhere;
+    }
+    html[data-theme] #homePanel #statusGrid .status-item:last-child:has(.dot-ok) .value {
+        color: var(--sea-accent);
+    }
+
+    /* 网关行：有上/下两行信息时控制在 46px，不再让 SN/徽标另起一行把卡片拉高 */
+    html[data-theme] #homePanel #gatewayContainer {
+        flex-wrap: wrap !important; overflow: visible !important;
+        gap: 6px !important; margin: 10px 0 0 !important; padding: 0 !important;
+    }
+    html[data-theme] #homePanel #gatewayContainer .gateway-item {
+        flex: 1 1 100% !important; width: auto; max-width: none;
+        margin: 0 !important;
+    }
+    html[data-theme] #homePanel #gatewayContainer .gateway-item > .gateway-header {
+        height: auto; min-height: 46px; padding: 6px 9px 6px 8px;
+        gap: 6px; flex-wrap: nowrap; border-radius: 12px;
+    }
+    html[data-theme] #homePanel #gatewayContainer .gw-id {
+        flex: 1 1 auto; gap: 8px; min-width: 0;
+    }
+    html[data-theme] #homePanel #gatewayContainer .gw-avatar {
+        width: 26px; height: 26px; border-radius: 50%;
+        box-shadow: 0 0 0 2px var(--sea-control), 0 0 10px -2px var(--sea-accent-soft);
+    }
+    html[data-theme] #homePanel #gatewayContainer .gw-avatar::after {
+        inset: -3px; opacity: .55;
+    }
+    html[data-theme] #homePanel #gatewayContainer .gw-meta {
+        flex: 1 1 auto; min-width: 0; gap: 1px;
+    }
+    html[data-theme] #homePanel #gatewayContainer .gateway-name {
+        max-width: 100%; color: var(--sea-ink);
+        font-size: var(--mob-fs-body); line-height: 1.2;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    html[data-theme] #homePanel #gatewayContainer .gateway-sub {
+        display: flex; align-items: baseline; flex-wrap: nowrap; gap: 4px;
+        min-width: 0; font-size: var(--mob-fs-label); line-height: 1.25;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    html[data-theme] #homePanel #gatewayContainer .gateway-room,
+    html[data-theme] #homePanel #gatewayContainer .gateway-count {
+        font-size: var(--mob-fs-label); line-height: 1.25;
+    }
+    html[data-theme] #homePanel #gatewayContainer .gateway-sn { display: none !important; }
+    html[data-theme] #homePanel #gatewayContainer .gw-tile-side {
+        flex: 0 0 auto; flex-wrap: nowrap; align-items: center;
+        margin-left: 0; gap: 5px;
+    }
+    html[data-theme] #homePanel #gatewayContainer .gw-tile-side .badge {
+        width: auto; height: auto; min-width: 0; border-radius: 999px;
+        gap: 3px; padding: 2px 6px; line-height: 1.3;
+        font-size: var(--mob-fs-caption); text-indent: 0; overflow: visible;
+    }
+    html[data-theme] #homePanel #gatewayContainer .gw-chev {
+        display: inline; font-size: var(--mob-fs-body); line-height: 1;
+    }
+    html[data-theme] #homePanel #gatewayContainer .gw-add {
+        height: 36px; min-height: 36px; padding: 0 12px; gap: 4px;
+        font-size: var(--mob-fs-label); letter-spacing: .02em; border-radius: 11px;
+    }
+    html[data-theme] #homePanel #gatewayContainer .gw-add .plus { font-size: 14px; }
+}
+
+/* ==========================================================================
+ * v3.0.0（用户 2026-12-30 23:18 纠偏）· 手机顶栏字号与间距收紧
+ * 用户要的不是更大的层级，而是「字体更小 + 导航栏之间更紧」。
+ *   常规（361–640）：品牌 13 / 导航与筛选 11 / 房间名与计数 10 / 版本 9 / Beta 8。
+ *   紧凑（≤360）：品牌 12 / 导航 10 / 房间名与计数 9 / 版本 8 / Beta 7。
+ * 同时收紧品牌胶囊、图标按钮、六枚平台页签、房间栏、筛选按钮的高度与上下留白；
+ * DOM、onclick、页签顺序、桌面端均不改。
+ * ========================================================================== */
+@media (max-width: 640px) {
+    html[data-theme] {
+        --chrome-fs-brand: 13px;
+        --chrome-fs-version: 9px;
+        --chrome-fs-control: 11px;
+        --chrome-fs-meta: 10px;
+        --chrome-fs-count: 10px;
+        --chrome-fs-filter: 11px;
+        --chrome-fs-sup: 8px;
+    }
+    html[data-theme] .page > .header h1 { font-size: var(--chrome-fs-brand); line-height: 1.2; }
+    html[data-theme] .page > .header .ver { font-size: var(--chrome-fs-version); line-height: 1.2; }
+    html[data-theme] #gwOverviewBtn { font-size: var(--chrome-fs-control); }
+    html[data-theme] #topTabs .top-tab { font-size: var(--chrome-fs-control); }
+    html[data-theme] #topTabs .top-tab#tabHome { font-size: var(--chrome-fs-control); }
+    html[data-theme] #topTabs .top-tab-beta { font-size: var(--chrome-fs-sup); }
+    html[data-theme] #homePanel .room-label { font-size: var(--chrome-fs-meta); }
+    html[data-theme] #homePanel .room-tab { font-size: var(--chrome-fs-control); }
+    html[data-theme] #homePanel .room-tab .cnt { font-size: var(--chrome-fs-count); }
+    html[data-theme] #homePanel .room-tools .seg-btn { font-size: var(--chrome-fs-filter); }
+
+    /* 顶栏整体收紧：行距、按钮高度、导航栏之间留白一起缩 */
+    html[data-theme] .page > .header { gap: 4px; padding-top: 2px; }
+    html[data-theme] .page > .header .brand { height: 34px; padding: 3px 9px 3px 5px; gap: 6px; }
+    html[data-theme] .page > .header .brand-logo { width: 24px; height: 24px; }
+    html[data-theme] .page > .header .actions { gap: 4px; }
+    html[data-theme] .page > .header .icon-btn { width: 32px; height: 32px; }
+    html[data-theme] .page > .header .theme-switch { height: 32px; padding: 2px; }
+    html[data-theme] .page > .header .theme-option { height: 26px; padding: 0 6px; font-size: 9.5px; }
+    html[data-theme] #gwOverviewBtn { height: 34px; padding: 0 8px; gap: 4px; }
+    html[data-theme] #gwOverviewBtn .gw-overview-chev { font-size: 8px; }
+    html[data-theme] #topTabs { padding: 3px; gap: 2px; }
+    html[data-theme] #topTabs .top-tab { height: 34px; min-height: 34px; padding: 0 2px; }
+    html[data-theme] #homePanel .room-bar { margin: 6px 0 6px; padding-top: 6px; gap: 4px; }
+    html[data-theme] #homePanel .room-tabs { gap: 4px; padding: 1px 1px 2px; }
+    html[data-theme] #homePanel .room-tab {
+        height: 34px; min-height: 34px; padding: 0 10px; gap: 3px;
+    }
+    html[data-theme] #homePanel .room-head { margin-bottom: 5px; gap: 4px; }
+    html[data-theme] #homePanel .room-tools { gap: 4px; }
+    html[data-theme] #homePanel .room-tools .seg-filter { padding: 2px; }
+    html[data-theme] #homePanel .room-tools .seg-btn {
+        height: 28px; padding: 0 7px; border-radius: 8px;
+    }
+    html[data-theme] #homePanel .group-label,
+    html[data-theme] #homePanel .scene-head .group-label {
+        margin: 7px 0 6px;
+    }
+}
+
+@media (max-width: 360px) {
+    html[data-theme] {
+        --chrome-fs-brand: 12px;
+        --chrome-fs-version: 8px;
+        --chrome-fs-control: 10px;
+        --chrome-fs-meta: 9px;
+        --chrome-fs-count: 9px;
+        --chrome-fs-filter: 10px;
+        --chrome-fs-sup: 7px;
+    }
+    html[data-theme] .page > .header { gap: 3px; padding-top: 1px; }
+    html[data-theme] .page > .header .brand { height: 32px; padding: 2px 8px 2px 4px; gap: 5px; }
+    html[data-theme] .page > .header .icon-btn { width: 30px; height: 30px; }
+    html[data-theme] .page > .header .theme-switch { height: 30px; padding: 2px; }
+    html[data-theme] .page > .header .theme-option { height: 24px; padding: 0 5px; font-size: 9px; }
+    html[data-theme] #gwOverviewBtn { height: 32px; padding: 0 7px; gap: 3px; }
+    html[data-theme] #topTabs { padding: 2px; }
+    html[data-theme] #topTabs .top-tab { height: 32px; min-height: 32px; }
+    html[data-theme] #homePanel .room-bar { margin: 4px 0 4px; padding-top: 4px; }
+    html[data-theme] #homePanel .room-tab { height: 32px; min-height: 32px; padding: 0 8px; gap: 2px; }
+    html[data-theme] #homePanel .room-head { margin-bottom: 4px; }
+    html[data-theme] #homePanel .room-tools .seg-btn { height: 26px; padding: 0 6px; }
+    html[data-theme] #homePanel .group-label,
+    html[data-theme] #homePanel .scene-head .group-label { margin: 6px 0 5px; }
 }
