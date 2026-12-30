@@ -18,10 +18,10 @@ TIDE_CODE = re.sub(r"/\*.*?\*/", "", TIDE, flags=re.S)
 
 def test_theme_boot_runs_before_styles_and_tide_loads_last():
     assert '<html lang="zh-CN" data-theme="dark">' in INDEX
-    boot_at = INDEX.index('js/theme-boot.js?v=2.10.2"')
-    assert boot_at < INDEX.index('css/huijian.css?v=2.10.2"'), "主题预置必须先于样式表"
-    tide_at = INDEX.index('css/tide.css?v=2.10.2"')
-    assert tide_at > INDEX.index('css/vivo-life.css?v=2.10.2"'), "潮汐覆盖层必须最后加载"
+    boot_at = INDEX.index('js/theme-boot.js?v=2.11.0"')
+    assert boot_at < INDEX.index('css/huijian.css?v=2.11.0"'), "主题预置必须先于样式表"
+    tide_at = INDEX.index('css/tide.css?v=2.11.0"')
+    assert tide_at > INDEX.index('css/vivo-life.css?v=2.11.0"'), "潮汐覆盖层必须最后加载"
     assert "defer" not in INDEX and "async" not in INDEX
 
 

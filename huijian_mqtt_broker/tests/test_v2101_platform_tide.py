@@ -40,8 +40,8 @@ def test_every_platform_panel_has_an_editorial_tide_header():
 
 
 def test_platform_stylesheet_loads_last_and_scopes_all_five_panels():
-    plat_at = INDEX.index("css/tide-platforms.css?v=2.10.2\"")
-    tide_at = INDEX.index("css/tide.css?v=2.10.2\"")
+    plat_at = INDEX.index("css/tide-platforms.css?v=2.11.0\"")
+    tide_at = INDEX.index("css/tide.css?v=2.11.0\"")
     assert plat_at > tide_at, "平台覆盖层必须在 tide.css 之后加载"
     for panel in PANELS:
         assert f"#{panel}" in PLAT_CODE, f"平台样式缺 {panel} 作用域"

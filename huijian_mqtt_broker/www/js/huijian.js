@@ -6392,9 +6392,10 @@
             }, 3000);
         }
 
-        // ========== v2.10.0 潮汐明暗主题（夜潮 / 日潮） ==========
-        // 只切视觉：根节点 data-theme 驱动 tide.css，主题偏好写 localStorage。
-        // 默认夜潮；存储不可用（隐私模式/被禁用）时静默回退，不影响控制。
+        // ========== v2.11.0 星辰大海明暗主题（深夜星海 / 晨海） ==========
+        // 只切视觉：根节点 data-theme 驱动 tide/starsea 覆盖层，主题偏好写
+        // localStorage。默认深夜星海；存储不可用（隐私模式/被禁用）时静默回退，
+        // 不影响控制。
         const THEME_STORAGE_KEY = 'huijian-theme';
         function currentTheme() {
             return (document.documentElement && document.documentElement.getAttribute('data-theme') === 'light')
@@ -6407,11 +6408,11 @@
             if (btn) {
                 btn.setAttribute('aria-checked', next === 'dark' ? 'true' : 'false');
                 btn.setAttribute('title', next === 'dark'
-                    ? '当前：夜潮（暗色）· 点击切换到日潮'
-                    : '当前：日潮（明色）· 点击切换到夜潮');
+                    ? '当前：深夜星海 · 点击切换到晨海'
+                    : '当前：晨海 · 点击切换到深夜星海');
             }
             const meta = document.querySelector('meta[name="theme-color"]');
-            if (meta) meta.setAttribute('content', next === 'dark' ? '#071426' : '#f3eee2');
+            if (meta) meta.setAttribute('content', next === 'dark' ? '#040916' : '#eef6fc');
         }
         function applyTheme(theme, persist) {
             const next = theme === 'light' ? 'light' : 'dark';
