@@ -14,7 +14,8 @@
   版本 9 / Beta 上标 8；≤360px 再降到 12/10/9/8/7；并同步收紧页签高度、
   品牌/图标按钮高度与各导航栏之间的上下间距。
 
-3.0.0 发布回归：本文件锁定从 2.12.0 之后进入 3.0.0 的最终手机端视觉/排版契约。
+3.0.0 发布回归：本文件锁定从 2.12.0 之后进入 3.0.0 的最终手机端视觉/排版契约；
+3.0.1 追加实机反馈修复：网关概览按内容定宽、单档明暗圆形与下载/刷新图标同尺寸。
 """
 import re
 from pathlib import Path
@@ -24,6 +25,7 @@ WWW = ROOT / "www"
 INDEX = (WWW / "index.html").read_text(encoding="utf-8")
 JS = (WWW / "js/huijian.js").read_text(encoding="utf-8")
 VIEWS = (WWW / "css/starsea-views.css").read_text(encoding="utf-8")
+STARSEA = (WWW / "css/starsea.css").read_text(encoding="utf-8")
 
 
 def test_window_visual_is_restored_on_opener_cards():
@@ -56,10 +58,11 @@ def test_light_group_gap_and_square_tile_constraint():
         "方格卡必须放弃 min-height:120px，否则三列网格里的灯卡会溢出并挤掉列间距"
 
 
-def test_release_version_is_3_0_0():
-    # 用户裁定：2.12.0 之后下一次发布直接进入 3.0.0（不按旧 2.x 递增）
+def test_release_version_is_3_0_1():
+    # 用户裁定：2.12.0 之后进入 3.0.0，随后按三段 0–9 序列递增到 3.0.1
     config = (ROOT / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "3.0.0"' in config
+    assert 'version: "3.0.1"' in config
+    assert 'version: "3.0.0"' not in config
     assert 'version: "2.12.0"' not in config
 
 
@@ -176,3 +179,20 @@ def test_mobile_top_chrome_type_is_one_coordinated_scale():
         "html[data-theme] #homePanel .room-tools .seg-btn { height: 26px; padding: 0 6px; }",
     ):
         assert token in VIEWS, "顶栏紧凑尺寸契约缺失：" + token
+
+
+def test_mobile_overview_button_is_content_width_and_theme_toggle_is_round():
+    """实机反馈：网关概览不再拉宽填满中段；单档明暗按钮锁成与高度相等的正圆。"""
+    for token in (
+        "html[data-theme] .page > .header { justify-content: space-between; }",
+        "html[data-theme] .page > .header #gwOverviewBtn {\n        flex: 0 0 auto; min-width: 0; width: auto;\n        padding: 0 8px; gap: 4px; justify-content: center;\n    }",
+        "html[data-theme] #gwOverviewBtn .gw-overview-chev { margin-left: 2px; }",
+        "html[data-theme] .page > .header .theme-switch {\n        width: 32px; min-width: 32px; height: 32px; padding: 0;\n        border: 0; background: transparent; justify-content: center;\n    }",
+        "html[data-theme] .page > .header .theme-option {\n        width: 32px; height: 32px; padding: 0; border-radius: 50%;\n    }",
+        "html[data-theme] .page > .header .theme-option {\n        width: 30px; height: 30px;\n    }",
+    ):
+        assert token in VIEWS, "顶栏按钮比例修正契约缺失：" + token
+    # 旧拉伸规则仍在 starsea.css；补丁文件必须在其后加载才能覆盖它
+    assert "flex: 1 1 auto; min-width: 0; justify-content: flex-start;" in STARSEA
+    assert INDEX.index("css/starsea.css") < INDEX.index("css/starsea-views.css"), \
+        "内容定宽补丁必须在旧 flex:1 1 auto 规则之后加载才能生效"

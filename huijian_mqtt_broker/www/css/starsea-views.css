@@ -1,5 +1,5 @@
 /* ==========================================================================
- * 慧尖网关 Web UI · 星辰大海（v3.0.0）
+ * 慧尖网关 Web UI · 星辰大海（v3.0.1）
  * 首页／平台页的最终版式：
  *   1) 平台页签用短名：设备总览 / 华为Beta / 涂鸦Beta / AppleBeta / vivoBeta / 小程序；
  *      手机六枚页签同一行。
@@ -557,4 +557,39 @@ html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn .c
     html[data-theme] #homePanel .room-tools .seg-btn { height: 26px; padding: 0 6px; }
     html[data-theme] #homePanel .group-label,
     html[data-theme] #homePanel .scene-head .group-label { margin: 6px 0 5px; }
+}
+
+/* ==========================================================================
+ * 3.0.1 补丁（v3.0.0 实机反馈，2026-12-31 00:20）· 手机顶栏按钮比例与明暗圆形尺寸修正
+ * 「网关概览」不再作为弹性状态槽占满中段，改为按内容定宽（dot + 文案 + chevron）；
+ * 顶栏三项（品牌 / 概览 / 操作组）用 space-between 分布。≤480px 只剩当前明暗档时，
+ * 主题切换按钮宽高锁成同一尺寸，避免被压成椭圆。桌面端不应用。
+ * ========================================================================== */
+@media (max-width: 640px) {
+    html[data-theme] .page > .header { justify-content: space-between; }
+    html[data-theme] .page > .header #gwOverviewBtn {
+        flex: 0 0 auto; min-width: 0; width: auto;
+        padding: 0 8px; gap: 4px; justify-content: center;
+    }
+    html[data-theme] #gwOverviewBtn .gw-overview-chev { margin-left: 2px; }
+}
+
+@media (max-width: 480px) {
+    html[data-theme] .page > .header .theme-switch {
+        width: 32px; min-width: 32px; height: 32px; padding: 0;
+        border: 0; background: transparent; justify-content: center;
+    }
+    html[data-theme] .page > .header .theme-option {
+        width: 32px; height: 32px; padding: 0; border-radius: 50%;
+    }
+}
+
+@media (max-width: 360px) {
+    html[data-theme] .page > .header #gwOverviewBtn { padding: 0 7px; gap: 3px; }
+    html[data-theme] .page > .header .theme-switch {
+        width: 30px; min-width: 30px; height: 30px;
+    }
+    html[data-theme] .page > .header .theme-option {
+        width: 30px; height: 30px;
+    }
 }
