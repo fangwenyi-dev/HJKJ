@@ -2429,3 +2429,363 @@ body.tab-weapp #homePanel {
 @media (max-width: 360px) {
     #homePanel #statusGrid { grid-template-columns: 1fr; gap: 7px; }
 }
+
+/* =====================================================================
+ * 设备详情 · 海天活水宽双栏（starsea-20261229 / dir-9-device-detail）
+ *
+ * 仅 ≥1180px 开启：左 44% 通栏「窗 · 实时开度」+ 右控制列（标题 → 模式 →
+ * 位置/开度 → 控制 → 运行参数 → 设备管理 → 命令映射注脚）。
+ * <1180px 保留既有紧凑单列与 ≤640 底部抽屉：桌面专用节点在下面先默认隐藏。
+ *
+ * 全部选择器以 #devSettingsPanel 限定（不写 .sheet-panel 字面量、不动既有的
+ * 560px/底部抽屉规则）。只使用静态渐变/阴影：无 animation、无 backdrop-filter、
+ * 无 will-change，性能定案仍由文首全局收敛规则兜底。
+ * ===================================================================== */
+
+/* 窄屏/平板：桌面专用节点隐藏，DOM 顺序保持既有单列（头部 → 大窗 → 运行参数 →
+   模式 → 设备管理）。位置/控制/注脚仍在 DOM 里，只是不显示。 */
+#devSettingsPanel .drawer-dot,
+#devSettingsPanel .drawer-sub,
+#devSettingsPanel .win-title,
+#devSettingsPanel .win-breeze,
+#devSettingsPanel .win-stage-meta,
+#devSettingsPanel .drawer-position-sec,
+#devSettingsPanel .drawer-control-sec,
+#devSettingsPanel .drawer-mapnote,
+#devSettingsPanel .drawer-room-now,
+#devSettingsPanel .drawer-btn-line { display: none; }
+
+/* 管理键的线性图标：基础尺寸/描边对窄屏同样生效（移动端沿用既有按钮底色，
+   只新增 16px 图标；宽屏再覆盖按钮外观为设计稿的描边/琥珀）。 */
+#devSettingsPanel .drawer-mgmt-ico {
+    width: 16px; height: 16px; flex: none;
+    fill: none; stroke: currentColor; stroke-width: 1.6;
+    stroke-linecap: round; stroke-linejoin: round;
+}
+/* 窄屏管理键同样需要图标/文字间距；分区允许收缩（长注脚不撑宽面板）。 */
+#devSettingsPanel .drawer-sec { min-width: 0; }
+#devSettingsPanel .win-stage-meta-mode { color: #b8cfe4; }
+#devSettingsPanel .drawer-mbtn,
+#devSettingsPanel .drawer-mbtn-danger { gap: 6px; }
+
+@media (min-width: 1180px) {
+    /* 宽面板：min(1360px, 100vw-48px) × min(760px, 86vh)，圆角/发丝边/深蓝面。
+       右列独立滚动，面板本身 overflow:hidden（不让左窗被滚走）。 */
+    #devSettingsPanel {
+        width: min(1360px, calc(100vw - 48px));
+        height: min(760px, 86vh);
+        max-height: min(760px, 86vh);
+        padding: 0;
+        overflow: hidden;
+        display: grid;
+        grid-template-columns: minmax(0, 44%) minmax(0, 1fr);
+        grid-template-rows: auto minmax(0, 1fr);
+        align-items: stretch;
+        border-radius: 14px;
+        border: 1px solid rgba(148, 197, 255, .14);
+        background: linear-gradient(180deg, rgba(7, 20, 38, .97) 0%, rgba(7, 20, 38, .92) 100%);
+        box-shadow: 0 26px 70px rgba(0, 0, 0, .6), inset 0 1px 0 rgba(255, 255, 255, .04);
+    }
+
+    /* ── 右列标题：绿点 + 名称 + 机型行 + SN + 圆形关闭 ── */
+    #devSettingsPanel .drawer-head {
+        grid-column: 2; grid-row: 1;
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto auto;
+        grid-template-areas: "dot title sn close"
+                             ". sub sub close";
+        align-items: center;
+        column-gap: 10px; row-gap: 6px;
+        margin: 0; padding: 22px 28px 14px;
+        border-bottom: 0;
+        position: relative; z-index: 2;
+    }
+    #devSettingsPanel .drawer-head .sheet-head-main { display: contents; }
+    #devSettingsPanel .drawer-head .drawer-dot {
+        grid-area: dot; display: inline-block;
+        width: 9px; height: 9px; border-radius: 50%;
+    }
+    #devSettingsPanel .drawer-dot-on { background: #34d399; box-shadow: 0 0 9px 2px rgba(52, 211, 153, .4); }
+    #devSettingsPanel .drawer-dot-idle { background: #64748b; box-shadow: none; }
+    #devSettingsPanel .drawer-head .sheet-title {
+        grid-area: title; display: block;
+        font-size: 18px; font-weight: 500; letter-spacing: .06em;
+        color: #f8fafc; line-height: 1.25;
+    }
+    #devSettingsPanel .drawer-head .drawer-sn {
+        grid-area: sn; justify-self: end;
+        font-size: 12px; font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+        color: #7d97b4; white-space: nowrap;
+    }
+    #devSettingsPanel .drawer-head .drawer-sub {
+        grid-area: sub; display: block;
+        font-size: 12px; font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+        color: #7d97b4; letter-spacing: .02em;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    #devSettingsPanel .drawer-head .sheet-close {
+        grid-area: close; align-self: start;
+        width: 34px; height: 34px; border-radius: 50%;
+        background: rgba(7, 20, 38, .72);
+        border: 1px solid rgba(148, 197, 255, .14);
+        color: #b8cfe4;
+    }
+    #devSettingsPanel .drawer-head .sheet-close:hover {
+        background: rgba(56, 189, 248, .12);
+        border-color: rgba(125, 211, 252, .45);
+        color: #f8fafc;
+    }
+
+    /* ── 左列：大窗（通栏高、约 44% 宽） ── */
+    #devSettingsPanel .win-stage {
+        grid-column: 1; grid-row: 1 / span 2;
+        position: relative;
+        height: 100%; min-height: 0; margin: 0;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 0; padding: 64px 30px 56px;
+        overflow: hidden;
+        border: 0; border-right: 1px solid rgba(148, 197, 255, .14); border-radius: 0;
+        background:
+            radial-gradient(600px 400px at 50% 30%, rgba(56, 189, 248, .06), transparent 70%),
+            linear-gradient(180deg, #0a1e38, #071426);
+    }
+    #devSettingsPanel .win-title {
+        display: block; position: absolute; top: 24px; left: 28px;
+        font-size: 12px; letter-spacing: .3em; color: #7d97b4; white-space: nowrap;
+    }
+    #devSettingsPanel .win-stage-mode {
+        display: block; position: absolute; top: 22px; right: 28px;
+        font-size: 12px; line-height: 1.4; color: #7dd3fc;
+        border: 1px solid rgba(125, 211, 252, .4); border-radius: 16px;
+        padding: 5px 14px; letter-spacing: .14em; white-space: nowrap;
+        background: rgba(7, 20, 38, .4);
+    }
+    #devSettingsPanel .win-stage .win-vis { width: 300px; height: 380px; perspective: 900px; }
+    #devSettingsPanel .win-stage .win-frame {
+        border-width: 10px; border-radius: 6px;
+        box-shadow: 0 0 40px rgba(56, 189, 248, .12), inset 0 0 30px rgba(4, 10, 18, .6);
+    }
+    #devSettingsPanel .win-stage .win-frame::before { width: 8px; }
+    #devSettingsPanel .win-stage .win-sash {
+        left: 10px; right: 10px; top: 10px; bottom: 10px;
+        border-width: 6px; border-radius: 4px;
+        box-shadow: 0 -14px 40px rgba(125, 211, 252, .2);
+    }
+    #devSettingsPanel .win-stage .win-sash::after {
+        left: 14px; top: 16px; width: 40%; height: 60%; border-radius: 3px;
+    }
+    #devSettingsPanel .win-stage .win-gap { left: 10px; right: 10px; top: 10px; height: 46px; }
+    #devSettingsPanel .win-stage .win-handle { width: 34px; height: 7px; bottom: 14px; border-radius: 4px; }
+    #devSettingsPanel .win-stage .win-vis[data-win-mode="flat"] .win-handle {
+        width: 7px; height: 34px; right: 10px;
+    }
+    #devSettingsPanel .win-stage-read { margin-top: 30px; text-align: center; }
+    #devSettingsPanel .win-stage-num {
+        display: inline-flex; align-items: baseline; justify-content: center; gap: 2px;
+        font-size: 64px; font-weight: 200; line-height: 1; letter-spacing: -.02em;
+        color: #f8fafc; font-variant-numeric: tabular-nums;
+    }
+    #devSettingsPanel .win-stage-num small { font-size: 22px; color: #7d97b4; font-weight: 400; }
+    #devSettingsPanel .win-stage-cap {
+        font-size: 13px; letter-spacing: .26em; color: #b8cfe4; margin-top: 8px;
+    }
+    #devSettingsPanel .win-stage-meta {
+        display: block; font-size: 12px; margin-top: 6px; color: #7d97b4;
+        font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+    }
+    #devSettingsPanel .win-breeze {
+        display: block; position: absolute; left: 0; right: 0; bottom: 20px;
+        text-align: center; font-size: 12px; letter-spacing: .14em; color: #7d97b4;
+    }
+
+    /* ── 右列主体：分区纵向排列，独立滚动 ── */
+    #devSettingsPanel .drawer-body {
+        grid-column: 2; grid-row: 2;
+        display: flex; flex-direction: column; min-width: 0; min-height: 0;
+        padding: 0 30px 18px;
+        overflow-y: auto; overscroll-behavior: contain;
+    }
+    #devSettingsPanel .drawer-body > .sheet-sec {
+        margin: 0; padding: 15px 0 13px;
+        border-top: 1px solid rgba(148, 197, 255, .14);
+    }
+    #devSettingsPanel .drawer-body > .sheet-sec:last-of-type { border-bottom: 0; }
+    #devSettingsPanel .drawer-body .sheet-sec-title {
+        margin-bottom: 11px; font-size: 12px; font-weight: 500;
+        letter-spacing: .28em; color: #7d97b4;
+    }
+    #devSettingsPanel .drawer-body .sheet-sec-title::before { content: none; }
+    #devSettingsPanel .drawer-body .sheet-tip { color: #7d97b4; opacity: .85; font-size: 11.5px; }
+
+    /* 桌面顺序：模式 → 位置/开度 → 控制 → 运行参数 → 设备管理 → 注脚
+       （DOM 顺序按移动端既有单列保留：参数在模式之前）。 */
+    #devSettingsPanel .drawer-body > .drawer-mode-sec { order: 1; }
+    #devSettingsPanel .drawer-body > .drawer-position-sec { order: 2; display: block; }
+    #devSettingsPanel .drawer-body > .drawer-control-sec { order: 3; display: block; }
+    #devSettingsPanel .drawer-body > .drawer-params-sec { order: 4; }
+    #devSettingsPanel .drawer-body > .drawer-manage-sec { order: 5; margin-top: auto; }
+    #devSettingsPanel .drawer-body > .drawer-mapnote { order: 6; display: block; }
+
+    /* 模式：桌面视觉平开在左、内倒右（row-reverse；DOM 仍 btn-mode-a → btn-mode-b） */
+    #devSettingsPanel .drawer-modes { display: flex; flex-direction: row-reverse; gap: 10px; }
+    #devSettingsPanel .drawer-modes .btn {
+        flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 3px; min-width: 0; min-height: 0; padding: 11px 0;
+        border: 1px solid rgba(148, 197, 255, .28); border-radius: 7px;
+        background: transparent; color: #b8cfe4;
+        font-size: 13.5px; font-weight: 500; letter-spacing: .14em;
+        box-shadow: none; filter: none;
+    }
+    #devSettingsPanel .drawer-modes .btn-mode-a,
+    #devSettingsPanel .drawer-modes .btn-mode-b { background: transparent; color: #b8cfe4; }
+    #devSettingsPanel .drawer-modes .btn:hover {
+        background: rgba(56, 189, 248, .06); border-color: rgba(125, 211, 252, .45);
+        filter: none;
+    }
+    #devSettingsPanel .drawer-modes .btn.is-active {
+        color: #7dd3fc; border-color: rgba(125, 211, 252, .5);
+        background: rgba(56, 189, 248, .10);
+        box-shadow: inset 0 0 0 1px rgba(56, 189, 248, .2);
+    }
+    #devSettingsPanel .drawer-modes .btn.is-active::after { content: none; }
+    #devSettingsPanel .drawer-btn-line {
+        display: block; margin-top: 3px;
+        font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+        font-size: 12px; font-weight: 400; letter-spacing: .02em; color: #7d97b4;
+    }
+
+    /* 位置 / 开度：大数字 + 百分比 + 0–100 滑杆 + 0/100 刻度 */
+    #devSettingsPanel .drawer-pos-row { display: flex; align-items: center; gap: 18px; }
+    #devSettingsPanel .drawer-pos-read {
+        display: flex; align-items: baseline; gap: 2px; min-width: 84px;
+        font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+    }
+    #devSettingsPanel .drawer-pos-num { font-size: 30px; line-height: 1; color: #7dd3fc; }
+    #devSettingsPanel .drawer-pos-pct { font-size: 14px; color: #7d97b4; }
+    #devSettingsPanel .drawer-pos-control { flex: 1; min-width: 0; }
+    #devSettingsPanel .drawer-position-slider {
+        display: block; width: 100%; height: 28px;
+        --slider-hit: 28px; --slider-track: 4px; --slider-thumb: 16px;
+        padding: calc((28px - 4px) / 2) 0; border-radius: 99px;
+        background: linear-gradient(90deg, #075985 0%, #38bdf8 var(--p, 0%), rgba(148, 197, 255, .18) var(--p, 0%));
+        background-clip: content-box;
+        color: #7dd3fc; cursor: pointer;
+    }
+    #devSettingsPanel .drawer-position-slider::-webkit-slider-thumb {
+        background: #7dd3fc; border: 0;
+        box-shadow: 0 0 14px 3px rgba(125, 211, 252, .55);
+    }
+    #devSettingsPanel .drawer-position-slider::-moz-range-thumb {
+        background: #7dd3fc; border: 0;
+        box-shadow: 0 0 14px 3px rgba(125, 211, 252, .55);
+    }
+    #devSettingsPanel .drawer-pos-ticks {
+        display: flex; justify-content: space-between; margin-top: 2px; padding: 0 1px;
+        font-size: 12px; color: #7d97b4;
+        font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+    }
+    #devSettingsPanel .drawer-pos-na { font-size: 12px; color: #7d97b4; }
+
+    /* 控制：开/关/停/内倒（线值小字在下；开描边强调、内倒虚线） */
+    #devSettingsPanel .drawer-acts { display: flex; gap: 10px; }
+    #devSettingsPanel .drawer-act {
+        flex: 1; min-width: 0; min-height: 52px;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 3px; padding: 12px 0;
+        border: 1px solid rgba(148, 197, 255, .28); border-radius: 7px;
+        background: transparent; color: #b8cfe4;
+        font-family: inherit; font-size: 14px; letter-spacing: .2em; cursor: pointer;
+        transition: background .15s, border-color .15s, color .15s;
+    }
+    #devSettingsPanel .drawer-act:hover {
+        background: rgba(56, 189, 248, .06); border-color: rgba(125, 211, 252, .45);
+    }
+    #devSettingsPanel .drawer-act small {
+        display: block; margin-top: 3px; letter-spacing: .02em;
+        font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+        font-size: 12px; color: #7d97b4;
+    }
+    #devSettingsPanel .drawer-act-open {
+        color: #7dd3fc; border-color: rgba(125, 211, 252, .5);
+        background: rgba(56, 189, 248, .10);
+    }
+    #devSettingsPanel .drawer-act-tilt {
+        color: #38bdf8; border-style: dashed; border-color: rgba(56, 189, 248, .5);
+    }
+    #devSettingsPanel .drawer-act:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 2px; }
+
+    /* 运行参数：两列「标签+值在上、滑杆在下」（DOM 仍是 label→input→value，
+       用 grid areas 重排，oninput 的 nextElementSibling 语义完全不变） */
+    #devSettingsPanel .drawer-params-sec .slider-group {
+        display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 26px;
+    }
+    #devSettingsPanel .drawer-params-sec .slider-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas: "label value" "slider slider";
+        align-items: center; column-gap: 10px; row-gap: 2px;
+    }
+    #devSettingsPanel .drawer-params-sec .slider-label {
+        grid-area: label; width: auto; flex: none;
+        font-size: 12.5px; font-weight: 400; letter-spacing: .1em; color: #b8cfe4;
+    }
+    #devSettingsPanel .drawer-params-sec .slider-value {
+        grid-area: value; min-width: 0; flex: none; padding: 0;
+        text-align: right; font-size: 12.5px; font-weight: 500; color: #7dd3fc;
+        font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+    }
+    #devSettingsPanel .drawer-params-sec .slider-row input[type="range"] {
+        grid-area: slider; width: 100%; flex: none;
+        --slider-hit: 28px; --slider-track: 4px; --slider-thumb: 14px;
+        background: rgba(148, 197, 255, .18); background-clip: content-box;
+        color: #7dd3fc;
+    }
+    #devSettingsPanel .drawer-params-sec .slider-row input[type="range"]::-webkit-slider-thumb {
+        background: #7dd3fc; border: 0; box-shadow: 0 0 12px rgba(125, 211, 252, .45);
+    }
+    #devSettingsPanel .drawer-params-sec .slider-row input[type="range"]::-moz-range-thumb {
+        background: #7dd3fc; border: 0; box-shadow: 0 0 12px rgba(125, 211, 252, .45);
+    }
+    #devSettingsPanel .drawer-params-sec .sheet-tip { display: none; }
+
+    /* 设备管理：标题右侧真实当前房间 + 三颗 44px 描边按钮（线性图标） */
+    #devSettingsPanel .drawer-manage-head {
+        display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+        margin-bottom: 11px;
+    }
+    #devSettingsPanel .drawer-manage-head .sheet-sec-title { margin-bottom: 0; }
+    #devSettingsPanel .drawer-room-now {
+        display: block; font-size: 12px; letter-spacing: .06em; color: #7d97b4;
+        white-space: nowrap;
+    }
+    #devSettingsPanel .drawer-mgmt {
+        display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
+    }
+    #devSettingsPanel .drawer-mgmt .btn {
+        display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+        height: 44px; min-height: 44px; padding: 0 10px;
+        border: 1px solid rgba(148, 197, 255, .28); border-radius: 8px;
+        background: rgba(8, 22, 42, .42); color: #b8cfe4;
+        font-size: 13px; font-weight: 500; letter-spacing: .08em;
+        box-shadow: none; filter: none;
+    }
+    #devSettingsPanel .drawer-mgmt .btn:hover {
+        background: rgba(56, 189, 248, .08); border-color: rgba(125, 211, 252, .45);
+        color: #f8fafc; filter: none;
+    }
+    #devSettingsPanel .drawer-mgmt .btn-danger {
+        color: #fcd34d; border-color: rgba(245, 158, 11, .42);
+        background: rgba(245, 158, 11, .06);
+    }
+    #devSettingsPanel .drawer-mgmt .btn-danger:hover {
+        color: #fde68a; border-color: rgba(245, 158, 11, .6);
+        background: rgba(245, 158, 11, .12);
+    }
+
+    /* 命令映射注脚（桌面 only） */
+    #devSettingsPanel .drawer-mapnote {
+        margin-top: 12px; font-size: 12px; line-height: 1.85; color: #7d97b4;
+        font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+    }
+    #devSettingsPanel .drawer-mapnote b { color: #b8cfe4; font-weight: 500; }
+}

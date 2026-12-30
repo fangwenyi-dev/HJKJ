@@ -4405,6 +4405,30 @@
                     _drawerRefreshPending = true;
                 }
                 _maybeRefreshDeviceDrawer(dev.id);
+                // 宽双栏（dir-9）：右列「位置 / 开度」的独立滑杆（drawer-position-slider）
+                // 与卡片大数字同源回写。拖动中跳过（用户的手在滑杆上），松手后的
+                // 轮询或失败强制刷新（force）再同步真值；capability 未过时滑杆不存在，
+                // 这一段自然跳过——绝不凭空补一个"能拖但发不出去"的控件。
+                const drawerPanelForPos = document.getElementById('devSettingsPanel');
+                const drawerPosSlider = drawerPanelForPos
+                    ? drawerPanelForPos.querySelector('.drawer-position-slider') : null;
+                if (drawerPosSlider) {
+                    const drawerCover = findEntityState(dev, 'cover', 'cover', states);
+                    const drawerPosRaw = drawerCover && drawerCover.attributes
+                        ? drawerCover.attributes.position : undefined;
+                    const drawerHasPos = drawerPosRaw !== undefined && drawerPosRaw !== null
+                        && drawerPosRaw !== '' && isFinite(Number(drawerPosRaw));
+                    const drawerPosBusy = Boolean(userInteracting(drawerPosSlider, force));
+                    if (drawerHasPos && !drawerPosBusy) {
+                        const drawerPosNumV = Math.round(Number(drawerPosRaw));
+                        setValueIfChanged(drawerPosSlider, drawerPosNumV);
+                        drawerPosSlider.style.setProperty('--p', drawerPosNumV + '%');
+                        const drawerNumEl = drawerPanelForPos.querySelector('.drawer-pos-num');
+                        if (drawerNumEl) setTextIfChanged(drawerNumEl, String(drawerPosNumV));
+                        const drawerPctEl = drawerPanelForPos.querySelector('.drawer-pos-pct');
+                        if (drawerPctEl) setTextIfChanged(drawerPctEl, '%');
+                    }
+                }
             }
             const stateEl = document.getElementById('dev-state-' + dev.id);
             if (!stateEl) return;
@@ -4497,7 +4521,16 @@
                     // 拖动"判据——旧实现只给滑块加了 USER_INPUT 守卫，数字在
                     // 拖动中会被 2s/30s 轮询写回旧值，与拇指位置来回跳。
                     const slider = document.querySelector('#dev-' + dev.id + ' .position-slider');
-                    const interacting = slider ? userInteracting(slider, force) : false;
+                    // 宽双栏（dir-9）：抽屉里的 drawer-position-slider 是同一台
+                    // 设备的第二个位置控件。拖动它时卡片大数字也必须受保护，
+                    // 否则轮询会先把卡片数字写回旧值，syncWindowVisual 再拿
+                    // 这个旧值去刷新抽屉大数字/窗，预览就会在手指下跳回去。
+                    const drawerPosGuard = (typeof _drawerDevId !== 'undefined' && _drawerDevId === dev.id)
+                        ? document.querySelector('#devSettingsPanel .drawer-position-slider') : null;
+                    let interacting = slider ? userInteracting(slider, force) : false;
+                    if (!interacting && drawerPosGuard) {
+                        interacting = Boolean(userInteracting(drawerPosGuard, force));
+                    }
                     // v2.0.5：大号位置读数与滑块同源；空值显示 --，不伪造 0%。
                     const posNumEl = document.getElementById('dev-pos-' + dev.id);
                     if (posNumEl && !interacting) {
@@ -5317,8 +5350,10 @@
             if (panel.querySelector) {
                 const speed = panel.querySelector('.speed-slider');
                 const strength = panel.querySelector('.strength-slider');
+                const position = panel.querySelector('.drawer-position-slider');
                 if ((speed && userInteracting(speed))
-                        || (strength && userInteracting(strength))) return true;
+                        || (strength && userInteracting(strength))
+                        || (position && userInteracting(position))) return true;
             }
             return false;
         }
@@ -5402,16 +5437,76 @@
                 const panel = document.getElementById('devSettingsPanel');
                 if (panel) {
                     applyVis(panel.querySelector('.win-vis'));
+                    const hasPos = numEl && numEl.textContent.trim() !== '--';
                     const stageNum = panel.querySelector('.win-stage-num');
                     if (stageNum) {
-                        const hasPos = numEl && numEl.textContent.trim() !== '--';
                         stageNum.innerHTML = escapeHtml(hasPos ? String(Math.round(pos)) : '--') +
                             '<small>' + (hasPos ? '%' : '') + '</small>';
                     }
                     const stageMode = panel.querySelector('.win-stage-mode');
                     if (stageMode) stageMode.textContent = mode === 'flat' ? '平开模式' : '内倒模式';
+                    // 宽双栏左窗下方 meta 里的模式词，与胶囊同源刷新；非 5005 无该节点。
+                    const metaMode = panel.querySelector('.win-stage-meta-mode');
+                    if (metaMode) metaMode.textContent = mode === 'flat' ? '平开' : '内倒';
+                    // 右列「位置 / 开度」的大数字与百分比：与左窗同一次刷新写入。
+                    const drawerPosNum = panel.querySelector('.drawer-pos-num');
+                    if (drawerPosNum) drawerPosNum.textContent = hasPos ? String(Math.round(pos)) : '--';
+                    const drawerPosPct = panel.querySelector('.drawer-pos-pct');
+                    if (drawerPosPct) drawerPosPct.textContent = hasPos ? '%' : '';
+                    // 位置滑杆只在非拖动保护下回写（预览/松手/轮询共用一处真源）。
+                    const drawerSlider = panel.querySelector('.drawer-position-slider');
+                    if (drawerSlider) {
+                        const drawerDragging = Boolean(userInteracting(drawerSlider));
+                        if (!drawerDragging) {
+                            const sliderPos = hasPos ? Math.round(pos) : 0;
+                            setValueIfChanged(drawerSlider, sliderPos);
+                            drawerSlider.style.setProperty('--p', sliderPos + '%');
+                        }
+                    }
                 }
             }
+        }
+
+        /** 宽双栏右列「位置 / 开度」滑杆（dir-9 新增）。
+         *  独立 class `drawer-position-slider`，刻意不叫 position-slider——
+         *  卡片主滑块与既有测试/冒烟选择器都按后者定位。oninput 只预览
+         *  （previewDrawerPosition：写卡片大数字 + syncWindowVisual），
+         *  onchange 才调 controlDevicePosition（松手下发）。
+         *  单独成函数是为了让 renderDeviceSettings 在隔离单测里仍能运行：
+         *  那边只抽 renderDeviceSettings 本体，不抽这个 helper。 */
+        function _drawerPositionSliderHtml(devId, entryId, value) {
+            const v = escapeHtml(String(value));
+            return '<div class="drawer-pos-control">' +
+                '<input type="range" class="drawer-position-slider" aria-label="位置" min="0" max="100" step="1"' +
+                ' value="' + v + '" style="--p:' + v + '%"' +
+                ' oninput="previewDrawerPosition(this,\'' + jsAttr(devId) + '\')"' +
+                ' onchange="controlDevicePosition(\'' + jsAttr(devId) + '\', this.value, \'' + jsAttr(entryId) + '\')">' +
+                '<div class="drawer-pos-ticks" aria-hidden="true"><span>0</span><span>100</span></div>' +
+                '</div>';
+        }
+
+        /** 抽屉位置滑杆拖动预览：只改显示，不下发。
+         *  卡片大数字是 syncWindowVisual 的开度真源（轮询也写它），所以先写
+         *  卡片大数字（+单位），再让 syncWindowVisual 一次性带动卡片窗、抽屉
+         *  大窗、左窗大数字与右列开度读数；滑杆自身在本函数里更新 --p 填充。
+         *  这样"只预览"与"轮询回写"共用同一套绘制，不会出现两处各算一份。 */
+        function previewDrawerPosition(el, devId) {
+            if (!el) return;
+            markUserInput(el);
+            const n = Math.round(Number(el.value));
+            const pos = isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
+            el.style.setProperty('--p', pos + '%');
+            const card = document.getElementById('dev-' + devId);
+            const cardNum = card ? card.querySelector('.dev-position-num') : null;
+            if (cardNum) {
+                cardNum.textContent = String(pos);
+                const cardUnit = cardNum.nextElementSibling;
+                if (cardUnit && cardUnit.classList
+                        && cardUnit.classList.contains('dev-position-unit')) {
+                    cardUnit.textContent = '%';
+                }
+            }
+            syncWindowVisual(devId);
         }
 
         function renderDeviceSettings() {
@@ -5454,40 +5549,69 @@
             const speedVal = clampSliderValue(speedEntity, speedMin, speedMax);
             const strengthVal = clampSliderValue(strengthEntity, strengthMin, strengthMax);
 
-            let html = '<div class="sheet-head">' +
-                '<div class="sheet-head-main">' +
-                '<div class="sheet-title" id="devSettingsTitle">' + escapeHtml(devName) + '</div>' +
-                '<div class="sheet-sub">SN: ' + escapeHtml(sn) + '</div></div>' +
-                '<button class="sheet-close" type="button" onclick="closeDeviceSettings()" aria-label="关闭">✕</button>' +
-                '</div>';
-
-            // ── 海天活水·开窗器签名视觉：会打开的窗（dir-5 详情主视觉）──
-            // 大窗 + 英雄数字 + 模式徽章；开度/模式与卡内窗同源（syncWindowVisual
-            // 在轮询/拖动/模式切换时同步刷新）。新增视觉，不替换下方控制控件。
+            // ── 宽双栏（dir-9）数据准备 ──
+            // 右列标题：绿点只在 status 传感器有新鲜值时报（不知道就不写"在线"）。
+            // 机型/模式 meta 与左窗同源；非 5005 不拼"内倒/模式"字样，也不渲染
+            // 含 wind_lock 的节点——既有测试按渲染 HTML 断言非 5005 不得出现它。
             const coverEntityD = findEntityState(dev, 'cover', 'cover', states);
-            const rawPosD = coverEntityD ? coverEntityD.attributes.position : undefined;
+            const rawPosD = coverEntityD && coverEntityD.attributes
+                ? coverEntityD.attributes.position : undefined;
             const posD = (rawPosD === undefined || rawPosD === null || rawPosD === '') ? null : Number(rawPosD);
+            const hasPosD = posD !== null && isFinite(posD);
             const fracD = (posD === null || !isFinite(posD)) ? 0 : Math.max(0, Math.min(100, posD)) / 100;
             const modeD = (supportsWindLock && windLockModeOf(devId) === 'flat') ? 'flat' : 'tilt';
             const sashStyleD = modeD === 'flat'
                 ? 'transform-origin:left center;transform:rotateY(' + (-fracD * 58).toFixed(1) + 'deg)'
                 : 'transform-origin:bottom center;transform:rotateX(' + (fracD * 52).toFixed(1) + 'deg)';
+            const posCapableD = !!(coverEntityD && coverEntityD.attributes
+                && coverEntityD.attributes.position_capable);
+            const statusEntityD = findEntityState(dev, 'sensor', 'status', states);
+            const onlineFreshD = !!(statusEntityD && statusEntityD.state
+                && statusEntityD.state !== 'unknown' && statusEntityD.state !== 'unavailable');
+            const typeLineD = 'cover · ' + (supportsWindLock ? '5005 · 支持内倒' : '开窗器');
+            const metaPartsD = [supportsWindLock ? '5005' : '开窗器'];
+            if (supportsWindLock) {
+                metaPartsD.push('<span class="win-stage-meta-mode">'
+                    + (modeD === 'flat' ? '平开' : '内倒') + '</span>');
+            }
+            if (onlineFreshD) metaPartsD.push('在线');
+
+            let html = '<div class="sheet-head drawer-head">' +
+                '<span class="drawer-dot ' + (onlineFreshD ? 'drawer-dot-on' : 'drawer-dot-idle') + '" aria-hidden="true"></span>' +
+                '<div class="sheet-head-main">' +
+                '<div class="sheet-title" id="devSettingsTitle">' + escapeHtml(devName) + '</div>' +
+                '<div class="sheet-sub drawer-sn">SN: ' + escapeHtml(sn) + '</div>' +
+                '<div class="sheet-sub drawer-sub">' + escapeHtml(typeLineD) + '</div></div>' +
+                '<button class="sheet-close" type="button" onclick="closeDeviceSettings()" aria-label="关闭">✕</button>' +
+                '</div>';
+
+            // ── 左侧大窗：窗 · 实时开度（宽双栏左 44%，通栏高）──
+            // 内倒窗扇上沿内倾 rotateX、平开侧向推开 rotateY，仍由 syncWindowVisual
+            // 按开度/模式写内联 transform（静态值，非 animation）；这里只烘焙首屏。
+            // 窄屏（<1180）桌面专用标题/风注/机型 meta 由 CSS 隐藏，保持原紧凑单列。
             html += '<div class="win-stage">' +
-                '<div class="win-stage-mode">' + (modeD === 'flat' ? '平开模式' : '内倒模式') + '</div>' +
+                '<div class="win-title">窗 · 实时开度</div>' +
+                (supportsWindLock
+                    ? '<div class="win-stage-mode">' + (modeD === 'flat' ? '平开模式' : '内倒模式') + '</div>'
+                    : '') +
                 '<div class="win-vis" data-win-mode="' + modeD + '" aria-hidden="true">' +
                 '<div class="win-frame"></div>' +
                 '<div class="win-gap" style="opacity:' + (fracD * 0.9).toFixed(2) + '"></div>' +
                 '<div class="win-sash" style="' + sashStyleD + '"><div class="win-handle"></div></div></div>' +
                 '<div class="win-stage-read"><div class="win-stage-num">' +
-                (posD === null ? '--' : escapeHtml(String(posD))) +
-                '<small>' + (posD === null ? '' : '%') + '</small></div>' +
-                '<div class="win-stage-cap">' + escapeHtml(devName) + '</div></div>' +
+                (hasPosD ? escapeHtml(String(posD)) : '--') +
+                '<small>' + (hasPosD ? '%' : '') + '</small></div>' +
+                '<div class="win-stage-cap">' + escapeHtml(devName) + '</div>' +
+                '<div class="win-stage-meta">' + metaPartsD.join(' · ') + '</div></div>' +
+                '<div class="win-breeze">海风随开度流入 · 开度越大流光越亮</div>' +
                 '</div>';
+
+            html += '<div class="drawer-body">';
 
             // ── 运行参数：速度 / 力度 ──
             // 松手才发（onchange），拖动中只更新数字并用 markUserInput 打上交互
             // 凭据——30s 无感刷新因此不会在手指底下把滑块拽回去（v1.7.18 原缺陷）。
-            html += '<div class="sheet-sec">' +
+            html += '<div class="sheet-sec drawer-sec drawer-params-sec">' +
                 '<div class="sheet-sec-title">运行参数</div>' +
                 '<div class="slider-group">' +
                 '<div class="slider-row"><span class="slider-label">速度</span>' +
@@ -5525,15 +5649,19 @@
                 const effectiveMode = mode || 'tilt';
                 const tiltOn = effectiveMode === 'tilt';
                 const flatOn = effectiveMode === 'flat';
-                html += '<div class="sheet-sec">' +
-                    '<div class="sheet-sec-title">开窗模式</div>' +
-                    '<div class="control-row">' +
+                html += '<div class="sheet-sec drawer-sec drawer-mode-sec">' +
+                    '<div class="sheet-sec-title">模式</div>' +
+                    '<div class="control-row drawer-modes">' +
                     '<button class="btn btn-mode-a btn-sm' + (tiltOn ? ' is-active' : '') + '"' +
+                    ' type="button"' +
                     ' aria-pressed="' + (tiltOn ? 'true' : 'false') + '"' +
-                    ' onclick="controlDevice(\'' + jsAttr(devId) + '\',\'wind_lock_tilt\',\'' + jsAttr(entryId) + '\')">内倒</button>' +
+                    ' onclick="controlDevice(\'' + jsAttr(devId) + '\',\'wind_lock_tilt\',\'' + jsAttr(entryId) + '\')">内倒' +
+                    '<small class="drawer-btn-line">wind_lock_tilt · "0"</small></button>' +
                     '<button class="btn btn-mode-b btn-sm' + (flatOn ? ' is-active' : '') + '"' +
+                    ' type="button"' +
                     ' aria-pressed="' + (flatOn ? 'true' : 'false') + '"' +
-                    ' onclick="controlDevice(\'' + jsAttr(devId) + '\',\'wind_lock_flat\',\'' + jsAttr(entryId) + '\')">平开</button>' +
+                    ' onclick="controlDevice(\'' + jsAttr(devId) + '\',\'wind_lock_flat\',\'' + jsAttr(entryId) + '\')">平开' +
+                    '<small class="drawer-btn-line">wind_lock_flat · "1"</small></button>' +
                     '</div>' +
                     '<div class="sheet-tip">' + (mode ? '已记录的最近一次下发' : '默认内倒（尚未下发过切换）') +
                     '；真实模式以窗体动作为准。</div>' +
@@ -5544,20 +5672,82 @@
                 _drawerRenderedMode = windLockModeOf(devId);
             }
 
+            // ── 位置 / 开度（dir-9 新增；桌面右列，窄屏隐藏）──
+            // 能力判据与卡片一致：cover.attributes.position_capable 为真才给滑杆。
+            // 缺失/未知只说明"位置能力未知"，绝不画一条拖了也发不出去的假滑杆。
+            // 滑杆本体走 _drawerPositionSliderHtml（独立 class drawer-position-slider），
+            // 隔离单测只抽 renderDeviceSettings 本体时 typeof 判空，不会抛错。
+            const posValD = hasPosD ? Math.round(posD) : 0;
+            html += '<div class="sheet-sec drawer-sec drawer-position-sec">' +
+                '<div class="sheet-sec-title">位置 / 开度</div>' +
+                '<div class="drawer-pos-row">' +
+                '<div class="drawer-pos-read"><span class="drawer-pos-num">' +
+                (hasPosD ? escapeHtml(String(Math.round(posD))) : '--') +
+                '</span><small class="drawer-pos-pct">' + (hasPosD ? '%' : '') + '</small></div>' +
+                (posCapableD
+                    ? (typeof _drawerPositionSliderHtml === 'function'
+                        ? _drawerPositionSliderHtml(devId, entryId, posValD)
+                        : '')
+                    : '<span class="drawer-pos-na">'
+                        + (coverEntityD ? '不支持百分比定位' : '位置能力未知') + '</span>') +
+                '</div></div>';
+
+            // ── 控制（dir-9 新增；桌面右列，窄屏隐藏）──
+            // 线值口径与卡片/后端 const.py 一致：open="100" close="0" stop="101" a="200"。
+            // 内倒仅 5005；非 5005 不渲染该键（也不拼 a 命令）。
+            html += '<div class="sheet-sec drawer-sec drawer-control-sec">' +
+                '<div class="sheet-sec-title">控制</div>' +
+                '<div class="drawer-acts">' +
+                '<button class="drawer-act drawer-act-open" type="button"' +
+                ' onclick="controlDevice(\'' + jsAttr(devId) + '\',\'open\',\'' + jsAttr(entryId) + '\')">开<small>"100"</small></button>' +
+                '<button class="drawer-act" type="button"' +
+                ' onclick="controlDevice(\'' + jsAttr(devId) + '\',\'close\',\'' + jsAttr(entryId) + '\')">关<small>"0"</small></button>' +
+                '<button class="drawer-act" type="button"' +
+                ' onclick="controlDevice(\'' + jsAttr(devId) + '\',\'stop\',\'' + jsAttr(entryId) + '\')">停<small>"101"</small></button>' +
+                (supportsWindLock
+                    ? '<button class="drawer-act drawer-act-tilt" type="button"' +
+                      ' onclick="controlDevice(\'' + jsAttr(devId) + '\',\'a\',\'' + jsAttr(entryId) + '\')">内倒<small>a · "200"</small></button>'
+                    : '') +
+                '</div></div>';
+
             // ── 设备管理：改名 / 移除 ──
             // 移除放在这里而不是卡片右上角：它与"改名"原本只隔 4px，一次误触就是
             // 整台子设备的实体全灭。破坏性操作必须隔一层，且与主控区分开。
-            html += '<div class="sheet-sec">' +
+            // 图标直接内联（不引新全局常量）：隔离单测只抽 renderDeviceSettings 时
+            // 不会因缺 _svg* 依赖而抛错。
+            html += '<div class="sheet-sec drawer-sec drawer-manage-sec">' +
+                '<div class="drawer-manage-head">' +
                 '<div class="sheet-sec-title">设备管理</div>' +
-                '<div class="sheet-actions">' +
-                '<button class="btn btn-slate btn-sm" type="button" data-room-picker="1" data-room-kind="gateway"' +
+                '<span class="drawer-room-now">当前房间 · '
+                + (roomLabel ? escapeHtml(roomLabel) : '未分配') + '</span></div>' +
+                '<div class="sheet-actions drawer-mgmt">' +
+                '<button class="btn btn-slate btn-sm drawer-mbtn" type="button" data-room-picker="1" data-room-kind="gateway"' +
                     ' data-room-device-id="' + escapeHtml(String(devId)) + '" data-room-entry-id="' + escapeHtml(String(entryId)) +
                     '" data-room-area-id="' + escapeHtml(roomAreaId) + '" data-room-current-name="' + escapeHtml(roomLabel) +
                     '" data-room-device-name="' + escapeHtml(String(devName)) + '"' +
-                    ' onclick="openRoomPickerFromButton(this)">设置房间</button>' +
-                '<button class="btn btn-slate btn-sm" onclick="renameDeviceFromSheet(\'' + jsAttr(devId) + '\',\'' + jsAttr(entryId) + '\',\'' + jsAttr(devName) + '\')">改名</button>' +
-                '<button class="btn btn-danger btn-sm" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'remove\',\'' + jsAttr(entryId) + '\')">移除设备</button>' +
+                    ' onclick="openRoomPickerFromButton(this)">' +
+                    '<svg class="drawer-mgmt-ico" viewBox="0 0 24 24" aria-hidden="true">' +
+                    '<path d="M12 21s7-6.1 7-11a7 7 0 1 0-14 0c0 4.9 7 11 7 11z"/>' +
+                    '<circle cx="12" cy="10" r="2.6"/></svg><span>设置房间</span></button>' +
+                '<button class="btn btn-slate btn-sm drawer-mbtn" type="button" onclick="renameDeviceFromSheet(\'' + jsAttr(devId) + '\',\'' + jsAttr(entryId) + '\',\'' + jsAttr(devName) + '\')">' +
+                    '<svg class="drawer-mgmt-ico" viewBox="0 0 24 24" aria-hidden="true">' +
+                    '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg><span>改名</span></button>' +
+                '<button class="btn btn-danger btn-sm drawer-mbtn drawer-mbtn-danger" type="button" onclick="controlDevice(\'' + jsAttr(devId) + '\',\'remove\',\'' + jsAttr(entryId) + '\')">' +
+                    '<svg class="drawer-mgmt-ico" viewBox="0 0 24 24" aria-hidden="true">' +
+                    '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/>' +
+                    '<path d="M10 11v6M14 11v6"/></svg><span>移除设备</span></button>' +
                 '</div></div>';
+
+            // ── 命令映射注脚（桌面显示、移动端隐藏；非 5005 不拼含 wind_lock 的段）──
+            let mapNoteD = '命令映射：位置→<b>set_position</b> · 速度→<b>set_speed</b> · 力度→<b>set_strength</b>';
+            if (supportsWindLock) {
+                mapNoteD += ' · 内倒→<b>a="200"</b> · 模式→<b>wind_lock_tilt/flat</b>';
+            }
+            mapNoteD += '（线值均为字符串）<br>设备管理：设置房间→<b>set_device_area</b>' +
+                ' · 改名→<b>rename_device</b> · 移除设备→<b>remove</b>';
+            html += '<div class="drawer-mapnote">' + mapNoteD + '</div>';
+
+            html += '</div>'; // close .drawer-body
 
             panel.innerHTML = html;
         }

@@ -3,6 +3,16 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [2.9.8] - 2026-12-30 · 设备详情宽双栏落地（左大窗 + 右控制列 / 位置与控制入详情 / 设备管理三功能）
+
+- **桌面（≥1180px）详情抽屉改宽双栏**：面板 `min(1360px, 100vw-48px) × min(760px, 86vh)`；左列 44% 通栏「窗 · 实时开度」——模式胶囊、大窗（300×380，内倒 rotateX / 平开 rotateY 随开度）、64px 英雄数字 + 设备名 + 真实 meta（5005 · 内倒/平开 · 在线仅在 status 传感器新鲜时显示）+ 底部海风注脚；右列标题（绿点/名称/机型行/SN/圆形关闭）+ 模式 → 位置/开度 → 控制 → 运行参数 → 设备管理 → 命令映射注脚。
+- **位置 / 开度入详情**：新增独立 `drawer-position-slider`（不与卡片 `position-slider` 混用），oninput 只预览（`previewDrawerPosition` 写卡片大数字 + `syncWindowVisual` 同步双窗），onchange 才 `controlDevicePosition` 松手下发；能力只认 cover `position_capable`，未知/不支持给说明不给假滑杆；轮询/失败强刷同源回写并受 `userInteracting` 保护（抽屉滑杆拖动同时保护卡片大数字不被轮询拽回）。
+- **控制入详情**：开/关/停/内倒四键接现有 `controlDevice`（线值 "100"/"0"/"101"/a·"200"），非 5005 不渲染内倒与模式段，渲染 HTML 不含 `wind_lock` 字样。
+- **设备管理三功能**：标题右侧真实当前房间（缺失显示「未分配」）+ 三颗 44px 线性图标按钮：设置房间（`openRoomPickerFromButton`/`set_device_area`）、改名（`renameDeviceFromSheet`/`rename_device`）、移除设备（`controlDevice 'remove'`，保留 confirm 双保险）；桌面移除为琥珀告警描边。
+- **窄屏零回归**：<1180px 保留既有紧凑单列、≤640 仍底部抽屉；桌面专用节点窄屏隐藏，DOM 顺序与运行参数 oninput/onchange 语义原样；管理键 SVG 全局 16px 细线（fill:none/stroke:currentColor）。
+- **功能与性能零回归**：模式 `is-active`/`aria-pressed`/来源文案（默认内倒 vs 已记录）、速度/力度松手提交、移除确认、Esc/遮罩/✕ 关闭与焦点归还全保留；无新增 animation/backdrop-filter/will-change；`animated=backdrop=willChange=0` 桌面与移动全过；既有 pytest 零改动零削弱。
+- **验证**：网关全量 **2859 passed**；Playwright+Edge 冒烟 **57/57**（原 46 条未删 + 新增 T16–T26：宽双栏结构/大窗随开度与模式、位置预览与松手 set_position、开/关/停/内倒命令、三管理键、非 5005、1180–1920 五档无溢出、390 底部单列触控 44、滚动后开详情视口居中且底层不漂移）；真实 HA 金标 `--no-tts` **PASS 26 / FAIL 0**（语音 v1.7.21 未动）。
+
 ## [2.9.7] - 2026-12-30 · 「海天活水」首页顶部落地（胶囊导航 / 网关概览信标+航标 / 房间海图胶囊）
 
 - **顶栏一行**：品牌胶囊（logo + 慧尖科技 + 版本）+ 悬浮导航胶囊（六平台页签：当前页签发光胶囊、Beta 琥珀小标）+ 两枚 44px 圆形操作钮；页签 `role=tab`/aria/roving 键盘/`body.tab-*` 切换语义不变。窄屏自动两行、导航内部横滚。
