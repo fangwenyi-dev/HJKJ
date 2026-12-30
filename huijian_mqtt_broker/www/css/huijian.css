@@ -1687,8 +1687,11 @@ body.sheet-locked { overflow: hidden; }
     animation: none !important;
     will-change: auto !important;
 }
-/* 去掉模糊后透出的星空会更"花"，用更高不透明度的底色补回来 */
-.card { background: linear-gradient(160deg, rgba(12, 33, 56, .94), rgba(10, 26, 48, .92)); }
+/* 去掉模糊后透出的星空会更"花"，用更高不透明度的底色补回来。
+   v2.9.9：必须排除 .card-flush —— 全屋设备 #roomSection 是留空容器，
+   旧规则把它整块刷成 .94 深蓝，直接毁掉「留空原则」与 star-veil 的渐隐。
+   旧规则字符串另保留在下方历史层（tests 钉的是 .card-flush 未受影响）。 */
+.card:not(.card-flush) { background: linear-gradient(160deg, rgba(12, 33, 56, .94), rgba(10, 26, 48, .92)); }
 .rail > .card, .rail > details { background: linear-gradient(160deg, rgba(12, 33, 56, .94), rgba(10, 26, 48, .92)); }
 .header { background: linear-gradient(180deg, rgba(7, 20, 38, .97), rgba(7, 20, 38, .86) 72%, rgba(7, 20, 38, 0)); }
 .icon-btn { background: rgba(255, 255, 255, .09); }
@@ -2788,4 +2791,684 @@ body.tab-weapp #homePanel {
         font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
     }
     #devSettingsPanel .drawer-mapnote b { color: #b8cfe4; font-weight: 500; }
+}
+
+/* =====================================================================
+ * v2.9.9 · 海天留白版（starsea-20261229 / dir-12-homepage-taste）
+ *
+ * 杉本博司时间海景（极简留白 / 统一色调）× 瑞士平面（网格 / 字号层级 /
+ * 单一冰蓝强调）。只作用首页：背景换成中心渐隐的星野；网关概览收进顶栏
+ * 胶囊、#statusCard 绝对定位铺满 #homePanel 宽、默认隐藏、展开走 CSS
+ * transition 弹簧；卡片/场景/房间/工具区统一深蓝通透玻璃与 16/12/999 圆角。
+ *
+ * 写在文件最末：ha-devices.css 在本文件之后加载，故所有覆盖都带
+ * #homePanel / #topTabs / 页面自身 id 提高特异性；功能 id、class、onclick、
+ * 命令值与既有 44px 触控口径一律不动。性能口径：除 7 颗流星外仍由全局
+ * animation/will-change 收敛；backdrop-filter 只在 #statusCard.is-open 时生效。
+ * ===================================================================== */
+
+/* 深蓝玻璃底：手机可读档 .58/.50；桌面 ≥1180 调轻到 .46/.40（dir-12） */
+:root { --taste-base-a: .58; --taste-base-b: .50; }
+@media (min-width: 1180px) {
+    :root { --taste-base-a: .46; --taste-base-b: .40; }
+}
+
+/* ── 0. 星野中心渐隐（z2：高于星点、低于内容；流星在独立 z0 层） ── */
+.star-veil {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    background: radial-gradient(ellipse 72% 62% at 50% 40%,
+        rgba(6, 16, 30, .56) 0%, rgba(6, 16, 30, .26) 46%, transparent 78%);
+}
+
+/* ── 1. 顶栏：品牌胶囊 + 网关概览 + 导航胶囊 + 圆钮 ── */
+.page > .header { gap: 12px; margin: 0; padding: 8px 0 0; align-items: center; }
+.page > .header .brand {
+    height: 46px; padding: 6px 18px 6px 8px; gap: 10px;
+    background:
+        linear-gradient(160deg, rgba(160, 200, 245, .075), rgba(160, 200, 245, .028)),
+        linear-gradient(160deg, rgba(9, 22, 42, var(--taste-base-a)), rgba(9, 22, 42, var(--taste-base-b)));
+    border: 1px solid rgba(255, 255, 255, .10);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07);
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+.page > .header .brand-logo { width: 32px; height: 32px; border-radius: 9px; }
+.page > .header .brand-logo img { border-radius: 9px; }
+.page > .header .brand-text { gap: 8px; }
+.page > .header h1 {
+    font-size: 15.5px; font-weight: 500; letter-spacing: .06em; color: #f4f8fc;
+}
+.page > .header .ver { font-size: 12px; font-weight: 400; color: #8aa3bf; letter-spacing: 0; }
+.page > .header .actions { gap: 8px; }
+.page > .header .icon-btn {
+    width: 44px; height: 44px; color: #b9cde2;
+    background:
+        linear-gradient(160deg, rgba(160, 200, 245, .075), rgba(160, 200, 245, .028)),
+        linear-gradient(160deg, rgba(9, 22, 42, var(--taste-base-a)), rgba(9, 22, 42, var(--taste-base-b)));
+    border: 1px solid rgba(255, 255, 255, .10);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07);
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+.page > .header .icon-btn:hover { color: #f4f8fc; border-color: rgba(255, 255, 255, .20); }
+.page > .header .icon-btn .icon { width: 18px; height: 18px; stroke-width: 1.6; }
+
+#gwOverviewBtn {
+    flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px;
+    height: 46px; padding: 0 18px; border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, .10);
+    background:
+        linear-gradient(160deg, rgba(160, 200, 245, .075), rgba(160, 200, 245, .028)),
+        linear-gradient(160deg, rgba(9, 22, 42, var(--taste-base-a)), rgba(9, 22, 42, var(--taste-base-b)));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07);
+    color: #b9cde2; font: inherit; font-size: 13px; font-weight: 500;
+    line-height: 1; letter-spacing: .08em; white-space: nowrap; cursor: pointer;
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+    transition: border-color .2s, background .2s, color .2s, box-shadow .2s;
+}
+#gwOverviewBtn:hover { border-color: rgba(255, 255, 255, .20); color: #f4f8fc; }
+#gwOverviewBtn[aria-expanded="true"] {
+    border-color: rgba(125, 211, 252, .45); color: #7dd3fc;
+    background: linear-gradient(160deg, rgba(56, 189, 248, .14), rgba(56, 189, 248, .05));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07);
+}
+#gwOverviewBtn:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+#gwOverviewBtn .gw-overview-dot {
+    width: 7px; height: 7px; border-radius: 50%; flex: none;
+    background: #8aa3bf; box-shadow: none;
+    transition: background .2s, box-shadow .2s;
+}
+#gwOverviewBtn.is-ok .gw-overview-dot { background: #34d399; box-shadow: 0 0 9px 2px rgba(52, 211, 153, .45); }
+#gwOverviewBtn.is-warn .gw-overview-dot { background: #f59e0b; box-shadow: 0 0 9px 2px rgba(245, 158, 11, .40); }
+#gwOverviewBtn.is-err .gw-overview-dot { background: #f87171; box-shadow: 0 0 9px 2px rgba(248, 113, 113, .40); }
+#gwOverviewBtn.is-neutral .gw-overview-dot { background: #8aa3bf; box-shadow: none; }
+#gwOverviewBtn .gw-overview-chev {
+    display: inline-block; font-size: 11px; line-height: 1; color: #8aa3bf;
+    transition: transform .3s cubic-bezier(.34, 1.56, .64, 1), color .2s;
+}
+#gwOverviewBtn[aria-expanded="true"] .gw-overview-chev { transform: rotate(180deg); color: #7dd3fc; }
+/* 类选择器一并保留：`.gw-overview-btn` / `.gw-overview-label` 是 DOM 钩子，
+   样式主体走 id 以提高特异性，但类名仍需有归属（DOM hook 覆盖审计）。 */
+.gw-overview-btn { order: 0; }
+.gw-overview-label { display: inline; }
+
+#topTabs {
+    background:
+        linear-gradient(160deg, rgba(160, 200, 245, .06), rgba(160, 200, 245, .02)),
+        linear-gradient(160deg, rgba(9, 22, 42, var(--taste-base-a)), rgba(9, 22, 42, var(--taste-base-b)));
+    border: 1px solid rgba(255, 255, 255, .10);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07);
+}
+#topTabs .top-tab { padding: 0 14px; color: #b9cde2; }
+#topTabs .top-tab:hover { color: #f4f8fc; background: rgba(255, 255, 255, .04); }
+#topTabs .top-tab.active {
+    color: #e6f2fc; background: rgba(125, 211, 252, .11);
+    box-shadow: inset 0 0 0 1px rgba(125, 211, 252, .26);
+}
+/* 平台页签激活时首页不在屏内：概览按钮同步收起，避免回来残留展开态（JS 负责 class，
+   这里只负责显示隐藏；必须 !important 压过基础 display:inline-flex）。 */
+body.tab-huawei #gwOverviewBtn,
+body.tab-tuya #gwOverviewBtn,
+body.tab-apple #gwOverviewBtn,
+body.tab-vivo #gwOverviewBtn,
+body.tab-weapp #gwOverviewBtn { display: none !important; }
+
+/* ── 2. 网关概览收纳：绝对定位铺满 #homePanel 宽，默认不可见、不占流 ── */
+#homePanel { position: relative; }
+#homePanel #statusCard {
+    position: absolute; top: 8px; left: 0; right: 0; z-index: 30;
+    margin: 0; padding: 22px 26px 20px;
+    border-radius: 16px; border: 1px solid rgba(255, 255, 255, .20);
+    background:
+        linear-gradient(160deg, rgba(160, 200, 245, .075), rgba(160, 200, 245, .028)),
+        rgba(9, 22, 42, .80);
+    box-shadow: 0 10px 26px rgba(2, 8, 18, .26), inset 0 1px 0 rgba(255, 255, 255, .07);
+    max-height: calc(100vh - 32px);
+    overflow-x: hidden; overflow-y: auto;
+    overscroll-behavior: contain;
+    opacity: 0; visibility: hidden; pointer-events: none;
+    transform: translateY(-10px) scale(.96);
+    transform-origin: 50% 0;
+    transition: transform .46s cubic-bezier(.22, 1.36, .36, 1), opacity .26s ease, visibility .26s linear;
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+#homePanel #statusCard.is-open {
+    opacity: 1; visibility: visible; pointer-events: auto;
+    transform: none;
+    -webkit-backdrop-filter: blur(18px) saturate(140%) !important;
+    backdrop-filter: blur(18px) saturate(140%) !important;
+}
+#homePanel #statusCard .status-top { margin-bottom: 14px; }
+#homePanel #statusCard .status-top h2 { font-size: 18px; font-weight: 600; letter-spacing: .08em; }
+#homePanel #statusCard .status-top p { font-size: 13px; color: #8aa3bf; }
+#homePanel #statusCard .status-top .panel-sync-tip { font-size: 13px; color: #8aa3bf; }
+#homePanel #statusSummary { font-size: 12px; letter-spacing: .08em; }
+#homePanel #statusGrid { margin-bottom: 0; }
+#homePanel #statusGrid .status-item .label,
+#homePanel #statusGrid .status-item .value { font-size: 13px; }
+#homePanel #statusGrid .status-item + .status-item { margin-left: 22px; }
+#homePanel #statusGrid .status-item + .status-item::before { left: -11px; }
+#homePanel #gatewayContainer { margin: 20px 0 0; }
+#homePanel #gatewayContainer .gateway-item > .gateway-header {
+    height: 60px; min-height: 60px;
+    background:
+        linear-gradient(160deg, rgba(160, 200, 245, .06), rgba(160, 200, 245, .02)),
+        linear-gradient(160deg, rgba(9, 22, 42, var(--taste-base-a)), rgba(9, 22, 42, var(--taste-base-b)));
+    border: 1px solid rgba(255, 255, 255, .10);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07);
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+#homePanel #gatewayContainer .gateway-item:hover > .gateway-header {
+    border-color: rgba(125, 211, 252, .42);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07), 0 0 18px rgba(56, 189, 248, .10);
+}
+#homePanel #gatewayContainer .gw-avatar { box-shadow: 0 0 16px 4px rgba(56, 189, 248, .22); }
+#homePanel #gatewayContainer .gateway-sub,
+#homePanel #gatewayContainer .gateway-room,
+#homePanel #gatewayContainer .gateway-count,
+#homePanel #gatewayContainer .gateway-sn,
+#homePanel #gatewayContainer .gw-chev { color: #8aa3bf; }
+#homePanel #gatewayContainer .gw-add {
+    background: rgba(56, 189, 248, .05); border-color: rgba(125, 211, 252, .35); color: #7dd3fc;
+}
+
+/* 窄屏：概览标题/摘要上下排、信标两列；网关卡铺满一行、SN/徽标另起一行，
+   让手机展开后与 dir-12 的纵向「港口」一致。网关容器由旧横滑改回纵向铺排。 */
+@media (max-width: 860px) {
+    #homePanel #statusGrid .status-item + .status-item { margin-left: 0; }
+    #homePanel #statusGrid .status-item + .status-item::before { content: none; }
+}
+@media (max-width: 640px) {
+    #homePanel #statusCard { top: 6px; padding: 18px 16px 16px; }
+    #homePanel #statusCard .status-top { align-items: flex-start; gap: 8px; margin-bottom: 12px; }
+    #homePanel #statusCard .status-top > div { display: block; }
+    #homePanel #statusCard .status-top h2 { font-size: 18px; letter-spacing: .06em; }
+    #homePanel #statusCard .status-top p { margin-top: 6px; font-size: 12.5px; line-height: 1.5; }
+    #homePanel #statusCard .status-top .panel-sync-tip { font-size: 12.5px; }
+    #homePanel #statusSummary { padding: 5px 12px; font-size: 11.5px; letter-spacing: .04em; }
+    /* 手机概览四信标仍 2×2；11px 是移动端极限小字号（design 的紧凑双列），
+       否则 390px 下 "MQTT 客户端" 会与值折成两行、把弹层拉高。 */
+    #homePanel #statusGrid { margin-top: 0; gap: 8px 12px; }
+    #homePanel #statusGrid .status-item { gap: 5px; }
+    #homePanel #statusGrid .status-item .dot { width: 6px; height: 6px; }
+    #homePanel #statusGrid .status-item .label,
+    #homePanel #statusGrid .status-item .value { font-size: 11px; }
+    #homePanel #gatewayContainer {
+        flex-wrap: wrap; overflow: visible; gap: 10px;
+        margin-top: 18px; padding: 0;
+    }
+    #homePanel #gatewayContainer .gateway-item { flex: 1 1 100%; max-width: none; }
+    #homePanel #gatewayContainer .gateway-item > .gateway-header {
+        height: auto; min-height: 60px; padding: 10px 14px 10px 12px;
+        gap: 10px; flex-wrap: wrap; row-gap: 4px;
+    }
+    #homePanel #gatewayContainer .gw-id { flex: 1 1 auto; }
+    #homePanel #gatewayContainer .gw-tile-side { flex: 1 1 100%; margin-left: 46px; gap: 8px; }
+    #homePanel #gatewayContainer .gw-tile-side .gateway-sn { flex: 1 1 auto; }
+    #homePanel #gatewayContainer .gw-tile-side .badge { font-size: 10px; padding: 2px 8px; }
+    #homePanel #gatewayContainer .gw-chev { display: inline; }
+    #homePanel #gatewayContainer .gw-add {
+        display: inline-flex !important; flex: 0 0 auto;
+        height: 48px; min-height: 48px; padding: 0 18px; font-size: 12px;
+    }
+}
+@media (max-width: 480px) {
+    #homePanel #statusCard { top: 4px; padding: 16px 14px 14px; }
+}
+
+/* ── 3. 房间栏：顶部发丝线 + 上内边距 + 收紧 margin；胶囊横滑右缘渐隐 ── */
+#homePanel .room-bar {
+    margin: 32px 0 26px; padding: 18px 0 0;
+    border-top: 1px solid rgba(255, 255, 255, .06);
+    background: transparent;
+}
+#homePanel .room-bar[hidden] + .layout { margin-top: 32px; }
+#homePanel .room-label { margin-right: 6px; color: #8aa3bf; font-size: 11.5px; letter-spacing: .22em; }
+#homePanel .room-tabs {
+    display: flex; flex-wrap: nowrap; align-items: center; gap: 8px;
+    flex: 0 1 auto; min-width: 0; padding: 2px 0;
+    overflow-x: auto; overflow-y: hidden;
+    -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(90deg, #000 92%, transparent);
+    mask-image: linear-gradient(90deg, #000 92%, transparent);
+}
+#homePanel .room-tabs::-webkit-scrollbar { display: none; }
+#homePanel .room-tab {
+    height: 34px; min-height: 34px; padding: 0 15px; gap: 7px;
+    border-radius: 999px; border: 1px solid rgba(255, 255, 255, .10); color: #b9cde2;
+    font-size: 12.5px;
+    background:
+        linear-gradient(160deg, rgba(160, 200, 245, .06), rgba(160, 200, 245, .02)),
+        linear-gradient(160deg, rgba(9, 22, 42, var(--taste-base-a)), rgba(9, 22, 42, var(--taste-base-b)));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07);
+}
+#homePanel .room-tab:hover { color: #f4f8fc; background: rgba(56, 189, 248, .10); }
+#homePanel .room-tab .cnt { color: #8aa3bf; font-size: 11.5px; }
+#homePanel .room-tab.active {
+    color: #e6f2fc; background: rgba(125, 211, 252, .11);
+    border-color: rgba(125, 211, 252, .42);
+    box-shadow: inset 0 0 0 1px rgba(125, 211, 252, .10), inset 0 1px 0 rgba(255, 255, 255, .07);
+}
+#homePanel .room-tab.active .cnt { color: #7dd3fc; }
+#homePanel .room-note { color: #8aa3bf; font-size: 12px; }
+#homePanel .room-note .dot { background: rgba(56, 189, 248, .70); }
+
+/* 房间标题：22px / 500，副行 12.5 另起一行（ha-devices 的 baseline 合排改回
+   dir-12 的两行节奏），工具列仍是搜索 + 两个分段器。 */
+#homePanel .room-head { align-items: flex-start; gap: 16px; margin: 0 0 22px; }
+#homePanel .room-head > div:first-child { display: block; min-width: 0; }
+#homePanel .room-head h2 {
+    font-size: 22px; font-weight: 500; letter-spacing: .06em; line-height: 1.2; color: #f4f8fc;
+}
+#homePanel .room-head p {
+    margin-top: 6px; color: #8aa3bf; font-size: 12.5px; line-height: 1.45;
+    white-space: normal; overflow: visible; text-overflow: clip;
+}
+#homePanel .room-tools { gap: 10px; }
+#homePanel .search-box {
+    width: 230px; height: 40px; min-height: 40px; padding: 0 15px; border-radius: 12px;
+    background:
+        linear-gradient(160deg, rgba(160, 200, 245, .06), rgba(160, 200, 245, .02)),
+        linear-gradient(160deg, rgba(9, 22, 42, var(--taste-base-a)), rgba(9, 22, 42, var(--taste-base-b)));
+    border: 1px solid rgba(255, 255, 255, .10); color: #8aa3bf;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07);
+}
+#homePanel .search-box input { font-size: 13px; color: #f4f8fc; }
+#homePanel .search-box input::placeholder { color: #8aa3bf; }
+#homePanel .seg-filter {
+    padding: 3px; gap: 2px; border-radius: 12px;
+    background:
+        linear-gradient(160deg, rgba(160, 200, 245, .06), rgba(160, 200, 245, .02)),
+        linear-gradient(160deg, rgba(9, 22, 42, var(--taste-base-a)), rgba(9, 22, 42, var(--taste-base-b)));
+    border: 1px solid rgba(255, 255, 255, .10);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07);
+}
+#homePanel .seg-btn { height: 32px; padding: 0 13px; border-radius: 9px; font-size: 12.5px; color: #b9cde2; }
+#homePanel .seg-btn.active {
+    color: #e6f2fc; background: rgba(125, 211, 252, .12);
+    box-shadow: inset 0 0 0 1px rgba(125, 211, 252, .20);
+}
+
+/* ── 4. 场景与快捷：桌面 3 等分铺满；手机 ≤640 单行横滑 ── */
+#homePanel .scene-bar { margin: 0 0 10px; }
+#homePanel .scene-head { margin: 10px 0 14px; align-items: center; gap: 12px; }
+#homePanel .scene-head .group-label { margin: 0; }
+#homePanel .scene-source { color: #8aa3bf; font-size: 12px; }
+#homePanel .group-label {
+    min-height: 0; margin: 10px 0 14px; gap: 8px;
+    color: #b9cde2; font-size: 12px; font-weight: 500; letter-spacing: .14em;
+}
+#homePanel .group-label::before {
+    width: 2px; height: 11px; border-radius: 2px; flex: 0 0 auto;
+    background: rgba(125, 211, 252, .82); box-shadow: none;
+}
+#homePanel .scene-head .group-label::before {
+    width: 2px; height: 11px; border-radius: 2px;
+    background: rgba(125, 211, 252, .82); box-shadow: none;
+}
+#homePanel .group-label .group-count {
+    min-width: 0; height: auto; padding: 0; border-radius: 0; background: none;
+    color: #8aa3bf; font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+    font-size: 11.5px; font-weight: 400; letter-spacing: 0;
+}
+#homePanel .scene-row {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px; margin-bottom: 28px;
+}
+#homePanel .scene-card {
+    display: flex; align-items: center; gap: 12px; min-width: 0; max-width: none;
+    min-height: 60px; padding: 12px 16px; border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, .10);
+    background:
+        linear-gradient(160deg, rgba(160, 200, 245, .06), rgba(160, 200, 245, .02)),
+        linear-gradient(160deg, rgba(9, 22, 42, var(--taste-base-a)), rgba(9, 22, 42, var(--taste-base-b)));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07);
+    color: #f4f8fc; font: inherit; text-align: left; cursor: pointer;
+    transition: border-color .16s, filter .16s, transform .16s;
+}
+#homePanel .scene-card:hover { border-color: rgba(var(--scene-rgb, 148, 197, 255), .32); filter: brightness(1.06); }
+#homePanel .scene-card:active { transform: scale(.99); }
+#homePanel .scene-card.is-running { filter: brightness(1.14); }
+#homePanel .scene-card-primary {
+    --scene-rgb: 125, 211, 252;
+    border-color: rgba(125, 211, 252, .30);
+    background:
+        linear-gradient(160deg, rgba(125, 211, 252, .075), rgba(255, 255, 255, .02)),
+        linear-gradient(160deg, rgba(9, 22, 42, var(--taste-base-a)), rgba(9, 22, 42, var(--taste-base-b)));
+    box-shadow: inset 2px 0 0 rgba(125, 211, 252, .55), inset 0 1px 0 rgba(255, 255, 255, .07);
+}
+#homePanel .scene-card-quick { --scene-rgb: 148, 197, 255; }
+#homePanel .scene-card-icon {
+    width: 34px; height: 34px; flex: 0 0 auto; border-radius: 11px;
+    color: #b9cde2; background: rgba(255, 255, 255, .05);
+    border: 1px solid rgba(255, 255, 255, .10); box-shadow: none;
+}
+#homePanel .scene-card-primary .scene-card-icon {
+    color: #cfe9fb; background: rgba(125, 211, 252, .10); border-color: rgba(125, 211, 252, .26);
+}
+#homePanel .scene-card-icon svg { width: 17px; height: 17px; }
+#homePanel .scene-card-copy { min-width: 0; flex: 1; }
+#homePanel .scene-card-name { color: #f4f8fc; font-size: 13.5px; font-weight: 500; line-height: 1.35; }
+#homePanel .scene-card-meta { margin-top: 3px; color: #8aa3bf; font-size: 12px; line-height: 1.35; }
+#homePanel .scene-card-go { color: rgba(148, 197, 255, .70); font-size: 12px; }
+
+@media (max-width: 640px) {
+    #homePanel .scene-bar { margin-bottom: 20px; }
+    #homePanel .scene-head { margin: 10px 0 12px; }
+    #homePanel .scene-row {
+        display: flex; flex-wrap: nowrap; align-items: stretch;
+        gap: 14px; margin-bottom: 20px; padding: 2px 0 4px;
+        overflow-x: auto; overflow-y: hidden;
+        scrollbar-width: none; -webkit-overflow-scrolling: touch;
+        -webkit-mask-image: linear-gradient(90deg, #000 92%, transparent);
+        mask-image: linear-gradient(90deg, #000 92%, transparent);
+    }
+    #homePanel .scene-row::-webkit-scrollbar { display: none; }
+    #homePanel .scene-card {
+        flex: 0 0 auto; width: min(78vw, 300px); max-width: none;
+        min-height: 60px; padding: 12px 16px; border-radius: 12px;
+    }
+    /* ha-devices 的旧手机压缩规则会隐藏动作前缀与 ▶；dir-12 手机场景卡是
+       300px 整宽横滑卡，信息应完整（与设计稿「一键执行 · 办公室」+ ▶ 一致）。 */
+    #homePanel .scene-meta-action,
+    #homePanel .scene-meta-sep,
+    #homePanel .scene-card-go { display: inline; }
+    #homePanel .scene-card-name,
+    #homePanel .scene-card-meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+
+/* ── 5. 开窗器网格与卡片：自适应列数不变；卡片回到 dir-12 的通透玻璃 ── */
+/* 全屋设备是留空容器：桌面靠 .card:not(.card-flush)；手机上 v2.4.2 的
+   `#roomSection { background: … .52 }` 媒体规则还必须在这里显式压掉，
+   否则整块星空在手机端被刷成半透明深蓝（stars 透不上来）。 */
+#homePanel #roomSection {
+    background: transparent !important;
+    border: 0; box-shadow: none; padding: 0;
+    -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+}
+#homePanel #roomDeviceGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr));
+    gap: 16px; margin-top: 0 !important;
+}
+#homePanel .room-grid .device-item:not(.ha-device) {
+    padding: 14px 16px; border-radius: 16px;
+    background:
+        linear-gradient(160deg, rgba(160, 200, 245, .06), rgba(160, 200, 245, .02)),
+        linear-gradient(160deg, rgba(9, 22, 42, var(--taste-base-a)), rgba(9, 22, 42, var(--taste-base-b)));
+    border: 1px solid rgba(255, 255, 255, .10);
+    box-shadow: 0 10px 26px rgba(2, 8, 18, .26), inset 0 1px 0 rgba(255, 255, 255, .07);
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+#homePanel .room-grid .device-item:not(.ha-device):hover {
+    border-color: rgba(125, 211, 252, .42);
+    box-shadow: 0 0 18px rgba(125, 211, 252, .06), 0 10px 26px rgba(2, 8, 18, .26), inset 0 1px 0 rgba(255, 255, 255, .07);
+    transform: translateY(-1px);
+}
+#homePanel .room-grid .device-item:not(.ha-device)[data-devstate="open"] {
+    border-color: rgba(125, 211, 252, .26);
+    box-shadow: 0 0 18px rgba(125, 211, 252, .06), 0 10px 26px rgba(2, 8, 18, .26), inset 0 1px 0 rgba(255, 255, 255, .07);
+}
+/* 状态条由旧「左侧 3px 色边」改成 dir-12 的顶部 1px 发丝线（仅开窗器卡；
+   HA bento 卡仍走自己的类型 accent 顶线）。 */
+#homePanel .room-grid .device-item:not(.ha-device)::before {
+    content: ''; position: absolute; left: 0; right: 0; top: 0; bottom: auto;
+    width: auto; height: 1px; border-radius: 0;
+    background: rgba(125, 211, 252, .55); opacity: 0;
+    transition: opacity .3s ease; animation: none !important;
+}
+#homePanel .room-grid .device-item:not(.ha-device)[data-devstate="open"]::before { opacity: 1; background: rgba(125, 211, 252, .55); }
+#homePanel .room-grid .device-item:not(.ha-device)[data-devstate="closed"]::before { opacity: 0; background: rgba(125, 211, 252, .55); }
+#homePanel .room-grid .device-item:not(.ha-device)[data-devstate="moving"]::before { opacity: 1; background: rgba(245, 158, 11, .70); animation: none !important; }
+#homePanel .room-grid .device-item:not(.ha-device)[data-devstate="offline"]::before { opacity: 1; background: rgba(248, 113, 113, .50); }
+
+#homePanel .room-grid .device-item:not(.ha-device) .device-top {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start; column-gap: 8px; row-gap: 0;
+}
+/* 真实 DOM 把 SN 放在 .device-info 里；dir-12 的 SN 独占卡片一行。
+   在卡片内把 .device-top 改 grid、.device-info 用 display:contents 展平，
+   让 SN 跨两列、操作钮留在首行右侧（DOM 顺序与功能钩子不变）。 */
+#homePanel .room-grid .device-item:not(.ha-device) .device-info { display: contents; }
+#homePanel .room-grid .device-item:not(.ha-device) .device-name { grid-column: 1; grid-row: 1; min-width: 0; }
+#homePanel .room-grid .device-item:not(.ha-device) .device-actions { grid-column: 2; grid-row: 1; }
+#homePanel .room-grid .device-item:not(.ha-device) .device-sn { grid-column: 1 / -1; grid-row: 2; }
+#homePanel .room-grid .device-item:not(.ha-device) .device-name {
+    gap: 7px; font-size: 14px; font-weight: 500; letter-spacing: .02em; color: #f4f8fc;
+}
+#homePanel .room-grid .device-item:not(.ha-device) .dev-dot { width: 7px; height: 7px; flex: none; }
+#homePanel .room-grid .device-item:not(.ha-device) .device-sn {
+    margin-top: 7px; color: #8aa3bf; font-size: 12px; letter-spacing: .01em;
+    font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+}
+#homePanel .room-grid .device-item:not(.ha-device) .device-status {
+    margin-top: 5px; color: #b9cde2; font-size: 12px; line-height: 1.35;
+}
+#homePanel .room-grid .device-item:not(.ha-device) .room-chip {
+    margin-left: 0; padding: 2px 8px; border-radius: 999px;
+    color: #b9cde2; background: rgba(255, 255, 255, .045);
+    border: 1px solid rgba(255, 255, 255, .08); font-size: 11px;
+}
+#homePanel .room-grid .device-item:not(.ha-device) .room-chip:hover {
+    color: #e6f2fc; border-color: rgba(125, 211, 252, .35);
+}
+#homePanel .room-grid .device-item:not(.ha-device) .room-chip.unassigned {
+    color: rgba(203, 213, 225, .72); background: rgba(148, 163, 184, .10);
+    border-color: rgba(148, 163, 184, .16);
+}
+#homePanel .room-grid .device-item:not(.ha-device) .device-actions { gap: 6px; }
+#homePanel .room-grid .device-item:not(.ha-device) .device-actions .btn-icon {
+    width: 28px; height: 28px; min-height: 28px; padding: 0; border-radius: 9px;
+    color: #8aa3bf; background: transparent; border: 1px solid rgba(255, 255, 255, .07);
+    box-shadow: none;
+}
+#homePanel .room-grid .device-item:not(.ha-device) .device-actions .btn-icon:hover {
+    color: #f4f8fc; background: rgba(125, 211, 252, .08); border-color: rgba(125, 211, 252, .30);
+}
+#homePanel .room-grid .device-item:not(.ha-device) .device-actions .btn-icon .mini-icon { width: 13px; height: 13px; }
+
+#homePanel .room-grid .device-item:not(.ha-device) .dev-hero {
+    align-items: center; gap: 13px; margin-top: 12px; min-height: 0;
+}
+#homePanel .room-grid .device-item:not(.ha-device) .win-vis { width: 52px; height: 68px; perspective: 420px; }
+#homePanel .room-grid .device-item:not(.ha-device) .win-frame {
+    border: 4px solid rgba(70, 110, 160, .75); border-radius: 5px;
+    background: linear-gradient(180deg, rgba(20, 45, 80, .60), rgba(10, 26, 48, .60));
+    box-shadow: none;
+}
+#homePanel .room-grid .device-item:not(.ha-device) .win-frame::before { width: 3px; background: rgba(70, 110, 160, .75); }
+#homePanel .room-grid .device-item:not(.ha-device) .win-sash {
+    left: 4px; right: 4px; top: 4px; bottom: 4px;
+    border: 3px solid rgba(90, 140, 195, .80); border-radius: 3px;
+    background: linear-gradient(160deg, rgba(125, 211, 252, .24), rgba(56, 189, 248, .10) 45%, rgba(12, 36, 64, .45));
+    box-shadow: 0 -8px 20px rgba(125, 211, 252, .12);
+}
+#homePanel .room-grid .device-item:not(.ha-device) .win-handle {
+    width: 15px; height: 4px; bottom: 5px;
+    background: #7dd3fc; box-shadow: 0 0 8px 1px rgba(125, 211, 252, .5);
+}
+#homePanel .room-grid .device-item:not(.ha-device) .dev-position-num {
+    font-size: 36px; font-weight: 200; letter-spacing: -.01em; line-height: 1; color: #dfeefb;
+    text-shadow: 0 0 18px rgba(125, 211, 252, .20);
+}
+#homePanel .room-grid .device-item:not(.ha-device)[data-devstate="closed"] .dev-position-num { color: #8098b2; text-shadow: none; }
+#homePanel .room-grid .device-item:not(.ha-device)[data-devstate="moving"] .dev-position-num { color: #fcd34d; }
+#homePanel .room-grid .device-item:not(.ha-device)[data-devstate="offline"] .dev-position-num { color: #fca5a5; }
+#homePanel .room-grid .device-item:not(.ha-device) .dev-position-unit { font-size: 13px; color: #8aa3bf; }
+#homePanel .room-grid .device-item:not(.ha-device) .dev-position-cap {
+    margin-left: auto; color: #8aa3bf; font-size: 12px; white-space: nowrap;
+}
+#homePanel .room-grid .device-item:not(.ha-device) .device-hint {
+    margin-top: 12px; padding: 0; gap: 10px; color: #8aa3bf; font-size: 12px;
+}
+#homePanel .room-grid .device-item:not(.ha-device) .device-hint-kv b {
+    color: #b9cde2; font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace; font-weight: 500;
+}
+#homePanel .room-grid .device-item:not(.ha-device) .dev-controls { gap: 9px; margin-top: 14px; padding-top: 0; }
+#homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn {
+    color: #b9cde2; background: rgba(255, 255, 255, .035);
+    border: 1px solid rgba(255, 255, 255, .08); box-shadow: none;
+}
+#homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn:hover { background: rgba(125, 211, 252, .10); color: #f4f8fc; }
+#homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.primary {
+    color: #04121f; background: rgba(125, 211, 252, .92);
+    border-color: transparent; box-shadow: 0 4px 14px rgba(56, 189, 248, .20);
+}
+#homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.primary:hover { background: #7dd3fc; }
+#homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.danger,
+#homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.tilt {
+    color: #b9cde2; background: rgba(255, 255, 255, .035); border-color: rgba(255, 255, 255, .08);
+}
+#homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn .ctrl-icon { width: 17px; height: 17px; }
+
+@media (min-width: 1180px) {
+    #homePanel .room-grid .device-item:not(.ha-device) { padding: 17px 18px; }
+}
+@media (max-width: 640px) {
+    #homePanel #roomDeviceGrid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+    }
+    #homePanel .room-grid .device-item:not(.ha-device) { padding: 12px 12px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .device-top { column-gap: 6px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .device-name { gap: 5px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .device-sn { margin-top: 4px; font-size: 11px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .device-status { margin-top: 4px; font-size: 11px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .device-actions { gap: 4px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .device-actions .btn-icon { width: 26px; height: 26px; min-height: 26px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-hero { gap: 8px; margin-top: 8px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .win-vis { width: 44px; height: 58px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-position-num { font-size: 30px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-position-unit { font-size: 12.5px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-position-cap { font-size: 11px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .device-hint { margin-top: 6px; font-size: 11px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-controls { gap: 6px; margin-top: 10px; }
+}
+@media (max-width: 480px) {
+    /* dir-12 移动修正：房间 chip 让位给名字；位置标签不换行；字号/按钮收一档。 */
+    #homePanel .room-grid .device-item:not(.ha-device) { padding: 13px 14px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .device-top { gap: 5px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .device-name {
+        gap: 5px; font-size: 13px; letter-spacing: 0; flex-wrap: nowrap;
+    }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-name-text {
+        flex: 1 1 auto; display: block; min-width: 0;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        -webkit-line-clamp: unset; -webkit-box-orient: initial; line-height: 1.25;
+    }
+    #homePanel .room-grid .device-item:not(.ha-device) .room-chip { display: none !important; }
+    #homePanel .room-grid .device-item:not(.ha-device) .device-actions .btn-icon { width: 24px; height: 24px; min-height: 24px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .device-actions .btn-icon .mini-icon { width: 11px; height: 11px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .win-vis { width: 38px; height: 50px; perspective: 380px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .win-frame { border-width: 3px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .win-sash { left: 3px; right: 3px; top: 3px; bottom: 3px; border-width: 2px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .win-handle { width: 12px; height: 3px; bottom: 4px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-hero { gap: 9px; margin-top: 10px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-position-num { font-size: 27px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-position-cap { font-size: 11px; white-space: nowrap; }
+    #homePanel .room-grid .device-item:not(.ha-device) .device-hint { margin-top: 6px; font-size: 11px; gap: 10px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-controls { gap: 6px; margin-top: 12px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn .ctrl-icon { width: 16px; height: 16px; }
+}
+
+/* ── 6. 其它 HA 设备（bento）与场景：灰紫/星云紫 → 海天深蓝・冰蓝 ── */
+#homePanel .room-grid .ha-device.bento-card {
+    border-radius: 16px; border-color: rgba(255, 255, 255, .10);
+    background:
+        linear-gradient(160deg, rgba(160, 200, 245, .06), rgba(160, 200, 245, .02)),
+        linear-gradient(160deg, rgba(9, 22, 42, var(--taste-base-a)), rgba(9, 22, 42, var(--taste-base-b)));
+    box-shadow: 0 10px 26px rgba(2, 8, 18, .26), inset 0 1px 0 rgba(255, 255, 255, .07);
+}
+#homePanel .room-grid .ha-device.bento-card.is-on {
+    border-color: rgba(var(--accent-rgb), .32);
+    background:
+        radial-gradient(circle at 82% 4%, rgba(var(--accent-rgb), .10), transparent 52%),
+        linear-gradient(160deg, rgba(var(--accent-rgb), .08), rgba(9, 22, 42, var(--taste-base-a)) 55%);
+    box-shadow: 0 0 18px rgba(var(--accent-rgb), .06), 0 10px 26px rgba(2, 8, 18, .26), inset 0 1px 0 rgba(255, 255, 255, .07);
+}
+#homePanel .room-grid .ha-device.bento-card::before {
+    background: linear-gradient(90deg, transparent, rgba(var(--accent-rgb), .48), transparent);
+    box-shadow: none;
+}
+/* 门锁琥珀告警保留（并沿用 taste 的深蓝底，不让琥珀铺满整卡）。 */
+#homePanel .room-grid .ha-device.bento-card[data-ha-type="lock"][data-ha-on="1"] {
+    border-color: rgba(245, 158, 11, .42) !important;
+    background:
+        radial-gradient(circle at 82% 4%, rgba(245, 158, 11, .14), transparent 55%),
+        linear-gradient(160deg, rgba(9, 22, 42, var(--taste-base-a)), rgba(7, 20, 38, var(--taste-base-b)));
+    box-shadow: 0 0 20px rgba(245, 158, 11, .16), 0 10px 26px rgba(2, 8, 18, .26), inset 0 1px 0 rgba(255, 255, 255, .07) !important;
+}
+
+/* ── 7. 手机 ≤900/≤640/≤480/≤360/≤340：顶栏同行、导航下一行 ── */
+@media (max-width: 900px) {
+    .page > .header { gap: 8px 12px; }
+    #gwOverviewBtn { order: 1; }
+}
+@media (max-width: 640px) {
+    .page > .header { gap: 8px; }
+    #homePanel .room-head { flex-direction: column; gap: 12px; margin: 0 0 18px; }
+    #homePanel .room-head h2 { font-size: 22px; }
+    #homePanel .room-head p { margin-top: 4px; font-size: 12px; }
+    #homePanel .room-tools { width: 100%; gap: 8px; }
+    #homePanel .search-box { width: 100%; height: 40px; min-height: 40px; }
+    /* 让「房间」标签与胶囊同行：旧手机规则是 flex:1 1 0，本层 base 的
+       flex:0 1 auto 若保留会让标签独占一行（390 实测），这里收回。 */
+    /* 手机端稍放宽胶囊间距（18/12），4 个房间时也确有横向滚动余量，
+       让右缘渐隐提示真实成立；仍保持单行 nowrap + 44px 触控高度。 */
+    #homePanel .room-tabs { flex: 1 1 0; gap: 12px; }
+    #homePanel .room-tab { height: 44px; min-height: 44px; padding: 0 18px; font-size: 12px; gap: 5px; }
+    #homePanel .room-bar { margin-bottom: 26px; }
+}
+@media (max-width: 480px) {
+    .page > .header { gap: 6px; }
+    .page > .header .brand { height: 38px; padding: 4px 10px 4px 6px; gap: 6px; }
+    .page > .header .brand-logo { width: 24px; height: 24px; border-radius: 7px; }
+    .page > .header .brand-logo img { border-radius: 7px; }
+    .page > .header .brand-text { gap: 6px; }
+    .page > .header h1 { font-size: 13.5px; letter-spacing: .02em; }
+    .page > .header .ver { font-size: 10.5px; }
+    #gwOverviewBtn { height: 38px; padding: 0 10px; gap: 5px; font-size: 12px; letter-spacing: .02em; }
+    #gwOverviewBtn .gw-overview-dot { width: 6px; height: 6px; }
+    #gwOverviewBtn .gw-overview-chev { font-size: 9px; }
+    .page > .header .actions { gap: 6px; }
+    .page > .header .icon-btn { width: 36px; height: 36px; }
+    .page > .header .icon-btn .icon { width: 15px; height: 15px; }
+    /* 手机开窗器卡：名字不再被挤成 1 字、位置不换行（上面 .room-chip 隐藏规则同在此档）。 */
+    #homePanel .room-grid .device-item:not(.ha-device) .device-name { min-width: 0; }
+    #homePanel .room-grid .device-item:not(.ha-device) .device-info { flex: 1; min-width: 0; }
+}
+@media (max-width: 360px) {
+    .page > .header .brand-logo { width: 22px; height: 22px; }
+    .page > .header h1 { font-size: 12.5px; }
+    .page > .header .ver { font-size: 10px; }
+    #gwOverviewBtn { padding: 0 8px; font-size: 11px; }
+    .page > .header .icon-btn { width: 32px; height: 32px; }
+    .page > .header .icon-btn .icon { width: 14px; height: 14px; }
+}
+@media (max-width: 340px) {
+    .page > .header .brand { height: 34px; padding: 3px 7px 3px 5px; gap: 4px; }
+    .page > .header .brand-logo { width: 20px; height: 20px; }
+    .page > .header .brand-text { gap: 4px; }
+    .page > .header h1 { font-size: 12px; }
+    .page > .header .ver { font-size: 9.5px; }
+    #gwOverviewBtn { height: 34px; padding: 0 7px; gap: 4px; font-size: 10.5px; }
+    #gwOverviewBtn .gw-overview-chev { font-size: 8px; }
+    .page > .header .actions { gap: 4px; }
+    .page > .header .icon-btn { width: 30px; height: 30px; }
+    .page > .header .icon-btn .icon { width: 13px; height: 13px; }
+}
+
+/* ── 8. 流星恢复：只恢复 7 颗 .meteor 的动画（星点/行星/星云仍静态） ──
+   前面的全局 * { animation: none !important } 是滚动性能口径，保留；这里用
+   更高特异性 + !important 只放行流星。reduce 下按官网口径换 slow 关键帧。 */
+.meteor {
+    animation: meteor-fall var(--mdur, 12s) linear var(--mdelay, 0s) infinite !important;
+}
+@media (prefers-reduced-motion: reduce) {
+    .meteor {
+        animation-name: meteor-fall-slow !important;
+        animation-duration: var(--mdur, 12s) !important;
+        animation-iteration-count: infinite !important;
+    }
 }

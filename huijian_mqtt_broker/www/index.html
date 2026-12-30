@@ -6,12 +6,12 @@
     <meta name="theme-color" content="#071426">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='0.9em' font-size='90'%3E%F0%9F%93%A1%3C/text%3E%3C/svg%3E">
     <title>慧尖科技</title>
-<link rel="stylesheet" href="css/huijian.css?v=2.9.8">
-<link rel="stylesheet" href="css/ha-devices.css?v=2.9.8">
-<link rel="stylesheet" href="css/huawei-life.css?v=2.9.8">
-<link rel="stylesheet" href="css/tuya-life.css?v=2.9.8">
-<link rel="stylesheet" href="css/apple-home.css?v=2.9.8">
-<link rel="stylesheet" href="css/vivo-life.css?v=2.9.8">
+<link rel="stylesheet" href="css/huijian.css?v=2.9.9">
+<link rel="stylesheet" href="css/ha-devices.css?v=2.9.9">
+<link rel="stylesheet" href="css/huawei-life.css?v=2.9.9">
+<link rel="stylesheet" href="css/tuya-life.css?v=2.9.9">
+<link rel="stylesheet" href="css/apple-home.css?v=2.9.9">
+<link rel="stylesheet" href="css/vivo-life.css?v=2.9.9">
 </head>
 <body>
     <noscript>
@@ -22,6 +22,8 @@
     <!-- v1.6.27「星辰大海」背景层（对齐小程序 UI 标准 0d2200c5）：
          z0 固定星空（氛围底/星云一朵/星点/行星群由 css + starsky.js 生成，
          流星 7 颗标记式——行程 1100px 全周期只准向下）；内容层 z1 悬浮玻璃。
+         v2.9.9（starsea-20261229 dir-12 海天留白）：去掉海面/月光路/海平线，
+         星野末尾加 .star-veil 中心径向渐隐，让画面中部更静、四周星点仍在。
          aria-hidden：纯装饰，不进辅助技术。 -->
     <div class="star-bg" aria-hidden="true">
         <div class="nebula"></div>
@@ -30,15 +32,7 @@
         <div class="stars-near" id="starsNear"></div>
         <div class="stars-cluster" id="clusters"></div>
         <div class="planets" id="planets"></div>
-    </div>
-    <!-- 「海天活水」融合 UI（starsea-20261229 定案）：地平线 + 静态海面流场。
-         与 .star-bg 同为 z0 装饰层、pointer-events:none，DOM 在其后 ⇒ 海面盖住
-         星空下半部，星点只留在地平线（视口 58%）之上。canvas 由 sea-bg.js 一次
-         绘制（无 rAF 循环），resize 防抖重绘。aria-hidden：纯装饰不进辅助技术。 -->
-    <div class="sea-bg" aria-hidden="true">
-        <canvas class="sea-canvas" id="seaCanvas"></canvas>
-        <div class="sea-moonpath"></div>
-        <div class="sea-horizon"></div>
+        <div class="star-veil"></div>
     </div>
     <!-- v2.4.6（用户点报「手机端流星被挡住了」）：流星单独成层。
          手机上卡片几乎铺满整屏（状态卡 78~399、全屋设备 407~685、右栏 702+），
@@ -50,12 +44,22 @@
     <div class="page">
     <div class="header">
         <div class="brand">
-<span class="brand-logo"><img src="img/logo.png?v=2.9.8" alt="慧尖 logo"></span>
+<span class="brand-logo"><img src="img/logo.png?v=2.9.9" alt="慧尖 logo"></span>
             <div class="brand-text">
                 <h1>慧尖科技</h1>
                 <span class="ver" id="addonVersion"></span>
             </div>
         </div>
+
+        <!-- v2.9.9（dir-12 海天留白）：网关概览收纳到顶栏胶囊。
+             默认收起，点击后在 #homePanel 内以弹簧过渡展开；#statusCard 的
+             全部 id / 结构 / 钩子保持不变，切到平台页签时按钮隐藏。 -->
+        <button class="gw-overview-btn" id="gwOverviewBtn" type="button"
+                aria-expanded="false" aria-controls="statusCard" title="展开网关概览">
+            <span class="gw-overview-dot" aria-hidden="true"></span>
+            <span class="gw-overview-label">网关概览</span>
+            <span class="gw-overview-chev" aria-hidden="true">▾</span>
+        </button>
 
         <!-- 平台页签：与品牌/操作钮同一行（.header 内），样式由 huijian.css 的
              #topTabs 收口；行为与 #topTabs 契约不变。 -->
@@ -81,7 +85,7 @@
     <!-- v2.2.1：顶部概览（系统状态 + 网关瓦片）与房间栏横跨主列/右栏；
          设备按房间过滤，右栏原有远程控制/连接信息保持不动。 -->
     <div id="homePanel" role="tabpanel" aria-labelledby="tabHome">
-    <div class="card card-flush card-dense" id="statusCard">
+    <div class="card card-flush card-dense" id="statusCard" role="region" aria-label="网关概览" aria-hidden="true">
         <div class="status-top">
             <div>
                 <h2>网关概览</h2>
@@ -347,15 +351,14 @@
     <!-- v1.6.25 Web UI 三文件化：css/js 外置（相对路径，兼容 HA ingress 前缀）。
          CURRENT_VERSION 按测试锚留在本文件；huijian.js 复用此全局 let 绑定。
          v1.6.27 新增 starsky.js：纯装饰星野生成器（固定种子，零依赖零网络）。 -->
-<script>let CURRENT_VERSION = '2.9.8';</script>
-<script src="js/starsky.js?v=2.9.8"></script>
-<script src="js/sea-bg.js?v=2.9.8"></script>
-<script src="js/qr.js?v=2.9.8"></script>
-<script src="js/huijian.js?v=2.9.8"></script>
-<script src="js/huawei-life.js?v=2.9.8"></script>
-<script src="js/tuya-life.js?v=2.9.8"></script>
-<script src="js/apple-home.js?v=2.9.8"></script>
-<script src="js/vivo-life.js?v=2.9.8"></script>
-<script src="js/a11y.js?v=2.9.8"></script>
+<script>let CURRENT_VERSION = '2.9.9';</script>
+<script src="js/starsky.js?v=2.9.9"></script>
+<script src="js/qr.js?v=2.9.9"></script>
+<script src="js/huijian.js?v=2.9.9"></script>
+<script src="js/huawei-life.js?v=2.9.9"></script>
+<script src="js/tuya-life.js?v=2.9.9"></script>
+<script src="js/apple-home.js?v=2.9.9"></script>
+<script src="js/vivo-life.js?v=2.9.9"></script>
+<script src="js/a11y.js?v=2.9.9"></script>
 </body>
 </html>

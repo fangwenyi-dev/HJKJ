@@ -1094,6 +1094,15 @@
             else if (ok === ids.length) { text = '全部正常'; cls = 'pill ok'; }
             setTextIfChanged(el, text);
             setClassIfChanged(el, cls);
+            // v2.9.9（dir-12）：顶栏「网关概览」胶囊的状态点跟随同一份探针结果，
+            // 颜色语义与 #statusSummary 完全一致（ok 绿 / warn 琥珀 / err 红 / 中性灰）。
+            const state = err ? 'err' : (warn ? 'warn' : (ok === ids.length ? 'ok' : 'neutral'));
+            const gbtn = document.getElementById('gwOverviewBtn');
+            if (gbtn) {
+                gbtn.classList.remove('is-ok', 'is-warn', 'is-err', 'is-neutral');
+                gbtn.classList.add('is-' + state);
+                gbtn.setAttribute('data-state', state);
+            }
         }
 
         async function checkServiceStatus() {  /* v1.6.22 定案：不展示 credentials 状态项——密码轮换须与
@@ -5304,6 +5313,74 @@
             }
         }
 
+        /* v2.9.9（starsea-20261229 dir-12 海天留白）：网关概览收纳。
+           #statusCard 仍是原节点（id/结构/钩子不变），只在首页内绝对定位，
+           默认 visibility:hidden / opacity:0 / pointer-events:none；展开时加
+           .is-open，由 CSS transition 做弹簧（不用 animation）。外部点击与
+           Esc 关闭，切到任何平台页签也关闭，避免回来时残留展开态。 */
+        function setGatewayOverview(open) {
+            const btn = document.getElementById('gwOverviewBtn');
+            const card = document.getElementById('statusCard');
+            if (!btn || !card) return;
+            const isOpen = !!open;
+            btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+            btn.setAttribute('title', isOpen ? '收起网关概览' : '展开网关概览');
+            card.classList.toggle('is-open', isOpen);
+            card.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
+            if (!isOpen && card.contains(document.activeElement)) btn.focus();
+        }
+
+        function toggleGatewayOverview() {
+            const btn = document.getElementById('gwOverviewBtn');
+            if (!btn) return;
+            setGatewayOverview(btn.getAttribute('aria-expanded') !== 'true');
+        }
+
+        // 其它 sheet 打开时，Esc 先交给 _haEscCloseSheets 关它们；下一下再收概览。
+        function _gwOverviewSheetOpen() {
+            const ids = ['roomPickerRoot', 'haDetailRoot', 'gwSheetRoot', 'devSettingsRoot'];
+            for (let i = 0; i < ids.length; i++) {
+                const root = document.getElementById(ids[i]);
+                if (root && root.classList.contains('is-open')) return true;
+            }
+            return false;
+        }
+
+        function bindGatewayOverview() {
+            const btn = document.getElementById('gwOverviewBtn');
+            const card = document.getElementById('statusCard');
+            if (!btn || !card) return;
+            btn.addEventListener('click', function (event) {
+                event.stopPropagation();
+                toggleGatewayOverview();
+            });
+            document.addEventListener('click', function (event) {
+                if (!card.classList.contains('is-open')) return;
+                const target = event.target;
+                if (target && (btn.contains(target) || card.contains(target))) return;
+                setGatewayOverview(false);
+            });
+            // capture 阶段：必须在网关/设备 sheet 根节点上的内联 onkeydown 之前
+            // 判断「是否有 sheet 打开」——内联处理器会在冒泡到 document 前先
+            // 把 sheet 关掉，若这里用冒泡就会误以为没有 sheet 而把概览一起关掉。
+            document.addEventListener('keydown', function (event) {
+                if (!event || event.key !== 'Escape') return;
+                if (!card.classList.contains('is-open')) return;
+                if (_gwOverviewSheetOpen()) return;
+                setGatewayOverview(false);
+            }, true);
+            // 平台页签由 huawei-life.js 通过 body.tab-* 切换（首页面板同时隐藏）。
+            // 直接观察 body class：无论点击还是键盘 roving 切走，概览都收起。
+            if (window.MutationObserver) {
+                const observer = new MutationObserver(function () {
+                    if (/(^|\s)tab-(huawei|tuya|apple|vivo|weapp)(\s|$)/.test(document.body.className)) {
+                        setGatewayOverview(false);
+                    }
+                });
+                observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+            }
+        }
+
         // 抽屉里的「改名」：renameDevice 成功后 2s 会整卡重建，届时抽屉里挂的还是
         // 旧名字——改完即关，让用户直接看到卡片上的新名字（取消时关掉一张本来
         // 就要退出的面板，代价可忽略；换来的是一份不会自相矛盾的界面）。
@@ -6304,6 +6381,7 @@
         // ========== 启动 ==========
         bindRoomControls();
         bindHaControls();
+        bindGatewayOverview();
         // v2.5.3（W10）：document 级 Escape 收口（只在 sheet 打开时生效）。
         document.addEventListener('keydown', _haEscCloseSheets);
         init();
