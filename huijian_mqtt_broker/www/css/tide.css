@@ -579,8 +579,9 @@ html[data-theme="light"] .theme-option-light {
     gap: 6px; margin-top: 10px; padding-top: 0;
 }
 #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn {
-    height: 44px; min-width: 0; width: auto; border-radius: 13px;
-    flex-direction: row; gap: 0;
+    height: 44px; min-width: 0; width: 100%; aspect-ratio: auto;
+    justify-self: stretch; display: flex; align-items: center; justify-content: center;
+    flex-direction: row; gap: 0; border-radius: 13px;
     color: var(--tide-muted); background: var(--tide-pill);
     border: 1px solid var(--tide-line); box-shadow: none;
 }
@@ -989,7 +990,7 @@ html[data-theme="light"] .oc-tag { background: rgba(255, 253, 247, .6); }
     #homePanel .room-grid .device-item:not(.ha-device) .dev-position-unit { font-size: 15px; }
     #homePanel .room-grid .device-item:not(.ha-device) .dev-position-cap { font-size: 9px; }
     #homePanel .room-grid .device-item:not(.ha-device) .dev-controls { gap: 6px; margin-top: 9px; }
-    #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn { height: 44px; border-radius: 12px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn { height: 38px; border-radius: 12px; }
     #homePanel .room-grid .device-item:not(.ha-device) .device-hint { margin-top: 6px; font-size: 10px; gap: 6px; }
 }
 @media (max-width: 480px) {
@@ -998,8 +999,7 @@ html[data-theme="light"] .oc-tag { background: rgba(255, 253, 247, .6); }
     .page > .header .brand-logo { width: 24px; height: 24px; }
     .page > .header .brand-text { gap: 0; }
     .page > .header h1 { font-size: 13.5px; letter-spacing: .02em; }
-    /* 版本号与切换器的非当前档让位给 320px 单行顶栏；当前模式仍一眼可见可切换 */
-    .page > .header .ver { display: none; }
+    /* 切换器的非当前档让位给 320px 单行顶栏；当前模式仍一眼可见可切换 */
     .page > .header .actions { gap: 6px; }
     .page > .header .icon-btn { width: 36px; height: 36px; }
     .theme-switch { height: 38px; padding: 3px; }
@@ -1016,7 +1016,7 @@ html[data-theme="light"] .oc-tag { background: rgba(255, 253, 247, .6); }
     #homePanel .room-grid .device-item:not(.ha-device) .dev-position-unit { font-size: 13.5px; }
     #homePanel .room-grid .device-item:not(.ha-device) .dev-position-cap { font-size: 8.5px; }
     #homePanel .room-grid .device-item:not(.ha-device) .dev-controls { gap: 5px; margin-top: 8px; }
-    #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn { height: 44px; border-radius: 11px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn { height: 38px; border-radius: 11px; }
     #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn .ctrl-icon { width: 15px; height: 15px; }
 }
 @media (max-width: 360px) {
@@ -1059,4 +1059,133 @@ html[data-theme="light"] .oc-tag { background: rgba(255, 253, 247, .6); }
     }
     html[data-theme="dark"] .star-bg,
     html[data-theme="dark"] .meteor-fx { opacity: 0 !important; }
+}
+
+/* v2.10.2 · 掌间潮汐：按设计稿 04 修正手机端三处根因 ——
+   ① 筛选组 228+112px 超过 320/360 可用宽而折成两行 → 紧凑一组；
+   ② .ctrl-btn 残留桌面 aspect-ratio:1/1 + width:min(44px,100%)，在
+      两列 4 键卡上仍占 44px 而相互重叠 → 宽度交还网格、高度按手机收紧；
+   ③ 场景卡 78vw 让第二张只剩一条缝 → 半宽双卡；主视觉数字恢复设计稿的
+      大字号 + 下方「开启位置」；状态移到数字下方并带状态点。
+   仅限 ≤640px 作用域，桌面开窗器卡仍保持 3/4 等分等高条形（同一次
+   aspect-ratio 修复会让桌面也得到设计稿的整列宽主控键）。 */
+@media (max-width: 640px) {
+    /* 搜索单独一行，两个分段器并在同一行，320px 也不折行 */
+    #homePanel .room-tools { gap: 8px; }
+    #homePanel .room-tools .seg-filter { padding: 3px; gap: 1px; flex: 0 1 auto; }
+    #homePanel .room-tools .seg-btn { height: 32px; padding: 0 8px; font-size: 11px; border-radius: 10px; }
+    #homePanel .room-head h2 { font-size: 28px; letter-spacing: .04em; }
+    #homePanel .room-head p { font-size: 12px; }
+
+    /* 编辑式分区标题（场景与快捷 / 开窗器 / 其他设备） */
+    #homePanel .group-label,
+    #homePanel .scene-head .group-label {
+        gap: 8px; margin: 13px 0 10px;
+        font-family: var(--tide-serif);
+        font-size: 20px; font-weight: 500; line-height: 1.2;
+        letter-spacing: .05em; color: var(--tide-ink);
+    }
+    #homePanel .group-label::before,
+    #homePanel .scene-head .group-label::before { display: none; }
+    #homePanel .group-label .group-count {
+        margin-top: -2px; font-family: var(--tide-ui);
+        font-size: 11px; font-weight: 400; color: var(--tide-faint);
+    }
+    #homePanel .scene-head { margin: 8px 0 10px; gap: 8px; }
+    #homePanel .scene-source { font-size: 11px; }
+
+    /* 场景：半宽双卡 + 暖琥珀快捷卡，两张都能完整看见 */
+    #homePanel .scene-row { gap: 10px; padding: 2px 0 4px; margin-bottom: 18px; }
+    #homePanel .scene-card {
+        flex: 0 0 auto; width: calc((100% - 10px) / 2); max-width: none;
+        min-height: 54px; padding: 10px 12px; gap: 10px; border-radius: 14px;
+    }
+    #homePanel .scene-card-icon { width: 30px; height: 30px; }
+    #homePanel .scene-card-icon svg { width: 15px; height: 15px; }
+    #homePanel .scene-card-name { font-size: 13px; }
+    #homePanel .scene-card-meta { font-size: 10.5px; }
+    #homePanel .scene-card-go { font-size: 11px; }
+    #homePanel .scene-card-quick {
+        background: linear-gradient(145deg, var(--tide-brass-soft), var(--tide-card) 68%);
+        border-color: var(--tide-brass-line);
+        box-shadow: inset 2px 0 0 var(--tide-brass), inset 0 1px 0 var(--tide-highlight);
+    }
+    #homePanel .scene-card-quick .scene-card-icon {
+        color: var(--tide-brass); background: var(--tide-brass-soft);
+        border-color: var(--tide-brass-line);
+    }
+    #homePanel .scene-card-quick .scene-card-go { color: var(--tide-brass); }
+
+    /* 开窗器卡：调整视觉顺序（DOM 未动，仅 flex order） */
+    #homePanel .room-grid .device-item:not(.ha-device) { display: flex; flex-direction: column; }
+    #homePanel .room-grid .device-item:not(.ha-device) > .device-top { order: 1; }
+    #homePanel .room-grid .device-item:not(.ha-device) > .dev-hero { order: 2; align-items: center; gap: 8px; margin-top: 8px; }
+    #homePanel .room-grid .device-item:not(.ha-device) > .device-status {
+        order: 3; display: block; position: relative;
+        margin-top: 6px; padding: 0 0 0 10px; min-height: 0;
+        font-size: 11px; line-height: 1.4; color: var(--tide-text2);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    #homePanel .room-grid .device-item:not(.ha-device) > .device-status::before {
+        content: ''; position: absolute; left: 0; top: 50%;
+        width: 5px; height: 5px; margin-top: -2.5px; border-radius: 50%;
+        background: var(--tide-faint); flex: none;
+    }
+    #homePanel .room-grid .device-item:not(.ha-device)[data-devstate="open"] > .device-status::before {
+        background: var(--tide-accent); box-shadow: 0 0 6px 1px var(--tide-accent-soft);
+    }
+    #homePanel .room-grid .device-item:not(.ha-device)[data-devstate="moving"] > .device-status::before {
+        background: var(--tide-brass);
+    }
+    #homePanel .room-grid .device-item:not(.ha-device)[data-devstate="offline"] > .device-status::before {
+        background: var(--tide-coral);
+    }
+    #homePanel .room-grid .device-item:not(.ha-device) > .slider-group { order: 4; margin-top: 2px; }
+    #homePanel .room-grid .device-item:not(.ha-device) > .device-hint { order: 5; margin-top: 7px; }
+    #homePanel .room-grid .device-item:not(.ha-device) > .dev-controls { order: 6; gap: 5px; margin-top: 8px; }
+
+    /* 读数：大号衬线数字 + 单位并排，「开启位置」落在下一行（设计稿版式） */
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-hero-read {
+        display: grid; grid-template-columns: auto auto; grid-template-rows: auto auto;
+        align-items: end; justify-content: start;
+        column-gap: 2px; row-gap: 3px; align-self: stretch;
+    }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-position-num {
+        grid-column: 1; grid-row: 1; font-size: 40px; line-height: .86; letter-spacing: -.06em;
+    }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-position-unit {
+        grid-column: 2; grid-row: 1; align-self: end;
+        margin: 0 0 4px 0; font-size: 16px;
+    }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-position-cap {
+        grid-column: 1 / -1; grid-row: 2; margin: 0;
+        text-align: left; font-size: 10px; letter-spacing: .06em; white-space: nowrap;
+    }
+    #homePanel .room-grid .device-item:not(.ha-device) .win-vis { width: 42px; height: 56px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn { height: 38px; border-radius: 11px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn .ctrl-icon { width: 15px; height: 15px; }
+}
+@media (max-width: 480px) {
+    #homePanel .room-grid .device-item:not(.ha-device) .device-name { font-size: 14px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .win-vis { width: 40px; height: 54px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-position-num { font-size: 38px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-position-unit { font-size: 14px; margin-bottom: 3px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-position-cap { font-size: 9.5px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .device-status { font-size: 10.5px; padding-left: 9px; }
+    #homePanel .scene-card { min-height: 52px; padding: 9px 11px; gap: 9px; }
+    #homePanel .scene-card-icon { width: 28px; height: 28px; }
+    #homePanel .scene-card-name { font-size: 12.5px; }
+    #homePanel .scene-card-meta { font-size: 10px; }
+}
+@media (max-width: 360px) {
+    #homePanel .room-tools .seg-btn { padding: 0 7px; font-size: 10.5px; }
+    #homePanel .room-head h2 { font-size: 26px; }
+    #homePanel .group-label, #homePanel .scene-head .group-label { font-size: 18px; margin: 11px 0 8px; }
+    #homePanel .scene-card { min-height: 50px; padding: 8px 10px; gap: 8px; }
+    #homePanel .scene-card-meta { font-size: 9.5px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .win-vis { width: 36px; height: 48px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-position-num { font-size: 35px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-position-unit { font-size: 12.5px; margin-bottom: 2px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .dev-controls { gap: 4px; }
+    #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn { height: 36px; border-radius: 10px; }
 }

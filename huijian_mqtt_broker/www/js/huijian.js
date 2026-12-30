@@ -1774,7 +1774,7 @@
                 '<div class="dev-hero-read">' +
                 '<span class="dev-position-num" id="dev-pos-' + safeDevId + '">' + escapeHtml(currentPos) + '</span>' +
                 '<span class="dev-position-unit">' + (currentPos === '--' ? '' : '%') + '</span>' +
-                '<span class="dev-position-cap">位置</span></div></div>';
+                '<span class="dev-position-cap">开启位置</span></div></div>';
 
             // === 位置滑块（卡片上的唯一主控件，按机型能力渲染） ===
             // v1.7.33（全量审计）：位置滑块此前无条件渲染且 min/max 硬编码
@@ -6215,8 +6215,12 @@
                     numberEntity.state === 'unknown' || numberEntity.state === 'unavailable') {
                 return '--';
             }
-            const unit = (numberEntity.attributes && numberEntity.attributes.unit_of_measurement) || '';
-            return numberEntity.state + unit;
+    const unit = (numberEntity.attributes && numberEntity.attributes.unit_of_measurement) || '';
+    // 潮汐 v2.10.2：HA 的 number 实体常把 99 上报为 "99.0"；卡片摘要按
+    // 设计稿显示整数档位（99% / 35%），非整数（如 12.5）原样保留。
+    const raw = String(numberEntity.state).trim();
+    const pretty = /^-?\d+\.0+$/.test(raw) ? String(Number(raw)) : raw;
+    return pretty + unit;
         }
 
         // 滑块初值：读不到就落区间起点（number 实体恒存在、只是首轮可能还没

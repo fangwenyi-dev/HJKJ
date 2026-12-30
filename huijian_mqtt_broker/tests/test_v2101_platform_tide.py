@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v2.10.1 平台配置页潮汐设计回归。
+"""v2.10.2 平台配置页潮汐设计回归。
 
 钉住设计稿 v6 `沿用_移动端与平台配置` 的四类视觉语言：
 编辑式页头（编号 + 大标题 + 四色调色板）、深绿玻璃主视觉、
@@ -40,8 +40,8 @@ def test_every_platform_panel_has_an_editorial_tide_header():
 
 
 def test_platform_stylesheet_loads_last_and_scopes_all_five_panels():
-    plat_at = INDEX.index("css/tide-platforms.css?v=2.10.1\"")
-    tide_at = INDEX.index("css/tide.css?v=2.10.1\"")
+    plat_at = INDEX.index("css/tide-platforms.css?v=2.10.2\"")
+    tide_at = INDEX.index("css/tide.css?v=2.10.2\"")
     assert plat_at > tide_at, "平台覆盖层必须在 tide.css 之后加载"
     for panel in PANELS:
         assert f"#{panel}" in PLAT_CODE, f"平台样式缺 {panel} 作用域"

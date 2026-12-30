@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v2.10.1 潮汐仪表（夜潮 / 日潮）主题契约。
+"""v2.10.2 潮汐仪表（夜潮 / 日潮）主题契约。
 
 钉住四件事：明暗主题在绘制前恢复、顶栏切换器是真实可聚焦控件、
 浅色主题只切视觉不改布局、偏好持久化失败时能安全回退。
@@ -18,10 +18,10 @@ TIDE_CODE = re.sub(r"/\*.*?\*/", "", TIDE, flags=re.S)
 
 def test_theme_boot_runs_before_styles_and_tide_loads_last():
     assert '<html lang="zh-CN" data-theme="dark">' in INDEX
-    boot_at = INDEX.index('js/theme-boot.js?v=2.10.1"')
-    assert boot_at < INDEX.index('css/huijian.css?v=2.10.1"'), "主题预置必须先于样式表"
-    tide_at = INDEX.index('css/tide.css?v=2.10.1"')
-    assert tide_at > INDEX.index('css/vivo-life.css?v=2.10.1"'), "潮汐覆盖层必须最后加载"
+    boot_at = INDEX.index('js/theme-boot.js?v=2.10.2"')
+    assert boot_at < INDEX.index('css/huijian.css?v=2.10.2"'), "主题预置必须先于样式表"
+    tide_at = INDEX.index('css/tide.css?v=2.10.2"')
+    assert tide_at > INDEX.index('css/vivo-life.css?v=2.10.2"'), "潮汐覆盖层必须最后加载"
     assert "defer" not in INDEX and "async" not in INDEX
 
 
@@ -52,8 +52,11 @@ def test_dark_and_light_tokens_exist_and_light_hides_star_layers():
 
 
 def test_tide_is_an_overlay_and_does_not_touch_the_adaptive_grid():
-    assert "grid-template-columns" not in TIDE_CODE, \
+    # 潮汐层可以为自己新开的读数区/平台区写 grid，但绝不能重写首页
+    # #roomDeviceGrid 的自适应列规则（12 台设备的 5 列密度由那一处决定）。
+    assert "repeat(auto-fill" not in TIDE_CODE, \
         "潮汐层只做视觉，不得重写 #roomDeviceGrid 的自适应列规则"
+    assert not re.search(r"#roomDeviceGrid\s*\{", TIDE_CODE)
     assert ".win-sash" in TIDE_CODE and "win-frame" in TIDE_CODE, "真实窗扇必须有潮汐配色"
     assert "rotateX(" not in TIDE_CODE and "rotateY(" not in TIDE_CODE, \
         "窗扇开合角度仍由 JS 内联样式写，CSS 不另立规则"
@@ -76,10 +79,11 @@ def test_theme_js_persists_with_fail_safe_and_has_startup_hook():
 
 
 def test_theme_toggle_survives_narrow_header_without_breaking_actions():
-    # 窄屏只保留当前档、隐藏版本号，但下载/刷新仍是 36px 圆钮；不得把切换器隐藏
+    # 窄屏只保留切换器的当前档，但版本号（品牌字标纵向两行，不占横宽）与
+    # 两个 36px 圆钮仍需同排显示；不得把切换器或版本号隐藏。
     assert "html[data-theme=\"dark\"] .theme-option-light" in TIDE
     assert "html[data-theme=\"light\"] .theme-option-dark" in TIDE
-    assert re.search(r"\.page > \.header \.ver \{ display: none; \}", TIDE), \
-        "≤480 版本号让位，主题切换器与两个操作钮才能保持一行"
+    assert not re.search(r"\.page > \.header \.ver \{ display: none; \}", TIDE), \
+        "≤480 版本号应保留（品牌字标纵向排布），不再用隐藏版本来换顶栏宽度"
     assert "initTheme();" in JS.split("// ========== 启动 ==========")[-1], \
         "主题初始化必须挂在启动序列里"
