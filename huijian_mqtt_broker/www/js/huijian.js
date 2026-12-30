@@ -1343,11 +1343,14 @@
                     'onclick="openGatewaySheet(\'' + jsAttr(entryId) + '\')" ' +
                     'onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();openGatewaySheet(\'' + jsAttr(entryId) + '\')};" ' +
                     'title="点击管理网关 / 配对子设备">' +
-                '<div class="gw-id"><span class="gw-avatar">📡</span><div class="gw-meta">' +
+                '<div class="gw-id"><span class="gw-avatar" aria-hidden="true"></span><div class="gw-meta">' +
                 '<span class="gateway-name">' + safeName + '</span>' +
-                '<span class="gateway-sn">SN: ' + safeSn + '</span>' +
+                '<span class="gateway-sub">' +
+                '<span class="gateway-room" id="gw-room-' + safeEntryId + '"></span>' +
                 '<span class="gateway-count" id="gw-count-' + safeEntryId + '">—</span>' +
+                '</span>' +
                 '</div></div><div class="gw-tile-side">' +
+                '<span class="gateway-sn">SN ' + safeSn + '</span>' +
                 pairBadge +
                 '<span class="gw-chev" aria-hidden="true">›</span></div>' +
                 '</div>' +
@@ -1363,10 +1366,10 @@
             else if (disabledBy) why = '已被 ' + disabledBy + ' 禁用';
             else if (state && state !== 'loaded') why = '状态: ' + state;
             return '<div class="gateway-item is-disabled" id="gw-' + escapeHtml(entryId) + '">' +
-                '<div class="gateway-header"><div class="gw-id"><span class="gw-avatar">📡</span><div class="gw-meta">' +
+                '<div class="gateway-header"><div class="gw-id"><span class="gw-avatar" aria-hidden="true"></span><div class="gw-meta">' +
                 '<span class="gateway-name">' + escapeHtml(name) + '</span>' +
-                '<span class="gateway-sn">SN: ' + escapeHtml(sn) + '</span>' +
                 '</div></div><div class="gw-tile-side">' +
+                '<span class="gateway-sn">SN ' + escapeHtml(sn) + '</span>' +
                 '<span class="badge badge-gray" title="条目未启用：' + escapeHtml(why) +
                 '——请到 设置→设备与服务 启用后再操作">' + escapeHtml(why) + '</span>' +
                 '</div></div>' +
@@ -1411,6 +1414,12 @@
                     if (dev.via_device_id) subDevices.push(dev);
                     else gwDevice = dev;  // 网关（parent）设备
                 }
+                const gwRoomEl = document.getElementById('gw-room-' + entryId);
+                if (gwRoomEl) {
+                    const gwRoom = gwDevice && typeof gwDevice.room === 'string'
+                        ? gwDevice.room.trim() : '';
+                    if (gwRoomEl.textContent !== gwRoom) gwRoomEl.textContent = gwRoom;
+                }
                 // 2026-08-28 修复：从网关设备 identifiers 提取真实 SN，
                 // 更新网关卡片 SN 显示（解决 "SN: 未知"，无 SN 等待模式
                 // 下 entry.data.gateway_sn 为空，但设备注册表中已有真实 SN）。
@@ -1421,7 +1430,7 @@
                 if (gwSn) {
                     GATEWAY_SN_BY_ENTRY[entryId] = gwSn;
                     const snEl = document.querySelector('#gw-' + entryId + ' .gateway-sn');
-                    if (snEl) snEl.textContent = 'SN: ' + gwSn;
+                    if (snEl) snEl.textContent = 'SN ' + gwSn;
                 }
                 const embeddedStates = payloadHasStates(devices);
                 try {
@@ -1552,6 +1561,12 @@
                     if (dev.via_device_id) subDevices.push(dev);
                     else gwDevice = dev;
                 }
+                const gwRoomEl = document.getElementById('gw-room-' + entryId);
+                if (gwRoomEl) {
+                    const gwRoom = gwDevice && typeof gwDevice.room === 'string'
+                        ? gwDevice.room.trim() : '';
+                    if (gwRoomEl.textContent !== gwRoom) gwRoomEl.textContent = gwRoom;
+                }
                 let gwSn = gatewaySn || '';
                 // v1.6.3：占位符「未知」不是真实 SN（调用方可能透传），视为空；
                 // 回退提取按本集成 DOMAIN 匹配 identifiers，不再依赖 [0] 位置假设
@@ -1559,7 +1574,7 @@
                 if (gwSn) {
                     GATEWAY_SN_BY_ENTRY[entryId] = gwSn;
                     const snEl = document.querySelector('#gw-' + entryId + ' .gateway-sn');
-                    if (snEl) snEl.textContent = 'SN: ' + gwSn;
+                    if (snEl) snEl.textContent = 'SN ' + gwSn;
                 }
                 // v1.6.6：无感刷新兼管设备集合变化检测。旧逻辑只更新页面上
                 // 已有的 dev-* 元素（新子设备没有对应 DOM，循环直接跳过），
@@ -4657,7 +4672,7 @@
             return {
                 entryId: entryId,
                 name: nameEl ? nameEl.textContent : '慧尖网关',
-                sn: snEl ? snEl.textContent.replace(/^SN:\s*/, '') : '未知',
+                sn: snEl ? snEl.textContent.replace(/^SN:?\s*/, '') : '未知',
                 count: countEl ? countEl.textContent : '—',
                 disabled: item.classList.contains('is-disabled'),
             };
@@ -4759,7 +4774,7 @@
                 const info = _gatewayInfoFromDom(entryId);
                 if (!info) continue;
                 list += '<button class="gw-pick-item" type="button" onclick="openGatewaySheet(\'' +
-                    jsAttr(entryId) + '\')"><span class="gw-avatar">📡</span>' +
+                    jsAttr(entryId) + '\')"><span class="gw-avatar" aria-hidden="true"></span>' +
                     '<span class="gw-pick-main"><span class="gw-pick-name">' + escapeHtml(info.name) +
                     '</span><span class="gw-pick-sn">SN ' + escapeHtml(info.sn) + '</span></span>' +
                     '<span class="gw-pick-go">›</span></button>';

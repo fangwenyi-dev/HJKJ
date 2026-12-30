@@ -2021,3 +2021,411 @@ body.tab-weapp #homePanel {
     .win-stage .win-vis { width: 108px; height: 138px; }
     .win-stage-num { font-size: 38px; }
 }
+
+/* =====================================================================
+ * 首页顶部三块 · 星海胶囊导航（starsea-20261229 dir-6-homepage-real）
+ *
+ * 1) 顶栏一行：品牌胶囊 + 导航胶囊 + 两枚圆形操作钮；
+ * 2) 网关概览去掉卡片框，改为「标题/汇总 + 状态胶囊 + 4 信标 + 网关航标」；
+ * 3) 房间栏改为海图胶囊行（JS 仍按真实设备聚合，未写死任何房间/数字）。
+ *
+ * 只改视觉与结构重排，既有 id / class / onclick / 键盘 / 房间过滤行为全部保留。
+ * 选择器用 .page > .header 与 #homePanel 前缀提高特异性：ha-devices.css 在本
+ * 文件之后加载，其旧断点仍会命中同元素，不能改那两套平台样式文件。
+ * 性能定案不变——本章只写静态渐变/阴影，无 animation、无 backdrop-filter、
+ * 无 will-change，仍由文首 * 收敛规则兜底。
+ * ===================================================================== */
+
+/* ── 1. 顶栏一行 ───────────────────────────────────────────────────── */
+.page > .header {
+    display: flex; align-items: center; gap: 14px; flex-wrap: nowrap;
+    position: relative; top: auto; z-index: 5;
+    padding: 8px 0 0; margin: 0 0 24px;
+    background: transparent; border: 0; border-radius: 0; box-shadow: none;
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+    color: #f8fafc;
+}
+.page > .header .brand {
+    display: flex; align-items: center; gap: 10px; flex: 0 0 auto;
+    position: relative; z-index: 1; height: 46px;
+    padding: 6px 16px 6px 8px; border-radius: 999px;
+    background: rgba(7, 20, 38, .72); border: 1px solid rgba(148, 197, 255, .14);
+    box-shadow: none; white-space: nowrap;
+}
+.page > .header .brand-logo {
+    width: 32px; height: 32px; border-radius: 8px; flex: none;
+    background: transparent; border: 0; box-shadow: none;
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+    animation: none; overflow: hidden;
+}
+.page > .header .brand-logo::before { content: none; }
+.page > .header .brand-logo img {
+    width: 100%; height: 100%; object-fit: cover; border-radius: 8px;
+    filter: drop-shadow(0 0 7px rgba(125, 211, 252, .45));
+}
+.page > .header .brand-text {
+    display: flex; flex-direction: row; align-items: center; gap: 8px;
+    flex-wrap: nowrap; min-width: 0;
+}
+.page > .header h1 {
+    margin: 0; font-size: 16px; line-height: 1; font-weight: 600;
+    letter-spacing: .08em; color: #f8fafc; white-space: nowrap;
+}
+.page > .header .ver {
+    padding: 0; border: 0; border-radius: 0; background: none;
+    color: #7d97b4; font-size: 12px; line-height: 1; font-weight: 400;
+    font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+    letter-spacing: 0; white-space: nowrap;
+}
+.page > .header .actions {
+    display: flex; align-items: center; gap: 8px; flex: 0 0 auto;
+    flex-wrap: nowrap; position: relative; z-index: 1; margin-left: 0;
+}
+.page > .header .icon-btn {
+    width: 44px; height: 44px; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: #b8cfe4; background: rgba(7, 20, 38, .72);
+    border: 1px solid rgba(148, 197, 255, .14); box-shadow: none;
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+.page > .header .icon-btn:hover { color: #f8fafc; background: rgba(125, 211, 252, .10); }
+.page > .header .icon-btn.has-update {
+    color: #34d399; border-color: rgba(52, 211, 153, .48); background: rgba(52, 211, 153, .13);
+}
+.page > .header .icon-btn .icon { width: 18px; height: 18px; stroke-width: 1.6; }
+
+/* 导航胶囊：不用 .top-tabs 选择器（该文件有「平台页签资源不得侵入」测试钉），
+   以 #topTabs 提高特异性压过 huawei-life.css 的旧胶囊。 */
+#topTabs {
+    display: flex; align-items: center; gap: 2px; flex-wrap: nowrap;
+    flex: 0 1 auto; min-width: 0; max-width: 100%;
+    width: auto; height: 46px; padding: 5px 6px; margin: 0 0 0 auto;
+    border-radius: 999px; overflow-x: auto; overflow-y: hidden;
+    background: rgba(7, 20, 38, .72); border: 1px solid rgba(148, 197, 255, .14);
+    box-shadow: none; white-space: nowrap; scroll-snap-type: none;
+    -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+#topTabs::-webkit-scrollbar { display: none; }
+#topTabs .top-tab{
+    display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto;
+    height: 36px; padding: 0 13px; border: 0; border-radius: 999px;
+    background: transparent; color: #b8cfe4;
+    font: inherit; font-size: 13px; font-weight: 500; line-height: 1;
+    letter-spacing: .02em; white-space: nowrap; cursor: pointer;
+    box-shadow: none; scroll-snap-align: none;
+    transition: color .15s, background .15s, box-shadow .15s;
+}
+#topTabs .top-tab:hover{ color: #eaf7ff; background: rgba(255, 255, 255, .04); }
+#topTabs .top-tab.active{
+    color: #eaf7ff; background: rgba(56, 189, 248, .14);
+    box-shadow: inset 0 0 0 1px rgba(125, 211, 252, .38);
+}
+#topTabs .top-tab:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; }
+#topTabs .top-tab-beta{
+    margin-left: 2px; padding: 0; border: 0; border-radius: 0;
+    background: transparent; color: #f59e0b;
+    font-size: 10px; font-weight: 600; line-height: 1;
+}
+
+/* ── 2. 网关概览：悬浮夜空，无卡片框 ─────────────────────────────── */
+#homePanel #statusCard {
+    position: relative; overflow: visible;
+    margin: 0 0 29px; padding: 0;
+    background: transparent; border: 0; border-radius: 0; box-shadow: none;
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+#homePanel #statusCard::before { content: none; }
+#homePanel #statusCard .status-top {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 14px; margin: 0 0 13px;
+}
+#homePanel #statusCard .status-top > div {
+    display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; min-width: 0;
+}
+#homePanel #statusCard .status-top h2 {
+    margin: 0; font-size: 19px; line-height: 1.25; font-weight: 600;
+    letter-spacing: .06em; color: #f8fafc; white-space: nowrap;
+}
+#homePanel #statusCard .status-top p {
+    margin: 0; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+    min-width: 0; font-size: 13px; line-height: 1.45; color: #7d97b4;
+}
+#homePanel #statusCard .status-top .panel-sync-tip {
+    display: inline; margin-left: 0; font-size: 13px; font-weight: 400;
+    color: #7d97b4;
+}
+#homePanel #statusCard .status-top .panel-sync-tip.expired { color: #fbbf24; font-weight: 600; }
+
+/* 状态胶囊：形状/颜色由 .ok/.warn/.bad/.pill-neutral 映射（updateStatusSummary
+   仍写原 class，不改 JS 契约）。::before 是设计稿里的发光点。 */
+#homePanel #statusSummary {
+    display: inline-flex; align-items: center; gap: 7px; flex: 0 0 auto;
+    height: auto; min-height: 0; padding: 5px 14px; border-radius: 999px;
+    border: 1px solid transparent; box-shadow: none;
+    font-size: 12px; font-weight: 500; line-height: 1.4;
+    letter-spacing: .08em; white-space: nowrap;
+}
+#homePanel #statusSummary::before {
+    content: ''; width: 7px; height: 7px; border-radius: 50%;
+    flex: none; background: currentColor;
+}
+#homePanel #statusSummary.ok {
+    color: #34d399; background: rgba(52, 211, 153, .07);
+    border-color: rgba(52, 211, 153, .35);
+}
+#homePanel #statusSummary.ok::before { box-shadow: 0 0 8px 2px rgba(52, 211, 153, .4); }
+#homePanel #statusSummary.warn {
+    color: #fcd34d; background: rgba(245, 158, 11, .07);
+    border-color: rgba(245, 158, 11, .35);
+}
+#homePanel #statusSummary.warn::before { box-shadow: 0 0 8px 2px rgba(245, 158, 11, .35); }
+#homePanel #statusSummary.bad {
+    color: #fca5a5; background: rgba(248, 113, 113, .07);
+    border-color: rgba(248, 113, 113, .35);
+}
+#homePanel #statusSummary.bad::before { box-shadow: 0 0 8px 2px rgba(248, 113, 113, .35); }
+#homePanel #statusSummary.pill-neutral {
+    color: #b8cfe4; background: rgba(148, 197, 255, .06);
+    border-color: rgba(148, 197, 255, .16);
+}
+
+/* 四个状态信标：细竖线分隔、小圆点 + 灰标签 + 亮值。 */
+#homePanel #statusGrid {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0;
+    margin: 0; padding: 0; overflow: visible;
+}
+#homePanel #statusGrid .status-item {
+    display: flex; flex-direction: row; align-items: center; gap: 7px;
+    position: relative; min-width: 0; min-height: 0;
+    margin: 0; padding: 0; border: 0; border-radius: 0;
+    background: transparent; box-shadow: none; overflow: visible; transition: none;
+}
+#homePanel #statusGrid .status-item:hover {
+    transform: none; background: transparent; box-shadow: none;
+}
+#homePanel #statusGrid .status-item + .status-item { margin-left: 40px; }
+#homePanel #statusGrid .status-item + .status-item::before {
+    content: ''; position: absolute; left: -20px; top: 50%;
+    width: 1px; height: 14px; transform: translateY(-50%);
+    background: rgba(148, 197, 255, .16); pointer-events: none;
+}
+#homePanel #statusGrid .status-item .dot {
+    position: static; width: 7px; height: 7px; flex: none; border-radius: 50%;
+    box-shadow: none;
+}
+#homePanel #statusGrid .status-item .dot.dot-ok { box-shadow: 0 0 8px 2px rgba(52, 211, 153, .4); }
+#homePanel #statusGrid .status-item .dot.dot-warn { box-shadow: 0 0 8px 2px rgba(245, 158, 11, .4); }
+#homePanel #statusGrid .status-item .dot.dot-err { box-shadow: 0 0 8px 2px rgba(248, 113, 113, .4); }
+#homePanel #statusGrid .status-item .label {
+    max-width: none; color: #7d97b4; font-size: 13px; font-weight: 500;
+    line-height: 1.3; white-space: nowrap; overflow: visible; text-overflow: clip;
+}
+#homePanel #statusGrid .status-item .value {
+    flex: 0 1 auto; min-width: 0; margin-left: 0; padding-left: 0;
+    color: #f8fafc; font-size: 13px; font-weight: 500; line-height: 1.3;
+    white-space: nowrap; overflow: visible; text-overflow: clip;
+}
+/* 通道就绪时值是设计稿里的青色高亮；异常仍按原 dot-* 语义显示。 */
+#homePanel #statusGrid .status-item:last-child:has(.dot-ok) .value { color: #7dd3fc; }
+
+/* 网关航标胶囊：发光球 + 名称/房间·设备数 + 等宽 SN + 状态徽标 + ›。 */
+.gw-avatar {
+    position: relative; font-size: 0; line-height: 0; color: transparent;
+    border: 0; border-radius: 50%;
+    background: radial-gradient(circle at 38% 34%, #e2f6ff, #7dd3fc 42%, #0ea5e9 62%, rgba(14, 165, 233, .12) 78%);
+    box-shadow: 0 0 22px 6px rgba(56, 189, 248, .28);
+}
+.gw-avatar::after {
+    content: ''; position: absolute; inset: -7px; border-radius: 50%;
+    border: 1px solid rgba(125, 211, 252, .26); pointer-events: none;
+}
+
+#homePanel #gatewayContainer {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+    margin: 22px 0 0; padding: 0; overflow: visible;
+}
+#homePanel #gatewayContainer .gateway-item {
+    flex: 0 0 auto; max-width: 100%; min-width: 0; margin: 0;
+}
+#homePanel #gatewayContainer .gateway-item > .gateway-header {
+    display: flex; align-items: center; justify-content: flex-start; gap: 12px;
+    height: 60px; min-height: 60px; margin: 0; padding: 0 18px 0 12px;
+    border-radius: 999px; border: 1px solid rgba(148, 197, 255, .14);
+    background: rgba(8, 22, 42, .55); box-shadow: none;
+    flex-wrap: nowrap; overflow: visible; white-space: nowrap;
+    transition: border-color .2s, box-shadow .2s;
+}
+#homePanel #gatewayContainer .gateway-item > .gateway-header::before { content: none; }
+#homePanel #gatewayContainer .gateway-item:hover > .gateway-header {
+    border-color: rgba(125, 211, 252, .42);
+    box-shadow: 0 0 18px rgba(56, 189, 248, .10);
+}
+#homePanel #gatewayContainer .gateway-item.is-disabled > .gateway-header {
+    cursor: default; opacity: .8;
+}
+#homePanel #gatewayContainer .gateway-item.is-disabled:hover > .gateway-header {
+    border-color: rgba(148, 197, 255, .14); box-shadow: none;
+}
+#homePanel #gatewayContainer .gw-id { display: flex; align-items: center; gap: 11px; min-width: 0; }
+#homePanel #gatewayContainer .gw-avatar { width: 34px; height: 34px; border-radius: 50%; flex: none; }
+#homePanel #gatewayContainer .gateway-item.is-disabled .gw-avatar { filter: grayscale(.45); opacity: .72; }
+#homePanel #gatewayContainer .gw-meta {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0;
+}
+#homePanel #gatewayContainer .gateway-name {
+    max-width: 100%; color: #f8fafc; font-size: 15px; line-height: 1.2; font-weight: 600;
+    letter-spacing: .04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#homePanel #gatewayContainer .gateway-sub {
+    display: flex; align-items: center; gap: 5px; min-width: 0;
+    color: #7d97b4; font-size: 12px; line-height: 1.2; white-space: nowrap;
+}
+#homePanel #gatewayContainer .gateway-room { color: #7d97b4; font-size: 12px; line-height: 1.2; }
+#homePanel #gatewayContainer .gateway-room:empty { display: none; }
+#homePanel #gatewayContainer .gateway-count {
+    display: inline; margin: 0; padding: 0;
+    color: #7d97b4; font-size: 12px; line-height: 1.2; font-weight: 400; white-space: nowrap;
+}
+/* 只有真实拿到房间才出现分隔点；空房间时 #gw-room 为空且隐藏。 */
+#homePanel #gatewayContainer .gateway-room:not(:empty) + .gateway-count::before {
+    content: '·'; margin-right: 5px; color: #7d97b4;
+}
+#homePanel #gatewayContainer .gw-tile-side {
+    display: flex; align-items: center; gap: 8px; flex: 0 0 auto; margin-left: 8px;
+}
+#homePanel #gatewayContainer .gateway-sn {
+    display: inline; margin: 0; padding: 0; border: 0; border-radius: 0;
+    background: none; color: #7d97b4; font-size: 12px; line-height: 1.2;
+    font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace; white-space: nowrap;
+}
+#homePanel #gatewayContainer .gw-tile-side .badge {
+    gap: 4px; padding: 2px 7px; border-radius: 999px; font-size: 10px;
+}
+#homePanel #gatewayContainer .gw-chev { color: #7d97b4; font-size: 16px; line-height: 1; }
+#homePanel #gatewayContainer .gw-add {
+    flex: 0 0 auto; height: 60px; min-height: 60px; padding: 0 20px 0 16px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    border-radius: 999px; border: 1px dashed rgba(125, 211, 252, .35);
+    background: rgba(56, 189, 248, .04); color: #7dd3fc;
+    font-family: inherit; font-size: 13px; font-weight: 500; letter-spacing: .06em;
+    cursor: pointer; white-space: nowrap; transition: background .18s, border-color .18s;
+}
+#homePanel #gatewayContainer .gw-add:hover {
+    background: rgba(56, 189, 248, .09); border-color: rgba(125, 211, 252, .55);
+}
+#homePanel #gatewayContainer .gw-add .plus { font-size: 17px; line-height: 1; font-weight: 400; }
+#homePanel #gatewayContainer .gw-disabled-note {
+    margin: 6px 0 0 14px; color: #7d97b4; font-size: 10.5px; line-height: 1.45;
+}
+
+/* ── 3. 房间栏：海图胶囊行（去掉整宽条/边框/模糊） ─────────────────── */
+#homePanel .room-bar {
+    display: flex; flex-direction: row; flex-wrap: nowrap;
+    align-items: center; justify-content: flex-start; gap: 8px;
+    width: 100%; padding: 0; margin: 0 0 32px;
+    border: 0; border-radius: 0; background: transparent; box-shadow: none;
+    overflow: visible;
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+}
+#homePanel .room-bar[hidden] { display: none !important; }
+#homePanel .room-label {
+    flex: 0 0 auto; margin-right: 6px; color: #7d97b4;
+    font-size: 12px; line-height: 1; letter-spacing: .3em; white-space: nowrap;
+}
+#homePanel .room-tabs {
+    display: flex; flex-wrap: nowrap; align-items: center; gap: 8px;
+    flex: 0 1 auto; min-width: 0; padding: 0;
+    overflow-x: auto; overflow-y: hidden;
+    scroll-snap-type: none; -webkit-overflow-scrolling: touch; scrollbar-width: none;
+}
+#homePanel .room-tabs::-webkit-scrollbar { display: none; }
+#homePanel .room-tab {
+    display: inline-flex; align-items: center; gap: 7px; flex: 0 0 auto;
+    height: 32px; min-height: 32px; padding: 0 13px;
+    border: 1px solid rgba(148, 197, 255, .14); border-radius: 999px;
+    background: rgba(8, 22, 42, .52); color: #b8cfe4;
+    font-family: inherit; font-size: 12.5px; line-height: 1; font-weight: 500;
+    white-space: nowrap; cursor: pointer; scroll-snap-align: none;
+    transition: color .16s, background .16s, border-color .16s, box-shadow .16s;
+}
+#homePanel .room-tab:hover { color: #f8fafc; background: rgba(56, 189, 248, .10); }
+#homePanel .room-tab .cnt {
+    display: inline; min-width: 0; height: auto; padding: 0; border-radius: 0;
+    background: none; color: #7d97b4; font-size: 11px; line-height: 1; font-weight: 400;
+    font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+}
+#homePanel .room-tab.active {
+    color: #eaf7ff; background: rgba(56, 189, 248, .15);
+    border-color: rgba(125, 211, 252, .5);
+    box-shadow: 0 0 18px rgba(56, 189, 248, .16);
+}
+#homePanel .room-tab.active .cnt { color: #7dd3fc; background: none; }
+#homePanel .room-note {
+    flex: 0 0 auto; margin-left: auto; display: inline-flex; align-items: center;
+    gap: 7px; color: #7d97b4; font-size: 12px; line-height: 1.3; white-space: nowrap;
+}
+#homePanel .room-note .dot { width: 6px; height: 6px; flex: none; background: #38bdf8; opacity: .7; box-shadow: none; }
+/* 标题列与工具列顶对齐（设计稿全屋设备标题顶在房间栏下方 32px 处，
+   原 flex-end 会被 38px 高的搜索/筛选行压下去 ~15px）。只动对齐，不动卡片。 */
+#homePanel .room-head { align-items: flex-start; }
+
+/* ── 窄屏：导航换行内滚 / 信标两列 / 航标横滑 / 房间胶囊横滑 ────────── */
+@media (max-width: 900px) {
+    .page > .header { flex-wrap: wrap; row-gap: 10px; }
+    .page > .header .brand { order: 1; }
+    .page > .header .actions { order: 2; margin-left: auto; }
+    #topTabs { order: 3; flex: 1 0 100%; width: 100%; max-width: 100%; margin: 0; }
+}
+@media (max-width: 860px) {
+    #homePanel #statusGrid {
+        display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 9px 18px; align-items: center;
+    }
+    #homePanel #statusGrid .status-item + .status-item { margin-left: 0; }
+    #homePanel #statusGrid .status-item + .status-item::before { content: none; }
+    #homePanel #statusGrid .status-item .value { white-space: normal; }
+}
+@media (max-width: 640px) {
+    .page > .header { padding-top: 4px; margin-bottom: 16px; gap: 10px; }
+    .page > .header .brand { height: 42px; padding: 5px 13px 5px 6px; gap: 8px; }
+    .page > .header .brand-logo { width: 30px; height: 30px; }
+    .page > .header h1 { font-size: 15px; letter-spacing: .06em; }
+    .page > .header .ver { font-size: 11px; }
+    #topTabs { height: auto; padding: 5px; }
+
+    #homePanel #statusCard { margin-bottom: 22px; }
+    #homePanel #statusCard .status-top { align-items: flex-start; gap: 8px; margin-bottom: 10px; }
+    #homePanel #statusCard .status-top > div { align-items: baseline; gap: 2px 10px; }
+    #homePanel #statusCard .status-top h2 { font-size: 17px; letter-spacing: .04em; }
+    #homePanel #statusCard .status-top p { gap: 2px 6px; font-size: 11.5px; line-height: 1.4; }
+    #homePanel #statusCard .status-top .panel-sync-tip { font-size: 11.5px; }
+    #homePanel #statusSummary { gap: 5px; padding: 4px 10px; font-size: 11px; letter-spacing: .04em; }
+    #homePanel #statusGrid { margin-top: 10px; gap: 8px 12px; }
+    #homePanel #statusGrid .status-item { flex-wrap: wrap; row-gap: 2px; gap: 6px; }
+    #homePanel #statusGrid .status-item .label,
+    #homePanel #statusGrid .status-item .value { font-size: 12px; }
+
+    #homePanel #gatewayContainer {
+        flex-wrap: nowrap; gap: 10px; margin-top: 16px; padding: 0 0 4px;
+        overflow-x: auto; overflow-y: hidden;
+        scroll-snap-type: x proximity; -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+    }
+    #homePanel #gatewayContainer::-webkit-scrollbar { display: none; }
+    #homePanel #gatewayContainer .gateway-item { flex: 0 0 auto; max-width: none; scroll-snap-align: start; }
+    #homePanel #gatewayContainer .gateway-item > .gateway-header {
+        height: 60px; min-height: 60px; padding: 0 16px 0 10px; gap: 10px;
+    }
+    #homePanel #gatewayContainer .gw-avatar { width: 34px; height: 34px; }
+    #homePanel #gatewayContainer .gateway-name { font-size: 14px; }
+    #homePanel #gatewayContainer .gw-add { height: 48px; min-height: 48px; padding: 0 16px; font-size: 12px; }
+
+    #homePanel .room-bar { flex-wrap: wrap; gap: 6px 8px; margin-bottom: 18px; }
+    #homePanel .room-tabs { flex: 1 1 0; gap: 7px; }
+    #homePanel .room-tab { height: auto; min-height: 44px; padding: 0 12px; font-size: 12px; gap: 5px; }
+    #homePanel .room-note { order: 3; flex: 0 0 100%; justify-content: flex-end; margin-left: 0; font-size: 11px; }
+}
+@media (max-width: 360px) {
+    #homePanel #statusGrid { grid-template-columns: 1fr; gap: 7px; }
+}
