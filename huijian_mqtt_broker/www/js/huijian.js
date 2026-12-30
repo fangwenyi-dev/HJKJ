@@ -1799,7 +1799,8 @@
             } else if (posCapable) {
                 html += '<div class="slider-row"><span class="slider-label sr-only">位置</span>' +
                     '<input type="range" class="position-slider" aria-label="位置" min="0" max="100" value="' + (currentPos === '--' ? 0 : escapeHtml(currentPos)) + '"' +
-                    ' oninput="markUserInput(this);var n=this.closest(\'.device-item\').querySelector(\'.dev-position-num\');if(n)n.textContent=this.value;this.nextElementSibling.textContent=this.value+\'%\';syncWindowVisual(\'' + jsAttr(devId) + '\')"' +
+                    ' style="--p:' + Math.max(0, Math.min(100, isFinite(posNum0) ? posNum0 : 0)) + '%"' +
+                    ' oninput="markUserInput(this);this.style.setProperty(\'--p\',this.value+\'%\');var n=this.closest(\'.device-item\').querySelector(\'.dev-position-num\');if(n)n.textContent=this.value;this.nextElementSibling.textContent=this.value+\'%\';syncWindowVisual(\'' + jsAttr(devId) + '\')"' +
                     ' onchange="controlDevicePosition(\'' + jsAttr(devId) + '\', this.value, \'' + jsAttr(entryId) + '\')">' +
                     '<span class="slider-value position-value sr-only">' + escapeHtml(currentPos) + (currentPos === '--' ? '' : '%') + '</span></div>';
             } else {
@@ -5509,6 +5510,15 @@
                 if (gap) gap.style.opacity = (frac * 0.9).toFixed(2);
             };
             if (card) applyVis(card.querySelector('.win-vis'));
+            // 潮汐 v2.10：卡片滑杆的已开段（--p）与窗扇、读数共用同一次同步。
+            // 只在滑杆 value 与本次同步的位置一致时补画进度；用户正在拖动时
+            // value 来自手指、数字/滑杆的回写由既有 userInteracting 守卫拦着，
+            // 这里不新增第六个回写守卫，也不会把拇指下的进度拽回去。
+            const cardSlider = card ? card.querySelector('.position-slider') : null;
+            const sliderPos = (numEl && numEl.textContent.trim() === '--') ? 0 : Math.round(pos);
+            if (cardSlider && String(cardSlider.value) === String(sliderPos)) {
+                cardSlider.style.setProperty('--p', sliderPos + '%');
+            }
             // 抽屉正开着这台：大窗与读数同步（位置真值仍以卡内大数字为准）
             if (_drawerDevId === devId) {
                 const panel = document.getElementById('devSettingsPanel');
@@ -6378,10 +6388,53 @@
             }, 3000);
         }
 
+        // ========== v2.10.0 潮汐明暗主题（夜潮 / 日潮） ==========
+        // 只切视觉：根节点 data-theme 驱动 tide.css，主题偏好写 localStorage。
+        // 默认夜潮；存储不可用（隐私模式/被禁用）时静默回退，不影响控制。
+        const THEME_STORAGE_KEY = 'huijian-theme';
+        function currentTheme() {
+            return (document.documentElement && document.documentElement.getAttribute('data-theme') === 'light')
+                ? 'light' : 'dark';
+        }
+        function syncThemeUi(theme) {
+            const next = theme === 'light' ? 'light' : 'dark';
+            if (document.documentElement) document.documentElement.setAttribute('data-theme', next);
+            const btn = document.getElementById('themeToggle');
+            if (btn) {
+                btn.setAttribute('aria-checked', next === 'dark' ? 'true' : 'false');
+                btn.setAttribute('title', next === 'dark'
+                    ? '当前：夜潮（暗色）· 点击切换到日潮'
+                    : '当前：日潮（明色）· 点击切换到夜潮');
+            }
+            const meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', next === 'dark' ? '#071426' : '#f3eee2');
+        }
+        function applyTheme(theme, persist) {
+            const next = theme === 'light' ? 'light' : 'dark';
+            syncThemeUi(next);
+            if (persist) {
+                try { window.localStorage.setItem(THEME_STORAGE_KEY, next); } catch (e) { /* 存储不可用时仅本次生效 */ }
+            }
+        }
+        function toggleTheme() {
+            applyTheme(currentTheme() === 'dark' ? 'light' : 'dark', true);
+        }
+        function initTheme() {
+            let saved = null;
+            try { saved = window.localStorage.getItem(THEME_STORAGE_KEY); } catch (e) { saved = null; }
+            syncThemeUi((saved === 'light' || saved === 'dark') ? saved : currentTheme());
+            const btn = document.getElementById('themeToggle');
+            if (btn) btn.addEventListener('click', toggleTheme);
+            window.addEventListener('storage', function (ev) {
+                if (ev && ev.key === THEME_STORAGE_KEY) syncThemeUi(ev.newValue);
+            });
+        }
+
         // ========== 启动 ==========
         bindRoomControls();
         bindHaControls();
         bindGatewayOverview();
+        initTheme();
         // v2.5.3（W10）：document 级 Escape 收口（只在 sheet 打开时生效）。
         document.addEventListener('keydown', _haEscCloseSheets);
         init();
