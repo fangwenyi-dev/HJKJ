@@ -17,9 +17,11 @@ HUAWEI_CSS = (WWW / "css/huawei-life.css").read_text(encoding="utf-8")
 TUYA_CSS = (WWW / "css/tuya-life.css").read_text(encoding="utf-8")
 APPLE_CSS = (WWW / "css/apple-home.css").read_text(encoding="utf-8")
 VIVO_CSS = (WWW / "css/vivo-life.css").read_text(encoding="utf-8")
-TIDE_CSS = (WWW / "css/tide.css").read_text(encoding="utf-8")
-TIDE_PLATFORMS_CSS = (WWW / "css/tide-platforms.css").read_text(encoding="utf-8")
+SEA_CSS = (WWW / "css/sea.css").read_text(encoding="utf-8")
+SEA_PLATFORMS_CSS = (WWW / "css/sea-platforms.css").read_text(encoding="utf-8")
 STARSEA_CSS = (WWW / "css/starsea.css").read_text(encoding="utf-8")
+SEA_VIEWS_CSS = (WWW / "css/starsea-views.css").read_text(encoding="utf-8")
+SEA_WEAPP_CSS = (WWW / "css/starsea-weapp.css").read_text(encoding="utf-8")
 INDEX = (WWW / "index.html").read_text(encoding="utf-8")
 SKY = (WWW / "js/starsky.js").read_text(encoding="utf-8")
 JS = (WWW / "js/huijian.js").read_text(encoding="utf-8")
@@ -84,9 +86,9 @@ class TestLayerArchitecture:
         assert "max-width" not in body, "body 限宽会截断星空（宽度已移到 .page）"
 
     def test_theme_color_matches_deep_space(self):
-        # v2.11.0 星辰大海：状态栏主题色与深夜星海底 #040916 同步
+        # v2.12.0 星辰大海：状态栏主题色与深夜星海底 #040916 同步
         assert 'name="theme-color" content="#040916"' in INDEX, \
-            "v2.11.0 星辰大海（深夜星海）主题色应与新底 #040916 一致"
+            "v2.12.0 星辰大海（深夜星海）主题色应与新底 #040916 一致"
 
 
 class TestSkyElements:
@@ -264,9 +266,11 @@ class TestDomHookCoverage:
                    and not re.search(rf"\.{re.escape(c)}\b", TUYA_CSS)
                    and not re.search(rf"\.{re.escape(c)}\b", APPLE_CSS)
                    and not re.search(rf"\.{re.escape(c)}\b", VIVO_CSS)
-                   and not re.search(rf"\.{re.escape(c)}\b", TIDE_CSS)
-                   and not re.search(rf"\.{re.escape(c)}\b", TIDE_PLATFORMS_CSS)
-                   and not re.search(rf"\.{re.escape(c)}\b", STARSEA_CSS)}
+                   and not re.search(rf"\.{re.escape(c)}\b", SEA_CSS)
+                   and not re.search(rf"\.{re.escape(c)}\b", SEA_PLATFORMS_CSS)
+                   and not re.search(rf"\.{re.escape(c)}\b", STARSEA_CSS)
+                   and not re.search(rf"\.{re.escape(c)}\b", SEA_VIEWS_CSS)
+                   and not re.search(rf"\.{re.escape(c)}\b", SEA_WEAPP_CSS)}
         assert not missing, f"重设计遗漏样式归属: {sorted(missing)}"
 
     def test_functions_called_by_onclick_survive(self):

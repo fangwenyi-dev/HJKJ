@@ -58,7 +58,8 @@ def _run_node(script):
 # ── 1. 页面结构 ──────────────────────────────────────────────
 def test_page_has_main_inspector_layout_and_summary():
     assert 'class="layout"' in INDEX, "缺主列 + 检查器栏的 .layout"
-    assert 'class="main"' in INDEX and 'class="rail"' in INDEX, "缺 main/rail"
+    # v2.12.0：首页主列保留；检查器侧栏迁入新版小程序页的 mini-side
+    assert 'class="main"' in INDEX and 'class="mini-side"' in INDEX, "缺 main / mini-side"
     assert 'id="statusCard"' in INDEX, "状态卡 id 丢了"
     assert 'id="statusSummary"' in INDEX, "缺「全部正常/需检查」摘要"
     assert 'class="icon-btn"' in INDEX and 'id="checkUpdateBtn"' in INDEX, \

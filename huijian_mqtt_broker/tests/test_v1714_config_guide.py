@@ -25,9 +25,9 @@ def _schema_keys():
 
 
 def _guide_block():
-    m = re.search(r'id="configGuideCard".*?</details>', HTML, re.S)
-    assert m, "Web 配置说明卡（#configGuideCard）整体丢失"
-    return m.group(0)
+    start = HTML.index('id="configGuideCard"')
+    end = HTML.index('<div class="mini-side">', start)
+    return HTML[start:end]
 
 
 def test_guide_covers_every_schema_key():
@@ -49,7 +49,7 @@ def test_guide_no_ghost_keys():
 def test_guide_rows_are_chinese():
     guide = _guide_block()
     for k in _schema_keys():
-        row = re.search(rf"<code>{k}</code></td><td[^>]*>(.*?)</td>",
+        row = re.search(rf"<code>{k}</code></div><div class=\"mini-cfg-cell\">(.*?)</div>",
                         guide, re.S)
         assert row, f"{k} 说明行结构损坏"
         assert re.search(r"[\u4e00-\u9fff]{2,}", row.group(1)), \
@@ -60,8 +60,8 @@ def test_bridge_default_off_narrative_kept():
     """v1.7.13 定案叙述防回潮（说明卡与 config 默认值同向）。"""
     assert "coexist_bridge_enabled: false" in CFG, "共存桥默认关定案漂移"
     guide = _guide_block()
-    row = re.search(r"<code>coexist_bridge_enabled</code></td>"
-                    r"<td[^>]*>(.*?)</td>", guide, re.S).group(1)
+    row = re.search(r"<code>coexist_bridge_enabled</code></div>"
+                    r"<div class=\"mini-cfg-cell\">(.*?)</div>", guide, re.S).group(1)
     assert "默认关" in row and "1.7.13" in row, "桥开关叙述未随定案更新"
 
 
@@ -74,8 +74,8 @@ def test_discovery_row_narrative_matches_v1762_ruling():
     另一半：只肯定"含首台"而不禁旧口径，改一半也能过。
     """
     guide = _guide_block()
-    row = re.search(r"<code>fast_auto_discovery</code></td>"
-                    r"<td[^>]*>(.*?)</td>", guide, re.S).group(1)
+    row = re.search(r"<code>fast_auto_discovery</code></div>"
+                    r"<div class=\"mini-cfg-cell\">(.*?)</div>", guide, re.S).group(1)
     assert "含首台" in row, "发现项叙述未随 v1.7.62 裁定更新（首台也要确认）"
     assert "1.7.62" in row, "叙述要写明裁定出处，免得下轮被当成笔误改回去"
     assert "全自动" not in row, "回潮：说明卡又对用户承诺首台不用确认"

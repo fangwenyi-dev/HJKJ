@@ -30,7 +30,8 @@ def test_device_overview_no_longer_contains_binding_rail():
     assert 'id="remoteCard"' not in layout_block, "设备总览里不应再出现扫码绑定卡"
     assert 'class="rail"' not in layout_block, "设备总览不应再带右栏"
     assert 'id="remoteCard"' in weapp_block
-    assert 'class="rail"' in weapp_block
+    assert 'class="weapp-root mini-dash"' in weapp_block, "小程序页缺新版仪表容器"
+    assert 'class="mini-side"' in weapp_block, "小程序页缺新版侧栏（添加家人/三步绑定）"
     assert 'id="hubCode"' in weapp_block and 'id="hubQr"' in weapp_block
     assert 'id="hubMembers"' in weapp_block
 

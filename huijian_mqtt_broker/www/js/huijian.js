@@ -5,6 +5,8 @@
         // 旧实现硬编码 v1.5.1，/api/version 失败时页面永远显示过期版本号。
         document.getElementById('addonVersion').textContent = 'v' + CURRENT_VERSION;
         document.getElementById('footerVersion').textContent = 'v' + CURRENT_VERSION;
+        const releaseVersion = document.getElementById('releaseVersion');
+        if (releaseVersion) releaseVersion.textContent = CURRENT_VERSION;
 
         // Ingress 下页面路径形如 /api/hassio_ingress/<token>/index.html（或带尾斜杠），
         // 直连插件端口 10998 时为 /index.html。去掉最后一段得到部署基路径。
@@ -99,6 +101,7 @@
             // 静态徽章先落当前内置版本（防 /api/version 失败时页面顶部空白/陈旧）
             document.getElementById('addonVersion').textContent = 'v' + CURRENT_VERSION;
             document.getElementById('footerVersion').textContent = 'v' + CURRENT_VERSION;
+            if (releaseVersion) releaseVersion.textContent = CURRENT_VERSION;
             try {
                 // v1.6.6：显式禁缓存——插件更新后浏览器启发式缓存仍供旧
                 // version.json/index.html 导致页面版本号陈旧（1.6.4→1.6.5 实锤）
@@ -108,6 +111,7 @@
                     CURRENT_VERSION = verData.addon_version || CURRENT_VERSION;
                     document.getElementById('addonVersion').textContent = 'v' + CURRENT_VERSION;
                     document.getElementById('footerVersion').textContent = 'v' + CURRENT_VERSION;
+                    if (releaseVersion) releaseVersion.textContent = CURRENT_VERSION;
                 }
             } catch (e) { console.log('版本获取失败:', e); }
             await refreshAll();
@@ -607,6 +611,12 @@
             const list = (usable && Array.isArray(info.members)) ? info.members : [];
             const max = (usable && info.membersMax) || 8;
             countEl.textContent = membersText(info);
+            const leftEl = document.getElementById('hubMembersLeft');
+            if (leftEl) {
+                if (!usable) leftEl.textContent = '—';
+                else if (!supported) leftEl.textContent = '成员名额不可用';
+                else leftEl.textContent = '剩余 ' + Math.max(0, max - list.length) + ' 个成员名额';
+            }
             if (empty) {
                 // 成员区只报"我这一趟读到了什么"，不再替用户判"是云端坏了还是本机不通"——
                 // 那句归顶部错误行（它手里有连接类原因），两处各说各的才不会自相矛盾。
@@ -733,6 +743,7 @@
             const gwDot = document.getElementById('hubGwDot');
             const expEl = document.getElementById('hubCodeExp');
             const errEl = document.getElementById('hubError');
+            const connDetailEl = document.getElementById('hubConnDetail');
             if (!dot || !statusEl || !codeEl || !gwEl) return;
             // v1.9.1：巡查状态走视图字段，不走日志——现网实测 /api/hassio/core/logs 只回
             // WARNING 以上，每圈 INFO 留痕在用户与我都能读的通道里不可见（判据见
@@ -778,6 +789,10 @@
                 const adminGate = !!(info && info.adminRequired);
                 dot.className = 'dot ' + (failed ? 'dot-err' : 'dot-unknown');
                 statusEl.textContent = failed ? '读取失败' : (adminGate ? '需要管理员账号' : '未启用');
+                if (connDetailEl) {
+                    connDetailEl.textContent = failed ? '读取失败'
+                        : (adminGate ? '需要管理员账号' : '未启用');
+                }
                 codeEl.textContent = '------';
                 gwEl.textContent = '—';
                 if (gwDot) gwDot.className = 'dot dot-unknown';
@@ -793,6 +808,7 @@
             }
             dot.className = 'dot ' + (info.connected ? 'dot-ok' : 'dot-warn');
             statusEl.textContent = info.connected ? '已连接' : '未连接';
+            if (connDetailEl) connDetailEl.textContent = info.connected ? '已连接 · 云端在线' : '未连接 · 云端离线';
             _bindCode = info.bindCode || '';
             codeEl.textContent = _bindCode || '------';
             // v2.0.7：函数仍返回完整口径（含全部 SN，便于真跑与测试），
@@ -885,6 +901,19 @@
                 if (_copyTimer) clearTimeout(_copyTimer);
                 _copyTimer = setTimeout(function () { btn.textContent = '复制'; }, 1800);
             }
+        }
+
+        /** 新版「连接信息」的复制地址按钮：复制 MQTT 地址，失败给出明确提示。 */
+        async function copyConnAddress() {
+            const text = 'huijian.local:2022';
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(text);
+                    showToast('已复制 MQTT 地址', 'ok');
+                    return;
+                }
+            } catch (e) { /* 非安全上下文下退回提示 */ }
+            showToast('复制失败，请手动选中地址：' + text, 'warn');
         }
 
         // ========== 无感刷新（只更新状态值，不重建 DOM）==========
@@ -1774,7 +1803,7 @@
                 '<div class="dev-hero-read">' +
                 '<span class="dev-position-num" id="dev-pos-' + safeDevId + '">' + escapeHtml(currentPos) + '</span>' +
                 '<span class="dev-position-unit">' + (currentPos === '--' ? '' : '%') + '</span>' +
-                '<span class="dev-position-cap">开启位置</span></div></div>';
+                '<span class="dev-position-cap">位置</span></div></div>';
 
             // === 位置滑块（卡片上的唯一主控件，按机型能力渲染） ===
             // v1.7.33（全量审计）：位置滑块此前无条件渲染且 min/max 硬编码
@@ -5510,7 +5539,7 @@
                 if (gap) gap.style.opacity = (frac * 0.9).toFixed(2);
             };
             if (card) applyVis(card.querySelector('.win-vis'));
-            // 潮汐 v2.10：卡片滑杆的已开段（--p）与窗扇、读数共用同一次同步。
+            // 星辰大海 v2.10：卡片滑杆的已开段（--p）与窗扇、读数共用同一次同步。
             // 只在滑杆 value 与本次同步的位置一致时补画进度；用户正在拖动时
             // value 来自手指、数字/滑杆的回写由既有 userInteracting 守卫拦着，
             // 这里不新增第六个回写守卫，也不会把拇指下的进度拽回去。
@@ -6043,6 +6072,11 @@
                 const complete = sourceComplete && !behindCurrent;
                 renderUpdateBadge(latestVersion, { complete: complete });
                 const hasUpdate = compareVersions(latestVersion, CURRENT_VERSION) > 0;
+                const releaseStateEl = document.getElementById('releaseState');
+                if (releaseStateEl) {
+                    releaseStateEl.textContent = hasUpdate ? ('发现新版本 v' + latestVersion)
+                        : (complete ? '已是最新' : '无法确认最新');
+                }
                 // 2026-12-28 审计 P1-4：手动检查同样给出每个源的成败与版本。
                 let sourceDetail = '';
                 if (result.sources) {
@@ -6110,6 +6144,8 @@
                         sourceDetail;
                 }
             } catch (e) {
+                const releaseStateEl = document.getElementById('releaseState');
+                if (releaseStateEl) releaseStateEl.textContent = '检查失败';
                 content.innerHTML = '<div class="update-box update-err"><div class="update-info">' +
                     '<div class="update-title">检查更新失败</div>' +
                     '<div class="update-desc">' + escapeHtml(e.message) + '</div></div></div>';
@@ -6216,7 +6252,7 @@
                 return '--';
             }
     const unit = (numberEntity.attributes && numberEntity.attributes.unit_of_measurement) || '';
-    // 潮汐 v2.10.2：HA 的 number 实体常把 99 上报为 "99.0"；卡片摘要按
+    // 星辰大海 v2.10.2：HA 的 number 实体常把 99 上报为 "99.0"；卡片摘要按
     // 设计稿显示整数档位（99% / 35%），非整数（如 12.5）原样保留。
     const raw = String(numberEntity.state).trim();
     const pretty = /^-?\d+\.0+$/.test(raw) ? String(Number(raw)) : raw;
@@ -6393,7 +6429,7 @@
         }
 
         // ========== v2.11.0 星辰大海明暗主题（深夜星海 / 晨海） ==========
-        // 只切视觉：根节点 data-theme 驱动 tide/starsea 覆盖层，主题偏好写
+        // 只切视觉：根节点 data-theme 驱动 sea/starsea 覆盖层，主题偏好写
         // localStorage。默认深夜星海；存储不可用（隐私模式/被禁用）时静默回退，
         // 不影响控制。
         const THEME_STORAGE_KEY = 'huijian-theme';

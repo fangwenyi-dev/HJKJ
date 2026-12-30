@@ -1,0 +1,194 @@
+/* ==========================================================================
+ * 慧尖网关 Web UI · 星辰大海（v2.12.0）
+ * 首页／平台页的最终版式：
+ *   1) 平台页签用短名：设备总览 / 华为Beta / 涂鸦Beta / AppleBeta / vivoBeta / 小程序；
+ *      手机六枚页签同一行。
+ *   2) 开窗器卡恢复 v2.9.5 星海版的尺寸与图标：圆钮控制（桌面 44px、手机随列宽）、
+ *      齿轮/改名圆角方形、无窗景插画、位置大读数和「位置」同排。
+ *   3) 圆钮按 3/4 列等分，不重叠。
+ * 本文件在产品最后加载；仍复用底座的 3/4 等分网格与数据钩子。
+ * ========================================================================== */
+
+/* ── 页签：短标签 ───────────────────────────────────────────── */
+html[data-theme] #topTabs .top-tab { letter-spacing: .01em; }
+html[data-theme] #topTabs .top-tab-beta {
+    display: inline-block; margin-left: 2px; padding: 0;
+    color: var(--star-amber, #ffcd8b); background: transparent; border: 0;
+    font-family: var(--sea-mono); font-size: .68em; font-weight: 700;
+    letter-spacing: 0; line-height: 1; vertical-align: 1px;
+}
+
+/* ── 开窗器卡：v2.9.5 的尺寸／图标，套在星海玻璃上 ───────────── */
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) {
+    padding: 11px 11px 10px;
+    border-radius: 18px;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .win-vis { display: none !important; }
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-top { column-gap: 6px; }
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-name {
+    gap: 5px; flex-wrap: wrap; row-gap: 3px; align-items: center;
+    font-size: 15px; line-height: 1.2; letter-spacing: .015em;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-name-text {
+    flex: 0 1 auto; line-height: 1.2;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .room-chip {
+    display: inline-flex !important; align-items: center; flex: 0 0 auto;
+    height: auto; margin-left: 0; padding: 1.5px 7px;
+    border-radius: 999px; background: var(--sea-accent-soft); border: 1px solid var(--sea-accent-line);
+    color: var(--star-cyan); font-size: 9.5px; font-weight: 600; line-height: 1.45;
+    letter-spacing: .02em; white-space: nowrap;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .room-chip::before { content: none; }
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-sn {
+    margin-top: 2px; font-size: 10px; line-height: 1.25; color: var(--sea-faint);
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-actions { gap: 4px; }
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-actions .btn-icon {
+    width: 32px; height: 32px; min-height: 32px; padding: 0; border-radius: 10px;
+    color: var(--sea-muted); background: var(--sea-pill); border: 1px solid var(--sea-line);
+    box-shadow: inset 0 1px 0 rgba(185, 225, 255, .10);
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-actions .btn-icon:hover {
+    color: var(--star-cyan); border-color: var(--sea-accent-line); background: var(--sea-pill-strong);
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-actions .btn-icon .mini-icon { width: 16px; height: 16px; }
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) > .device-status {
+    margin-top: 5px; padding-left: 9px; font-size: 10.5px; line-height: 1.3;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) > .device-status::before {
+    width: 5px; height: 5px; margin-top: -2.5px;
+}
+
+/* 位置主读数：v2.9.5 没有窗景插画，数字与「位置」同排，右侧收口 */
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) > .dev-hero {
+    display: flex !important; align-items: baseline !important; gap: 4px;
+    margin-top: 6px; min-height: 34px;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-hero-read {
+    display: flex !important; align-items: baseline !important; gap: 3px !important;
+    width: 100%; align-self: baseline; grid-template-columns: none !important; grid-template-rows: none !important;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-position-num {
+    grid-column: auto !important; grid-row: auto !important;
+    font-family: var(--sea-ui); font-size: 30px; font-weight: 600; line-height: 1;
+    letter-spacing: -.04em; color: var(--sea-ink); text-shadow: none;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-position-unit {
+    grid-column: auto !important; grid-row: auto !important; margin: 0 0 0 1px;
+    font-family: var(--sea-ui); font-size: 12.5px; font-weight: 600; color: var(--sea-accent);
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-position-cap {
+    grid-column: auto !important; grid-row: auto !important; margin: 0 0 0 auto;
+    font-family: var(--sea-ui); font-size: 10px; font-weight: 500; line-height: 1.2;
+    letter-spacing: .04em; color: var(--sea-faint); text-align: right;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) [data-devstate="closed"] .dev-position-num { color: var(--sea-muted); }
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) [data-devstate="moving"] .dev-position-num { color: var(--sea-brass); }
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) [data-devstate="offline"] .dev-position-num { color: var(--sea-coral); }
+
+/* 滑杆、参数摘要与 v2.9.5 等高 */
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) > .slider-group { margin-top: 1px; }
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .position-slider {
+    height: 26px; padding: 11px 0;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-hint {
+    margin-top: 5px; min-height: 13px; font-size: 10px; line-height: 1.3;
+}
+
+/* 圆钮主控：真实圆形、图标回到 20px；桌面 44，手机随列宽缩到约 36 */
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) > .dev-controls {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px; margin-top: 0; padding-top: 10px;
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) > .dev-controls[data-cols="3"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn {
+    width: 100%; max-width: 44px; height: auto; aspect-ratio: 1 / 1; min-width: 0;
+    justify-self: center; display: grid; place-items: center; padding: 0;
+    border-radius: 50%;
+    color: var(--sea-text2);
+    background: var(--sea-pill);
+    border: 1px solid var(--sea-line);
+    box-shadow: inset 0 1px 0 rgba(185, 225, 255, .10);
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn:hover {
+    color: var(--sea-ink); background: var(--sea-pill-strong); border-color: var(--sea-line-strong);
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.primary {
+    color: #04202e; border-color: rgba(173, 238, 255, .65);
+    background: linear-gradient(180deg, #a8efff 0%, #4bb8ff 100%);
+    box-shadow: 0 6px 24px -10px rgba(70, 180, 255, .85), inset 0 1px 0 rgba(255, 255, 255, .55);
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.primary:hover {
+    color: #011722; background: linear-gradient(180deg, #c1f5ff 0%, #65c8ff 100%);
+    border-color: rgba(194, 246, 255, .8);
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.danger {
+    color: var(--star-rose, #ff9d88); border-color: rgba(255, 155, 135, .25);
+    background: linear-gradient(180deg, rgba(90, 39, 42, .28), rgba(30, 17, 35, .40));
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn.tilt {
+    color: var(--star-cyan, #7fe9ff); border-color: rgba(124, 208, 255, .26);
+    background: linear-gradient(180deg, rgba(30, 70, 126, .36), rgba(7, 23, 48, .42));
+}
+html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn .ctrl-icon {
+    width: 20px; height: 20px; stroke-width: 2;
+}
+
+/* 手机：六枚标签同一行；卡内按 v2.9.5 的紧凑尺寸收，但文字与目标仍保留 */
+@media (max-width: 640px) {
+    html[data-theme] #topTabs {
+        display: grid; grid-template-columns: 1.25fr 1.06fr 1.06fr 1.16fr 1.09fr .94fr;
+        gap: 2px; width: 100%; max-width: none; flex: 1 0 100%;
+        height: auto; margin: 0; padding: 4px; overflow: hidden;
+    }
+    html[data-theme] #topTabs .top-tab {
+        height: 44px; min-width: 0; padding: 0 2px; gap: 1px;
+        justify-content: center; font-size: 11px; letter-spacing: 0;
+    }
+    html[data-theme] #topTabs .top-tab-beta { margin-left: 0; font-size: 8.5px; }
+    html[data-theme] #topTabs .top-tab#tabHome { font-size: 12px; }
+
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) {
+        padding: 9px 10px 8px; border-radius: 16px;
+    }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-name {
+        gap: 4px; row-gap: 2px; font-size: 14px; line-height: 1.22;
+    }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-sn { margin-top: 1px; font-size: 9px; }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-actions { gap: 3px; }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-actions .btn-icon {
+        width: 26px; height: 26px; min-height: 26px; border-radius: 8px;
+    }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-actions .btn-icon .mini-icon { width: 14px; height: 14px; }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) > .device-status {
+        margin-top: 4px; padding-left: 8px; font-size: 9.5px; line-height: 1.3;
+    }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) > .dev-hero {
+        margin-top: 3px; min-height: 26px; gap: 2px;
+    }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-position-num { font-size: 26px; }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-position-unit { font-size: 11px; }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .dev-position-cap { font-size: 9px; }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) > .slider-group { margin-top: 0; }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .position-slider { height: 22px; padding: 7px 0; }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .position-slider::-webkit-slider-thumb { width: 16px; height: 16px; }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .position-slider::-moz-range-thumb { width: 16px; height: 16px; }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .device-hint {
+        margin-top: 2px; min-height: 12px; font-size: 9.5px;
+    }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) > .dev-controls {
+        gap: 5px; margin-top: 0; padding-top: 6px;
+    }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn {
+        width: 100%; max-width: 44px;
+    }
+    html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .ctrl-btn .ctrl-icon { width: 15px; height: 15px; }
+}
+@media (max-width: 360px) {
+    html[data-theme] #topTabs .top-tab { font-size: 10px; gap: 0; padding: 0 1px; }
+    html[data-theme] #topTabs .top-tab-beta { font-size: 7.8px; }
+    html[data-theme] #topTabs .top-tab#tabHome { font-size: 11px; }
+}
