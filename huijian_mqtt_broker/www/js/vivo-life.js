@@ -906,7 +906,7 @@
         var haError = s.ha_error || s.ha_api_error || '';
         if (!haError && s.ha_api_ok === false) haError = 'HA API 暂时不可用（版本以配置文件为准）';
         return '' +
-            '<div class="card oc-card">' +
+            '<div class="card oc-card oc-status-card">' +
                 '<div class="oc-card-head">' +
                     '<div class="oc-card-title">连接状态</div>' +
                     '<button class="btn btn-ghost btn-sm" type="button" data-vivo-action="refresh"' +

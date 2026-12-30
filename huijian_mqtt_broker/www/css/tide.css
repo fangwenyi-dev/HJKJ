@@ -1043,3 +1043,20 @@ html[data-theme="light"] .oc-tag { background: rgba(255, 253, 247, .6); }
 @media (prefers-reduced-motion: reduce) {
     body, .theme-switch, .theme-option, .page > .header .brand-logo { transition: none !important; }
 }
+
+/* v2.10.1 · 掌间潮汐：手机沿用设计稿 04 的「无星点、大弧线」底色。
+   星野与 7 颗流星仅压到不可见（不是拆 DOM），切回桌面仍按原口径运行。 */
+@media (max-width: 640px) {
+    html[data-theme="dark"] body {
+        background-color: #061216;
+        background-image:
+            radial-gradient(900px 560px at 86% -10%, rgba(62, 118, 109, .32), transparent 64%),
+            radial-gradient(760px 520px at -8% 108%, rgba(25, 67, 82, .42), transparent 68%),
+            radial-gradient(420px 300px at 46% 34%, rgba(230, 203, 160, .045), transparent 72%),
+            repeating-radial-gradient(circle at 88% -12%, transparent 0 90px, rgba(166, 232, 212, .035) 91px 92px),
+            linear-gradient(152deg, #07171c 0%, #061216 50%, #08191e 100%);
+        background-attachment: fixed;
+    }
+    html[data-theme="dark"] .star-bg,
+    html[data-theme="dark"] .meteor-fx { opacity: 0 !important; }
+}

@@ -422,7 +422,7 @@
         var installed = b.installed;
         var enabled = entries.filter(function (entry) { return !entry.disabled; }).length;
         return '' +
-            '<div class="card oc-card">' +
+            '<div class="card oc-card oc-status-card">' +
                 '<div class="oc-card-head">' +
                     '<div class="oc-card-title">连接状态</div>' +
                     '<button class="btn btn-ghost btn-sm" data-ty-action="refresh"' + (S.busy || S.loading ? ' disabled' : '') + '>刷新</button>' +

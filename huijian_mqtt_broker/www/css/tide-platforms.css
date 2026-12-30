@@ -1,0 +1,693 @@
+/* ==========================================================================
+ * 慧尖网关 · 潮汐仪表 / 平台配置页（v2.10.1）
+ *
+ * 按设计稿 v6「沿用_移动端与平台配置」重做五个智能家居平台页：
+ *   - 深绿玻璃主视觉 + 大幅编号跑马灯 + 月白/潮青/琥珀/珊瑚四色调色板；
+ *   - 每平台一套强调色（华为沙金 / 涂鸦珊瑚 / Apple 冰蓝 / vivo 雾蓝 / 小程序薄荷）；
+ *   - 深绿玻璃卡、暖琥珀协议提示玻璃、发丝边和内侧高光；
+ *   - 只覆盖视觉：保留所有平台 JS、id、data-* 钩子、弹窗、配置/映射逻辑。
+ *
+ * 选择器用 #huaweiPanel 等 ID 限定，防止影响首页、设备页与抽屉。
+ * ========================================================================== */
+
+/* ── 0. 平台强调色与玻璃令牌 ─────────────────────────────────────── */
+#huaweiPanel {
+    --pf-accent: #e6cba0; --pf-accent-rgb: 230, 203, 160; --pf-on-accent: #22180a;
+}
+#tuyaPanel {
+    --pf-accent: #f0a37e; --pf-accent-rgb: 240, 163, 126; --pf-on-accent: #28130b;
+}
+#applePanel {
+    --pf-accent: #bcd4f6; --pf-accent-rgb: 188, 212, 246; --pf-on-accent: #0b2032;
+}
+#vivoPanel {
+    --pf-accent: #b9c7f5; --pf-accent-rgb: 185, 199, 245; --pf-on-accent: #111a3b;
+}
+#weappPanel {
+    --pf-accent: #a6e8d4; --pf-accent-rgb: 166, 232, 212; --pf-on-accent: #08251e;
+}
+
+html[data-theme="light"] #huaweiPanel {
+    --pf-accent: #9c6d2f; --pf-accent-rgb: 156, 109, 47; --pf-on-accent: #f8f4e8;
+}
+html[data-theme="light"] #tuyaPanel {
+    --pf-accent: #b9613f; --pf-accent-rgb: 185, 97, 63; --pf-on-accent: #f8f4e8;
+}
+html[data-theme="light"] #applePanel {
+    --pf-accent: #43688f; --pf-accent-rgb: 67, 104, 143; --pf-on-accent: #f8f4e8;
+}
+html[data-theme="light"] #vivoPanel {
+    --pf-accent: #5268ad; --pf-accent-rgb: 82, 104, 173; --pf-on-accent: #f8f4e8;
+}
+html[data-theme="light"] #weappPanel {
+    --pf-accent: #1c7f70; --pf-accent-rgb: 28, 127, 112; --pf-on-accent: #f8f4e8;
+}
+
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel, #weappPanel) {
+    --primary: var(--pf-accent);
+    --primary-light: var(--pf-accent);
+    --glow: var(--pf-accent);
+    --accent: var(--pf-accent);
+    --pf-accent-soft: rgba(var(--pf-accent-rgb), .12);
+    --pf-accent-line: rgba(var(--pf-accent-rgb), .28);
+    --pf-accent-glow: rgba(var(--pf-accent-rgb), .35);
+    --pf-hero:
+        radial-gradient(650px 440px at 86% 10%, rgba(var(--pf-accent-rgb), .18), transparent 62%),
+        linear-gradient(135deg, rgba(29, 68, 58, .93) 0%, rgba(8, 27, 28, .97) 100%);
+    --pf-card:
+        linear-gradient(155deg, rgba(18, 43, 41, .92) 0%, rgba(6, 21, 23, .96) 60%, rgba(8, 27, 27, .94) 100%);
+    --pf-card-border: rgba(223, 243, 235, .12);
+    --pf-shadow: 0 30px 58px -44px rgba(0, 0, 0, .92), inset 0 1px 0 rgba(255, 255, 255, .055);
+    --pf-warn:
+        radial-gradient(600px 340px at 88% 6%, rgba(var(--pf-accent-rgb), .12), transparent 62%),
+        linear-gradient(155deg, rgba(46, 42, 32, .93) 0%, rgba(8, 24, 24, .97) 100%);
+    --pf-warn-border: rgba(var(--pf-accent-rgb), .22);
+}
+
+html[data-theme="light"] :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel, #weappPanel) {
+    --pf-accent-soft: rgba(var(--pf-accent-rgb), .10);
+    --pf-accent-line: rgba(var(--pf-accent-rgb), .28);
+    --pf-accent-glow: rgba(var(--pf-accent-rgb), .22);
+    --pf-hero:
+        radial-gradient(650px 440px at 86% 10%, rgba(var(--pf-accent-rgb), .16), transparent 62%),
+        linear-gradient(135deg, rgba(226, 241, 234, .96) 0%, rgba(248, 244, 234, .97) 100%);
+    --pf-card: var(--tide-card);
+    --pf-card-border: var(--tide-line);
+    --pf-shadow: var(--tide-card-shadow);
+    --pf-warn:
+        radial-gradient(600px 340px at 88% 6%, rgba(var(--pf-accent-rgb), .12), transparent 62%),
+        linear-gradient(155deg, rgba(248, 241, 227, .96) 0%, rgba(239, 235, 224, .94) 100%);
+    --pf-warn-border: rgba(var(--pf-accent-rgb), .25);
+}
+
+/* 每个平台页的底色。设计稿不是星空：是一整片深海绿 + 极淡的大弧线。 */
+body.tab-huawei { --pf-bg-rgb: 230, 203, 160; }
+body.tab-tuya { --pf-bg-rgb: 240, 163, 126; }
+body.tab-apple { --pf-bg-rgb: 188, 212, 246; }
+body.tab-vivo { --pf-bg-rgb: 185, 199, 245; }
+body.tab-weapp { --pf-bg-rgb: 166, 232, 212; }
+
+html[data-theme="dark"] body:is(.tab-huawei, .tab-tuya, .tab-apple, .tab-vivo, .tab-weapp) {
+    background-color: #061216;
+    background-image:
+        radial-gradient(1100px 760px at 84% -10%, rgba(95, 171, 151, .20), transparent 62%),
+        radial-gradient(900px 640px at -10% 108%, rgba(30, 82, 88, .26), transparent 66%),
+        radial-gradient(560px 380px at 50% 32%, rgba(var(--pf-bg-rgb), .055), transparent 72%),
+        repeating-radial-gradient(circle at 86% -12%, transparent 0 118px, rgba(166, 232, 212, .038) 119px 120px),
+        linear-gradient(152deg, #061418 0%, #061216 46%, #07191b 100%);
+    background-attachment: fixed;
+}
+html[data-theme="light"] body:is(.tab-huawei, .tab-tuya, .tab-apple, .tab-vivo, .tab-weapp) {
+    background-color: #f0ebdf;
+    background-image:
+        radial-gradient(1000px 700px at 86% -8%, rgba(220, 179, 108, .20), transparent 60%),
+        radial-gradient(900px 640px at -6% 106%, rgba(85, 157, 141, .18), transparent 68%),
+        linear-gradient(155deg, #f4f0e5 0%, #eeeadf 48%, #e8e4d8 100%);
+    background-attachment: fixed;
+}
+/* 平台页的星野/流星压为零可见度（保留节点与动画，不销毁测试/性能口径）。 */
+html[data-theme="dark"] body:is(.tab-huawei, .tab-tuya, .tab-apple, .tab-vivo, .tab-weapp) .star-bg,
+html[data-theme="dark"] body:is(.tab-huawei, .tab-tuya, .tab-apple, .tab-vivo, .tab-weapp) .meteor-fx {
+    opacity: 0 !important;
+    visibility: hidden;
+}
+
+/* ── 1. 大字号编辑式页头：编号 / 大标题 / 四色调色板 ───────────────── */
+.tide-platform-head {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 26px;
+    margin: 0 0 24px;
+    padding: 8px 2px 0;
+}
+.tide-ph-main { min-width: 0; flex: 1 1 620px; }
+.tide-ph-kicker {
+    display: flex; align-items: center; gap: 10px;
+    margin-bottom: 14px;
+    color: var(--pf-accent);
+    font-size: 10.5px; font-weight: 600; line-height: 1.4;
+    letter-spacing: .20em; text-transform: uppercase;
+    overflow-wrap: anywhere;
+}
+.tide-ph-kicker::before {
+    content: ''; width: 26px; height: 1px; flex: none;
+    background: currentColor; opacity: .8;
+}
+.tide-ph-title {
+    margin: 0;
+    font-family: var(--tide-serif);
+    font-size: 50px; font-weight: 500; line-height: 1.08;
+    letter-spacing: .015em; color: var(--tide-ink);
+}
+.tide-ph-title em { font-style: normal; color: var(--pf-accent); }
+.tide-ph-desc {
+    max-width: 800px; margin: 14px 0 0;
+    color: var(--tide-muted);
+    font-size: 13.5px; line-height: 1.8; letter-spacing: .01em;
+    overflow-wrap: anywhere;
+}
+.tide-ph-side {
+    display: flex; flex-direction: column; align-items: flex-end; gap: 16px;
+    flex: none; padding-top: 2px;
+}
+.tide-ph-folio { display: flex; align-items: baseline; gap: 11px; }
+.tide-ph-folio b {
+    font-family: var(--tide-serif);
+    font-size: 44px; font-weight: 400; line-height: 1;
+    letter-spacing: -.02em; color: var(--pf-accent);
+}
+.tide-ph-folio span {
+    color: var(--tide-faint); font-size: 9.5px; line-height: 1.55;
+    letter-spacing: .18em; text-transform: uppercase;
+}
+.tide-ph-palette {
+    display: flex; align-items: center; gap: 13px;
+    padding: 9px 14px; border: 1px solid var(--tide-line);
+    border-radius: 999px; background: var(--tide-pill);
+}
+.tide-ph-palette > span {
+    display: inline-flex; align-items: center; gap: 6px;
+    color: var(--tide-muted); font-size: 9.5px; line-height: 1;
+    letter-spacing: .04em; white-space: nowrap;
+}
+.tide-sw {
+    display: inline-block; width: 9px; height: 9px; flex: none;
+    border-radius: 50%; border: 1px solid rgba(255, 255, 255, .28);
+}
+.tide-sw-moon { background: #eae8df; }
+.tide-sw-tide { background: #8fd6c2; }
+.tide-sw-amber { background: #e6cba0; }
+.tide-sw-coral { background: #ef927d; }
+html[data-theme="light"] .tide-sw { border-color: rgba(30, 58, 52, .22); }
+
+/* 平台页头与内容之间的呼吸；小程序页头在 .weapp-root 的 flex 列内。 */
+.tide-platform-head + .oc-root,
+.tide-platform-head + .tuya-root,
+.tide-platform-head + .apple-root,
+#weappPanel .tide-platform-head { margin-bottom: 0; }
+
+/* ── 2. 主视觉：深绿玻璃横幅 + 右侧大弧线 ───────────────────────── */
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-hero,
+#weappPanel .weapp-hero {
+    position: relative; overflow: hidden; isolation: isolate;
+    border-radius: 26px;
+    background: var(--pf-hero);
+    border: 1px solid var(--pf-card-border);
+    box-shadow: var(--pf-shadow);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-hero::before,
+#weappPanel .weapp-hero::before {
+    content: ''; position: absolute; z-index: 0; pointer-events: none;
+    right: 34px; top: -62px; width: 286px; height: 286px; border-radius: 50%;
+    background: repeating-radial-gradient(circle, transparent 0 25px, rgba(var(--pf-accent-rgb), .14) 26px 27px);
+    opacity: .85;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-hero::after,
+#weappPanel .weapp-hero::after {
+    content: ''; position: absolute; z-index: 0; pointer-events: none;
+    right: 150px; bottom: -190px; width: 420px; height: 420px; border-radius: 50%;
+    background: radial-gradient(circle, rgba(111, 184, 165, .12), transparent 68%);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-hero > *,
+#weappPanel .weapp-hero > * { position: relative; z-index: 1; }
+
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-hero {
+    display: flex; align-items: flex-end; justify-content: space-between;
+    gap: 18px; flex-wrap: wrap;
+    min-height: 218px; padding: 64px 34px 30px;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-hero-main {
+    min-width: 0; flex: 1 1 600px; max-width: 860px;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-eyebrow {
+    display: flex; align-items: center; gap: 10px;
+    margin-bottom: 16px; opacity: 1;
+    color: var(--pf-accent);
+    font-size: 10px; font-weight: 600; line-height: 1.4;
+    letter-spacing: .18em;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-eyebrow::before {
+    content: ''; width: 22px; height: 1px; flex: none;
+    background: currentColor; opacity: .75;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-title {
+    font-family: var(--tide-serif);
+    font-size: 36px; font-weight: 500; line-height: 1.12;
+    letter-spacing: .025em; color: var(--tide-ink);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-sub {
+    max-width: 740px; margin-top: 12px;
+    color: var(--tide-muted); font-size: 13px; line-height: 1.8;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-hero > .oc-pill {
+    position: absolute; top: 24px; right: 26px; z-index: 2;
+    padding: 6px 14px; font-size: 11px; font-weight: 500;
+    letter-spacing: .04em;
+}
+
+#weappPanel .weapp-hero {
+    display: block; min-height: 204px; padding: 62px 34px 28px;
+}
+#weappPanel .weapp-hero-kicker {
+    display: flex; align-items: center; gap: 10px;
+    margin-bottom: 16px; opacity: 1;
+    color: var(--pf-accent);
+    font-size: 10px; font-weight: 600; line-height: 1.4;
+    letter-spacing: .18em;
+}
+#weappPanel .weapp-hero-kicker::before {
+    content: ''; width: 22px; height: 1px; flex: none;
+    background: currentColor; opacity: .75;
+}
+#weappPanel .weapp-hero h2 {
+    margin: 0; font-family: var(--tide-serif);
+    font-size: 36px; font-weight: 500; line-height: 1.12;
+    letter-spacing: .025em; color: var(--tide-ink);
+}
+#weappPanel .weapp-hero p {
+    max-width: 740px; margin: 12px 0 0;
+    color: var(--tide-muted); font-size: 13px; line-height: 1.8;
+}
+
+/* ── 3. 卡片：深绿玻璃 / 暖琥珀提醒 ─────────────────────────────── */
+/* 桌面端顶部：主视觉与「接入状态」左右并排（对齐设计稿首屏构图）。
+   其余卡片仍按原 DOM 顺序、整宽排列；窄屏回落单列。 */
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) :is(.oc-root, .tuya-root, .apple-root, .vivo-root) {
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+    gap: 18px;
+    align-items: start;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) :is(.oc-root, .tuya-root, .apple-root, .vivo-root) > * {
+    grid-column: 1 / -1;
+    min-width: 0;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) :is(.oc-root, .tuya-root, .apple-root, .vivo-root) > .oc-hero {
+    grid-column: 1;
+    grid-row: 1;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) :is(.oc-root, .tuya-root, .apple-root, .vivo-root):not(:has(> .oc-status-card)) > .oc-hero {
+    grid-column: 1 / -1;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) :is(.oc-root, .tuya-root, .apple-root, .vivo-root) > .oc-status-card {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: stretch;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-card,
+#weappPanel .weapp-root .card:not(.weapp-hero) {
+    border-radius: 24px;
+    background: var(--pf-card);
+    border: 1px solid var(--pf-card-border);
+    box-shadow: var(--pf-shadow);
+    color: var(--tide-text);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-card { padding: 22px 24px; }
+#weappPanel .weapp-root .card:not(.weapp-hero) { padding: 22px 24px; }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-card.oc-disclaimer {
+    background: var(--pf-warn);
+    border-color: var(--pf-warn-border);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-card-head { margin-bottom: 14px; }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-card-title,
+#weappPanel .weapp-root .card-title {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    font-family: var(--tide-serif);
+    font-size: 20px; font-weight: 500; line-height: 1.25;
+    letter-spacing: .025em; color: var(--tide-ink);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-card-title::before,
+#weappPanel .weapp-root .card-title::before {
+    content: ''; width: 18px; height: 1px; flex: none; border-radius: 0;
+    background: var(--pf-accent); box-shadow: none;
+}
+#weappPanel .weapp-root .card-title { margin-bottom: 12px; }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-card-title .oc-tag { margin-left: 2px; }
+
+#weappPanel .weapp-root .conn-item {
+    border-radius: 16px; background: var(--tide-pill); border-color: var(--tide-line);
+}
+#weappPanel .weapp-root .conn-item:hover { border-color: var(--pf-accent-line); }
+#weappPanel .weapp-root .conn-label { color: var(--tide-muted); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; }
+#weappPanel .weapp-root .conn-value { color: var(--tide-ink); font-family: var(--tide-mono); font-size: 13px; font-weight: 500; }
+
+/* ── 4. 文本层级、代码、列表、状态胶囊 ───────────────────────────── */
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-p,
+#weappPanel .weapp-root .oc-p { font-size: 13px; line-height: 1.85; color: var(--tide-muted); }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-p b,
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-hint b,
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-steps b { color: var(--tide-ink); font-weight: 600; }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-bullets li { color: var(--tide-muted); line-height: 1.85; }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-bullets li::marker { color: var(--pf-accent); }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-hint,
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-muted { color: var(--tide-faint); opacity: 1; }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-k { color: var(--tide-muted); }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-v { color: var(--tide-ink); }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-kv-row { border-bottom-color: var(--tide-line); padding: 11px 0; }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-tag {
+    padding: 2px 9px; border-radius: 999px;
+    color: var(--pf-accent); background: var(--pf-accent-soft);
+    border: 1px solid var(--pf-accent-line);
+    font-size: 10px; font-weight: 500; letter-spacing: .02em;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-pill,
+#weappPanel .pill {
+    padding: 4px 11px; border-radius: 999px;
+    font-size: 11px; font-weight: 500; letter-spacing: .03em;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-pill-ok {
+    color: var(--pf-accent); background: var(--pf-accent-soft);
+    border: 1px solid var(--pf-accent-line);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-pill-warn {
+    color: var(--tide-brass); background: var(--tide-brass-soft);
+    border: 1px solid var(--tide-brass-line);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-pill-neutral {
+    color: var(--tide-muted); background: var(--tide-pill);
+    border: 1px solid var(--tide-line);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-warn {
+    border-color: var(--pf-warn-border);
+    background: var(--pf-warn);
+    color: var(--tide-brass);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-code,
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) code {
+    background: var(--tide-pill); border-color: var(--tide-line);
+    color: var(--pf-accent);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-note,
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-check-row {
+    background: var(--tide-pill); border-color: var(--tide-line);
+    color: var(--tide-muted);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-actionbar {
+    border-top-color: var(--tide-line); color: var(--tide-ink);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-actionbar b { color: var(--pf-accent); }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-result.is-ok { border-color: var(--tide-accent-line); }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-result.is-warn { border-color: var(--tide-brass-line); }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-empty {
+    border-color: var(--tide-line); color: var(--tide-muted);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-loading { color: var(--tide-muted); }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-spinner {
+    border-color: var(--pf-accent-line); border-top-color: var(--pf-accent);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-steps li { color: var(--tide-muted); }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-steps b { color: var(--tide-ink); }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-details summary { color: var(--pf-accent); }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-link-btn { border-radius: 999px; }
+
+/* 共享组件里仍硬编码的旧蓝标签/选中态，统一换平台强调色 */
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-chip {
+    background: var(--tide-pill); border-color: var(--tide-line); color: var(--tide-muted);
+    border-radius: 999px;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-chip.is-managed {
+    background: var(--pf-accent-soft); border-color: var(--pf-accent-line); color: var(--pf-accent);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-badge {
+    background: var(--pf-accent-soft); border-color: var(--pf-accent-line); color: var(--pf-accent);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-badge.is-mapped {
+    color: var(--tide-accent); background: var(--tide-accent-soft); border-color: var(--tide-accent-line);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-device {
+    background: rgba(var(--pf-accent-rgb), .045);
+    border-color: var(--tide-line); border-radius: 14px; padding: 13px 14px;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-device:hover {
+    background: rgba(var(--pf-accent-rgb), .075); border-color: var(--pf-accent-line);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-device.is-selected {
+    background: var(--pf-accent-soft); border-color: var(--pf-accent-line);
+    box-shadow: inset 0 0 0 1px rgba(var(--pf-accent-rgb), .08);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-device.is-mapped:hover {
+    background: rgba(var(--pf-accent-rgb), .045); border-color: var(--tide-line);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-check {
+    background: var(--tide-pill); border-color: var(--tide-line-strong);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-check:hover { border-color: var(--pf-accent); }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-check:checked {
+    background: var(--pf-accent); border-color: var(--pf-accent);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-check:checked::after { color: var(--pf-on-accent); }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-select {
+    background: var(--tide-pill); border-color: var(--tide-line); color: var(--tide-ink);
+    border-radius: 12px;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-select option {
+    color: var(--tide-ink); background: var(--tide-card-solid);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-model-opt {
+    background: rgba(var(--pf-accent-rgb), .04); border-color: var(--tide-line); border-radius: 14px;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-model-opt:hover {
+    background: rgba(var(--pf-accent-rgb), .075); border-color: var(--pf-accent-line);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-model-opt.is-active {
+    background: var(--pf-accent-soft); border-color: var(--pf-accent-line);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-switch-track {
+    background: var(--tide-track); border-color: var(--tide-line-strong);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-switch-track::after { background: var(--tide-muted); }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-switch-input:checked + .oc-switch-track {
+    background: var(--pf-accent); border-color: var(--pf-accent);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-switch-input:checked + .oc-switch-track::after {
+    background: #f8f4e8;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-switch-text { color: var(--tide-ink); font-weight: 600; }
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-switch-input:focus-visible + .oc-switch-track {
+    outline-color: var(--pf-accent);
+}
+
+/* 平台页控件统一用强调色，胶囊按钮与设计稿保持一致 */
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel, #weappPanel) .btn {
+    border-radius: 999px;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel, #weappPanel) .btn-primary {
+    background: var(--pf-accent); color: var(--pf-on-accent);
+    border-color: transparent;
+    box-shadow: 0 10px 22px -12px rgba(var(--pf-accent-rgb), .55), inset 0 1px 0 rgba(255, 255, 255, .28);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel, #weappPanel) .btn-primary:hover {
+    background: var(--pf-accent); filter: brightness(1.06);
+    box-shadow: 0 12px 24px -12px rgba(var(--pf-accent-rgb), .65), inset 0 1px 0 rgba(255, 255, 255, .3);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel, #weappPanel) .btn-ghost,
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel, #weappPanel) .btn-slate {
+    background: var(--tide-pill); border: 1px solid var(--tide-line-strong);
+    color: var(--tide-text2); box-shadow: none;
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel, #weappPanel) .btn-ghost:hover,
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel, #weappPanel) .btn-slate:hover {
+    background: var(--tide-pill-strong); color: var(--tide-ink);
+    border-color: var(--pf-accent-line);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel, #weappPanel) .btn:focus-visible {
+    outline-color: var(--pf-accent);
+}
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel, #weappPanel) .oc-link-btn,
+:is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel, #weappPanel) .btn-danger {
+    border-radius: 999px;
+}
+
+/* ── 5. 涂鸦 / Apple / vivo 各自的局部材质 ─────────────────────── */
+#tuyaPanel .ty-key-input,
+#applePanel .oc-select,
+#vivoPanel .vivo-search-input {
+    background: var(--tide-pill); border-color: var(--tide-line);
+    color: var(--tide-ink); border-radius: 12px;
+}
+#tuyaPanel .oc-p code,
+#tuyaPanel .oc-steps code,
+#applePanel .oc-p code {
+    background: var(--tide-pill); border: 1px solid var(--tide-line);
+    border-radius: 6px; color: var(--pf-accent);
+}
+#tuyaPanel .ty-qr-box,
+#vivoPanel .vivo-qr-box { border-radius: 18px; box-shadow: 0 18px 36px -24px rgba(0, 0, 0, .75); }
+#applePanel .apple-bridge-block {
+    background: var(--tide-pill); border-color: var(--tide-line); border-radius: 16px;
+}
+#applePanel .apple-bridge-title b { color: var(--tide-ink); }
+#applePanel .apple-domain {
+    background: rgba(var(--pf-accent-rgb), .045); border-color: var(--tide-line);
+    border-radius: 12px; color: var(--tide-ink);
+}
+#applePanel .apple-domain:hover { background: rgba(var(--pf-accent-rgb), .08); }
+#applePanel .apple-domain code { color: var(--pf-accent); }
+#applePanel .apple-domain code.apple-domain-type {
+    background: var(--pf-accent-soft); border-color: var(--pf-accent-line); color: var(--pf-accent);
+}
+#applePanel .apple-entity-card {
+    background: rgba(var(--pf-accent-rgb), .045); border-color: var(--tide-line); border-radius: 14px;
+}
+#applePanel .apple-entity-icon {
+    background: var(--pf-accent-soft); color: var(--pf-accent); border-radius: 50%;
+}
+#applePanel .apple-entity-type {
+    background: var(--pf-accent-soft); border-color: var(--pf-accent-line); color: var(--pf-accent);
+}
+#applePanel .apple-entity-remove { background: var(--tide-pill); color: var(--tide-muted); border-radius: 50%; }
+#applePanel .apple-entity-empty { border-color: var(--tide-line); color: var(--tide-muted); }
+#vivoPanel .vivo-device-row {
+    background: rgba(var(--pf-accent-rgb), .045); border-color: var(--tide-line); border-radius: 14px;
+}
+#vivoPanel .vivo-device-meta { color: var(--tide-muted); }
+#vivoPanel .vivo-chips .oc-chip { border-radius: 999px; }
+
+/* ── 6. 小程序页：绑定码、二维码、连接信息 ─────────────────────── */
+#weappPanel .weapp-hero { border-radius: 26px; }
+#weappPanel .weapp-root { gap: 18px; }
+#weappPanel .weapp-root .rail { gap: 20px; grid-template-columns: minmax(0, 1.28fr) minmax(0, .72fr); }
+#weappPanel .weapp-root .rail > #remoteCard { grid-column: 1; grid-row: 1 / span 3; }
+#weappPanel .weapp-root .rail > .card:not(#remoteCard),
+#weappPanel .weapp-root .rail > details { grid-column: 2; }
+#weappPanel .weapp-root .conn-grid { grid-template-columns: 1fr; }
+
+#weappPanel .hub-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+#weappPanel .hub-stats .status-item {
+    padding: 10px 13px; border-radius: 14px;
+    background: var(--tide-pill); border: 1px solid var(--tide-line); box-shadow: none;
+    gap: 7px;
+}
+#weappPanel .hub-stats .status-item:hover { background: var(--tide-pill); }
+#weappPanel .hub-stats .status-item .label { color: var(--tide-muted); font-size: 10.5px; }
+#weappPanel .hub-stats .status-item .value { color: var(--tide-ink); font-size: 12px; font-weight: 600; }
+#weappPanel .hub-code-box {
+    margin-top: 14px; padding: 16px 18px; border-radius: 18px;
+    background: linear-gradient(155deg, rgba(var(--pf-accent-rgb), .08), var(--tide-pill) 70%);
+    border: 1px solid var(--pf-accent-line);
+}
+#weappPanel .hub-code-k {
+    color: var(--pf-accent); font-size: 10px; font-weight: 600;
+    letter-spacing: .14em; text-transform: uppercase;
+}
+#weappPanel .hub-code {
+    padding: 0; border: 0; background: none;
+    font-family: var(--tide-serif); font-size: 42px; font-weight: 400;
+    letter-spacing: .10em; line-height: 1.1; color: var(--tide-ink);
+    font-variant-numeric: tabular-nums;
+}
+#weappPanel .hub-copy { margin-left: auto; }
+#weappPanel .hub-code-ttl,
+#weappPanel .hub-code-exp { color: var(--tide-muted); font-size: 11px; line-height: 1.6; }
+#weappPanel .hub-code-exp.expired { color: var(--tide-brass); }
+#weappPanel .hub-qr {
+    padding: 14px; border-radius: 18px; border: 1px solid rgba(255, 255, 255, .5);
+    background: #fbf7ee;
+    box-shadow: 0 18px 36px -24px rgba(0, 0, 0, .85);
+}
+#weappPanel .hub-qr:hover { box-shadow: 0 20px 38px -22px rgba(0, 0, 0, .9); }
+#weappPanel #remoteCard .hub-qr-box { width: 176px; height: 176px; }
+#weappPanel .hub-qr-tip { color: #0f2a24; font-family: var(--tide-mono); font-size: 12px; letter-spacing: .2em; }
+#weappPanel .hub-how { border-top-color: var(--tide-line); }
+#weappPanel .hub-how summary { color: var(--pf-accent); font-weight: 500; }
+#weappPanel .hub-how ol { color: var(--tide-muted); }
+#weappPanel .hub-how b { color: var(--tide-ink); }
+#weappPanel .hub-members { border-top-color: var(--tide-line); }
+#weappPanel .hub-member-list li { color: var(--tide-text2); }
+#weappPanel .hub-member-note { color: var(--tide-muted); }
+#weappPanel .members-title { color: var(--tide-ink); font-weight: 500; }
+#weappPanel .members-title .value { color: var(--tide-muted); }
+#weappPanel .hub-qr-box canvas,
+#weappPanel .hub-qr-box img { border-radius: 6px; }
+
+/* ── 7. 平台弹窗 / 对话框也换潮汐材质 ───────────────────────────── */
+.oc-modal-panel {
+    background: var(--tide-card-solid); border: 1px solid var(--tide-line-strong);
+    border-radius: 24px; box-shadow: 0 32px 84px rgba(0, 0, 0, .45);
+    color: var(--tide-text);
+}
+.oc-modal-mask { background: var(--tide-mask); }
+.oc-modal-head { border-bottom-color: var(--tide-line); }
+.oc-modal-title { color: var(--tide-ink); font-family: var(--tide-serif); font-weight: 500; font-size: 20px; }
+.oc-modal-body { color: var(--tide-muted); }
+.oc-modal-x { background: var(--tide-pill); border-color: var(--tide-line); color: var(--tide-muted); border-radius: 50%; }
+.oc-modal-x:hover { background: var(--tide-pill-strong); color: var(--tide-ink); }
+.oc-modal-panel .btn-primary { background: var(--tide-accent); color: var(--tide-accent-ink); }
+.oc-modal-panel .btn-ghost { background: var(--tide-pill); border-color: var(--tide-line); color: var(--tide-text2); }
+.oc-modal-panel .btn-mode-a, .oc-modal-panel .btn-mode-b { border-radius: 999px; }
+.oc-modal-banner.is-ok { background: var(--tide-accent-soft); border-color: var(--tide-accent-line); color: var(--tide-accent); }
+.oc-modal-banner.is-warn { background: var(--tide-brass-soft); border-color: var(--tide-brass-line); color: var(--tide-brass); }
+
+/* ── 8. 响应式：小屏保留可读性和触控，不出横向溢出 ─────────────── */
+@media (max-width: 1180px) {
+    .tide-ph-title { font-size: 44px; }
+    .tide-ph-folio b { font-size: 38px; }
+    #weappPanel .hub-code { font-size: 36px; }
+}
+@media (max-width: 900px) {
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) :is(.oc-root, .tuya-root, .apple-root, .vivo-root) {
+        grid-template-columns: 1fr;
+    }
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) :is(.oc-root, .tuya-root, .apple-root, .vivo-root) > .oc-hero,
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) :is(.oc-root, .tuya-root, .apple-root, .vivo-root) > .oc-status-card {
+        grid-column: 1;
+        grid-row: auto;
+    }
+    .tide-platform-head { margin-bottom: 20px; padding-top: 4px; }
+    .tide-ph-side { display: none; }
+    .tide-ph-title { font-size: 40px; }
+    .tide-ph-desc { max-width: none; }
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-hero {
+        min-height: 190px; padding: 58px 26px 26px;
+    }
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-title { font-size: 32px; }
+    #weappPanel .weapp-hero { min-height: 184px; padding: 56px 26px 26px; }
+    #weappPanel .weapp-hero h2 { font-size: 32px; }
+    #weappPanel .weapp-root .rail { grid-template-columns: 1fr; }
+    #weappPanel .weapp-root .rail > #remoteCard { grid-column: 1; grid-row: auto; }
+    #weappPanel .weapp-root .rail > .card:not(#remoteCard),
+    #weappPanel .weapp-root .rail > details { grid-column: 1; }
+}
+@media (max-width: 640px) {
+    .tide-platform-head { gap: 14px; margin-bottom: 18px; padding-top: 2px; }
+    .tide-ph-kicker { margin-bottom: 10px; font-size: 9px; letter-spacing: .12em; gap: 7px; }
+    .tide-ph-kicker::before { width: 16px; }
+    .tide-ph-title { font-size: 32px; letter-spacing: .01em; }
+    .tide-ph-desc { margin-top: 10px; font-size: 12.5px; line-height: 1.75; }
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-root { gap: 14px; }
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-hero {
+        min-height: 164px; padding: 50px 18px 20px; border-radius: 22px;
+    }
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-hero::before,
+    #weappPanel .weapp-hero::before { right: 10px; top: -42px; width: 200px; height: 200px; }
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-hero::after,
+    #weappPanel .weapp-hero::after { display: none; }
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-eyebrow { margin-bottom: 11px; font-size: 9px; letter-spacing: .12em; gap: 7px; }
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-eyebrow::before,
+    #weappPanel .weapp-hero-kicker::before { width: 16px; }
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-title { font-size: 26px; }
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-sub { margin-top: 9px; font-size: 12px; line-height: 1.7; }
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-hero > .oc-pill { top: 16px; right: 16px; padding: 5px 10px; font-size: 10px; }
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-card { padding: 16px; border-radius: 20px; }
+    #weappPanel .weapp-root { gap: 14px; }
+    #weappPanel .weapp-root .card:not(.weapp-hero) { padding: 16px; border-radius: 20px; }
+    #weappPanel .weapp-hero { min-height: 164px; padding: 48px 18px 20px; border-radius: 22px; }
+    #weappPanel .weapp-hero-kicker { margin-bottom: 11px; font-size: 9px; letter-spacing: .12em; }
+    #weappPanel .weapp-hero h2 { font-size: 26px; }
+    #weappPanel .weapp-hero p { margin-top: 9px; font-size: 12px; line-height: 1.7; }
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-card-title,
+    #weappPanel .weapp-root .card-title { font-size: 18px; gap: 8px; }
+    #weappPanel .hub-stats { grid-template-columns: 1fr; }
+    #weappPanel .hub-code { font-size: 34px; }
+    #weappPanel #remoteCard .hub-qr-box { width: 156px; height: 156px; }
+    #weappPanel .hub-qr { padding: 12px; }
+    #weappPanel .conn-grid { gap: 10px; }
+    :is(#tuyaPanel, #applePanel, #vivoPanel) .oc-device-list { grid-template-columns: 1fr; }
+}
+@media (max-width: 360px) {
+    .tide-ph-title { font-size: 28px; }
+    :is(#huaweiPanel, #tuyaPanel, #applePanel, #vivoPanel) .oc-title { font-size: 23px; }
+    #weappPanel .weapp-hero h2 { font-size: 23px; }
+}

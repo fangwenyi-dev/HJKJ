@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""v2.10.0 潮汐仪表（夜潮 / 日潮）主题契约。
+"""v2.10.1 潮汐仪表（夜潮 / 日潮）主题契约。
 
 钉住四件事：明暗主题在绘制前恢复、顶栏切换器是真实可聚焦控件、
 浅色主题只切视觉不改布局、偏好持久化失败时能安全回退。
@@ -18,10 +18,10 @@ TIDE_CODE = re.sub(r"/\*.*?\*/", "", TIDE, flags=re.S)
 
 def test_theme_boot_runs_before_styles_and_tide_loads_last():
     assert '<html lang="zh-CN" data-theme="dark">' in INDEX
-    boot_at = INDEX.index('js/theme-boot.js?v=2.10.0"')
-    assert boot_at < INDEX.index('css/huijian.css?v=2.10.0"'), "主题预置必须先于样式表"
-    tide_at = INDEX.index('css/tide.css?v=2.10.0"')
-    assert tide_at > INDEX.index('css/vivo-life.css?v=2.10.0"'), "潮汐覆盖层必须最后加载"
+    boot_at = INDEX.index('js/theme-boot.js?v=2.10.1"')
+    assert boot_at < INDEX.index('css/huijian.css?v=2.10.1"'), "主题预置必须先于样式表"
+    tide_at = INDEX.index('css/tide.css?v=2.10.1"')
+    assert tide_at > INDEX.index('css/vivo-life.css?v=2.10.1"'), "潮汐覆盖层必须最后加载"
     assert "defer" not in INDEX and "async" not in INDEX
 
 
