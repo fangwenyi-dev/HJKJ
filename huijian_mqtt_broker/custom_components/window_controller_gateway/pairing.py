@@ -130,7 +130,48 @@ def _close_coro(coro) -> None:
             pass
 
 
+def _pairing_lock(mqtt_handler):
+    """每个 handler 一把配对状态机锁；旧替身没有属性槽时静默降级（仍单线程）。"""
+    lock = getattr(mqtt_handler, "_pairing_lock", None)
+    if lock is None:
+        try:
+            lock = asyncio.Lock()
+            mqtt_handler._pairing_lock = lock
+        except Exception:  # noqa: BLE001 - 极端只读替身
+            return None
+    return lock
+
+
 async def begin_pairing(
+    hass,
+    mqtt_handler,
+    gateway_sn: Optional[str] = None,
+    *,
+    device_manager=None,
+    entry_data: Optional[Dict[str, Any]] = None,
+    entry_id: Optional[str] = None,
+    duration: Optional[float] = None,
+) -> bool:
+    """串行化配对状态机入口（v3.0.6）。
+
+    旧形在 `await send_command()` 前取消旧定时器、返回后才写回新定时器句柄：
+    两个并发“开始配对”会同时通过取消检查、各自 call_later，先完成者的定时器
+    句柄被后完成者覆盖成为孤儿，之后会提前清掉更新会话的 pairing_active。
+    这里用 handler 级锁把“取消旧计时器 → 发送 → 成功置位 → 挂新计时器”
+    整段串行，保证任何时刻最多一个有效配对定时器。
+    """
+    lock = _pairing_lock(mqtt_handler)
+    if lock is None:
+        return await _begin_pairing_locked(
+            hass, mqtt_handler, gateway_sn, device_manager=device_manager,
+            entry_data=entry_data, entry_id=entry_id, duration=duration)
+    async with lock:
+        return await _begin_pairing_locked(
+            hass, mqtt_handler, gateway_sn, device_manager=device_manager,
+            entry_data=entry_data, entry_id=entry_id, duration=duration)
+
+
+async def _begin_pairing_locked(
     hass,
     mqtt_handler,
     gateway_sn: Optional[str] = None,

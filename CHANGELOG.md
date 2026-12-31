@@ -3,6 +3,17 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [3.0.6] - 2026-12-31 · 控制速度回归修复（v3.0.4 语义）＋ 共享 WS 令牌不再覆盖运行态 ＋ 网关审计收口
+
+- **控制速度回归（v3.0.5→3.0.6 根因）**：`ha_bridge.async_control()` 保留 `blocking=True` 的真实失败/超时回执，但把 `state_changed` 监听提前到服务调用之前注册。常规 light/switch/cover 服务在 handler 内同步写状态时，返回后事件已置位、立即结束；不再固定白等 `STATE_SETTLE_TIMEOUT=1.5s`。服务异步改状态仍按事件收敛，失败仍 `(False,"control failed")` 且不自动重试（控制速度回到 v3.0.4 基线）。新增时序回归钉。
+- **共享 WS 令牌恢复 v3.0.4 运行口径**：运行态令牌重新只取“首个未禁用且 WS 开启条目”的令牌；共享槽/持久化文件降级为镜像，只用于新条目/选项页继承，不再反向覆盖当前条目。升级不再把 WS 关闭/禁用/非首位条目里的休眠旧自定义令牌提升为当前令牌（原会令仍用默认令牌的小程序/云端 401）；v3.0.5 已写错共享槽的安装会自动回到首个条目令牌并清共享镜像。共享文件写盘失败/滞后也不会再在重启后覆盖条目值；新条目经 ConfigFlow 创建时继承当前生效自定义令牌。
+- **共享设备删除保护**：`async_remove_entry` 共享父设备时只删当前 entry 自己的实体；子设备逐台按 `config_entry_id` 判断共享，其他条目的子设备不再被误删。
+- **配对并发**：`begin_pairing` 改为 handler 级 `asyncio.Lock` 串行“取消旧计时器→发送→挂新计时器”，并发开始配对不再留下覆盖句柄的孤儿 timer，旧 timer 不会提前清掉新会话 `pairing_active`。
+- **卸载失败不摘 home_sync**：`async_unload_entry` 只有 `unload_successful` 才 `async_note_entry_unloaded`；平台/MQTT/设备清理失败、HA 仍把条目视为加载时，目录/状态监听保持有效。
+- **Supervisor DNS 兜底**：`run.sh` 把 `SUPERVISOR_HOST`（`supervisor` 或 `172.30.32.2`）统一 export 给 Apple/OneConnect/Tuya/Vivo/发现代理的 `*_HA_API`；主机名解析失败时 Web 与四个助手口径一致，不再出现“Web 可用、助手全 502”。
+- **应用层看门狗**：`config.yaml` 的 watchdog 改为 `http://[HOST]:10998/healthz`；nginx 新增 `/healthz`（仅 `broker_healthy` 存在回 200）。broker 巡检每 5s 做一次 MQTT QoS1 发布自检（等 PUBACK，`timeout 3`），失败即置 `running:false`、删健康文件；连续 3 次失败 `kill -TERM` 本容器 broker，交给既有 wait 自愈循环重启（无 `mosquitto_pub` 的裁剪环境退回旧 PID/LISTEN 判据）。
+- **验证**：新增 `tests/test_v306_gateway_fixes.py` 12 条（控制时序/令牌/配对/运行时钉）；网关全量 **2902 passed / 17 failed**（17 条为与 3.0.4/3.0.5 相同的 Windows/Git Bash 环境基线，无新增红）；`ruff`/compileall/`bash -n run.sh`/JS 语法/`git diff --check` 通过。真机金标依赖的 192.168.1.91 在发布窗口不可达（见语音段验证），未完成，待链路恢复复测。不改 MQTT 主题/命令线值与现有 UI。
+
 ## [3.0.5] - 2026-12-31 · 多网关 WS 令牌不回退公开默认 ＋ 远程控制不假成功 ＋ 媒体 seek/语音入口修复
 
 - **WS 自定义令牌升级为安装级共享值**：`hass.data[DOMAIN]` 共享槽 + 持久化文件 `ws_gateway_token` 双写，条目 options 全量继承（含 disabled / WS 关闭条目）；`set_token`、OptionsFlow、后建条目、重新启用、删除承载条目、HA 重启均不再回退公开默认令牌；改回公开默认时清除共享槽，显式空串“不认证”原样保留。
@@ -7311,6 +7322,14 @@ config flow 在 `ensure_mqtt_connection` 之后**立即同步**检查 `hass.data
      ═══════════════════════════════════════════════════════════════════════ -->
 
 # 慧尖HA语音插件 变更日志（版本号线 1.2.x 起，现 1.7.x）
+## [1.7.28] - 2026-12-31 · WS 会话回收 ＋ MA 表单 404 脱困 ＋ 设置字段级保留 ＋ MA 卫星设备树排除
+
+- **WS 会话服务端回收**：WebSocket 仍 `heartbeat=None`（不主动 PING，兼容不回 PONG 的旧嵌入式/小程序客户端），但新增 `receive_timeout=180s`；空闲/半开连接无任何帧即退出接收循环、从 `ctx.sessions` 摘除并关闭，不再永久占满 64 槽让 HA 集成/卫星收到 503。发送超时（对端停读）会启动受会话持有的 `ws.close()` 任务，按断连收口。
+- **Music Assistant 表单失效脱困**：`HAClient.rest_write_status` 保留 HTTP 状态；`setup_advance`/`setup_cancel` 遇 HA 404 返回 `flow_missing`。前端 `advanceFlow`/`cancelSetup` 收到 `flow_missing` 会清掉本地死流程并刷新状态，HA 重启或他处取消流程后不再永久停在旧表单、取消也失败。
+- **设置慢 GET 不再把保存按钮锁死**：`v2.js` 把设置版本拆成 legacy/manager 两个访问器；legacy 字段编辑期间快照仍应用，但按字段恢复用户已改的值（`_captureLegacyFormState`/`_collectDirtyLegacyFields`/`_restoreDirtyLegacyFields`），随后正常置 `settingsLoaded` 解锁保存；管理器自动保存/后端编辑仍走整份丢弃并重取。底部 `v2EngineSave` 在 `saveBtn` 禁用时不再静默无反应，改为提示“设置尚未加载完成”。
+- **Music Assistant 卫星播放器不再进“所有设备”批量**：`satellite_self_device_ids` 与 `HAClient._satellite_device_closure` 沿设备注册表 `via_device` 连通树识别卫星自有设备（含 MA 另建的 `media_player.*_2` 的独立 device）；集成侧 `find_bulk_entities_by_area` 与 core `_bulk_area_view` 同口径排除该设备树，正常灯/音箱不受影响（不按名字前缀猜）。
+- **验证**：新增 `tests/test_v1728_voice_fixes.py` 6 条，并补 Music Assistant 404（推进/取消/rest_write_status）、前端 flow_missing/legacy 字段保留/版本访问器、卫星 via_device 树回归；语音全量 **3922 passed / 9 skipped**。真机金标 `--no-tts --phase all`（192.168.1.91）于 22:17 尝试时 HA 连接超时（reachable=False, entities=0），**完整金标未完成**，待 HA 链路恢复后复测；本轮不宣称 26/0。
+
 ## [1.7.27] - 2026-12-31 · 设置数据完整性、Music Assistant 错误路径与 Web/后端审计修复
 
 - **设置数据完整性**：`Settings.update()` 对 `music.area_entities`、`nlu.corrections_extra`、`spatial.satellite_areas` 改为整对象替换，删除单键/删光真正落盘；Supervisor options 覆盖路径（`stt.provider`、`power.unload_when_idle_min`）后端丢弃、前端禁用并从保存体省略，运行期覆盖值不再写回。

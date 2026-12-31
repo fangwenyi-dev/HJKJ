@@ -27,7 +27,7 @@ def test_gateway_mobile_filter_has_ha_assist_entry():
     ):
         assert marker in index, marker
     assert index.index('id="roomFilter"') < index.index('id="gwVoiceAssistBtn"')
-    assert 'src="js/native-assist.js?v=3.0.5"' in index
+    assert 'src="js/native-assist.js?v=3.0.6"' in index
     assert index.index('js/native-assist.js') < index.index('js/huijian.js')
 
 

@@ -305,6 +305,10 @@
         iclDirty: false,
         // 本地编辑/自动保存版本号：异步 GET 返回时版本变了就丢弃旧快照（M8/M9）。
         settingsRev: 0,
+        // v3.0.6：区分“legacy 表单未保存编辑”与“管理器自动保存/后端编辑”。
+        // 前者可按字段保留后应用快照，后者仍必须丢弃并重取（管理器状态不能被旧值覆盖）。
+        settingsLegacyRev: 0,
+        settingsManagerRev: 0,
         autosavePending: 0,
         // 测试连接绑定到具体档案；切档时 abort 并清空结果（L4）。
         testTicket: 0,
@@ -312,7 +316,11 @@
         testController: null
     };
 
-    function bumpSettingsRev() { manager.settingsRev += 1; }
+    function bumpSettingsRev(kind) {
+        manager.settingsRev += 1;
+        if (kind === "legacy") manager.settingsLegacyRev += 1;
+        else manager.settingsManagerRev += 1;
+    }
 
     // 供 index.html 的 loadSettings 查询：自动保存/管理页保存在途时不得用旧 GET 快照覆盖。
     window.v2SettingsBusy = function () {
@@ -334,6 +342,12 @@
     // 若版本已前进（用户已编辑/自动保存）则整份丢弃旧快照，避免把刚保存的开关翻回旧值。
     window.v2SettingsRev = function () {
         return manager.settingsRev;
+    };
+    window.v2SettingsLegacyRev = function () {
+        return manager.settingsLegacyRev;
+    };
+    window.v2SettingsManagerRev = function () {
+        return manager.settingsManagerRev;
     };
 
     var presetDefaults = {
@@ -1180,7 +1194,13 @@
         if (engineSave) {
             engineSave.addEventListener("click", function () {
                 var old = el("saveBtn");
-                if (old) old.click();
+                if (old && !old.disabled) {
+                    old.click();
+                    return;
+                }
+                // 设置尚未加载完成（或保存按钮在途禁用）时不能静默无反应：
+                // disabled 的 saveBtn.click() 不派发 click，用户会误以为已保存。
+                toast("设置尚未加载完成，请稍后再试");
             });
         }
     }
@@ -1277,7 +1297,7 @@
         var settings = document.getElementById("tab-settings");
         if (!settings || settings.dataset.v2LegacyGuard === "1") return;
         settings.dataset.v2LegacyGuard = "1";
-        var bump = function () { bumpSettingsRev(); };
+        var bump = function () { bumpSettingsRev("legacy"); };
         settings.addEventListener("input", bump);
         settings.addEventListener("change", bump);
         // D-2（v1.7.20）：prepareLegacyDom 把「音乐」「安全与省电」两卡搬进了 #tab-system

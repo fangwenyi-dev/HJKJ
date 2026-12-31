@@ -117,8 +117,8 @@ def test_custom_token_survives_multigateway_new_entries_reenable_delete_and_rest
     assert hass.data[DOMAIN][WS_GATEWAY_SHARED_TOKEN_KEY] == CUSTOM
     assert _read_data(tmp_path)["ws_gateway_token"] == CUSTOM
 
-    # 后建条目：options 为空也继承安装级共享令牌
-    e4 = _Entry("e4", {})
+    # 后建条目：由 ConfigFlow 创建时继承当前生效自定义令牌（运行态仍按条目值）
+    e4 = _Entry("e4", {CONF_WS_GATEWAY_TOKEN: wsg.ws_gateway_inherited_token(hass)})
     entries.append(e4)
     assert wsg.ws_gateway_wanted(hass) == (9001, CUSTOM)
 
@@ -151,7 +151,10 @@ def test_custom_token_survives_multigateway_new_entries_reenable_delete_and_rest
     # 删除全部条目后再新建：共享槽仍让新条目继承自定义令牌
     hass2.config_entries.entries.clear()
     assert wsg.ws_gateway_wanted(hass2) is None
-    hass2.config_entries.entries.append(_Entry("e-new", {}))
+    inherited = wsg.ws_gateway_inherited_token(hass2)
+    assert inherited == CUSTOM
+    hass2.config_entries.entries.append(
+        _Entry("e-new", {CONF_WS_GATEWAY_TOKEN: inherited}))
     assert wsg.ws_gateway_wanted(hass2) == (9001, CUSTOM)
 
 
@@ -202,17 +205,18 @@ def test_options_flow_custom_token_inherits_to_other_entries_and_disk(tmp_path):
     assert _read_data(tmp_path)["ws_gateway_token"] == "new-token-2"
 
 
-def test_legacy_custom_token_migrates_into_shared_slot(tmp_path):
+def test_legacy_custom_token_on_dormant_entry_does_not_override_runtime(tmp_path):
     entries = [
         _Entry("e-on-default", {}),
         _Entry("e-off-custom", {CONF_WS_GATEWAY_ENABLED: False,
                                 CONF_WS_GATEWAY_TOKEN: "legacy-token-1"}),
     ]
     hass = _hass(tmp_path, entries)
+    # v3.0.4 运行口径：首个未禁用且 WS 开启条目决定令牌，休眠条目的旧值不上位
+    assert wsg.ws_gateway_wanted(hass) == (9001, DEFAULT_WS_GATEWAY_TOKEN)
     asyncio.run(wsg._async_migrate_shared_ws_token(hass))
-    assert hass.data[DOMAIN][WS_GATEWAY_SHARED_TOKEN_KEY] == "legacy-token-1"
-    assert _read_data(tmp_path)["ws_gateway_token"] == "legacy-token-1"
-    assert wsg.ws_gateway_wanted(hass) == (9001, "legacy-token-1")
+    assert WS_GATEWAY_SHARED_TOKEN_KEY not in hass.data[DOMAIN]
+    assert wsg.ws_gateway_wanted(hass) == (9001, DEFAULT_WS_GATEWAY_TOKEN)
 
 
 def test_migration_prefers_enabled_entry_token_over_disabled_entry(tmp_path):
@@ -232,11 +236,13 @@ def test_explicit_empty_shared_token_means_no_auth_and_survives_restart(tmp_path
     entries = [_Entry("e1", {})]
     hass = _hass(tmp_path, entries)
     asyncio.run(wsg.async_store_ws_gateway_token(hass, "", source_entry_id="e1"))
+    # OptionsFlow 的 source entry 由 HA 在返回后落盘；测试补上这一步
+    entries[0].options[CONF_WS_GATEWAY_TOKEN] = ""
     assert hass.data[DOMAIN][WS_GATEWAY_SHARED_TOKEN_KEY] == ""
     assert wsg.ws_gateway_wanted(hass) == (9001, "")
     assert _read_data(tmp_path)["ws_gateway_token"] == ""
 
-    hass2 = _hass(tmp_path, [_Entry("e1", {})])
+    hass2 = _hass(tmp_path, [_Entry("e1", {CONF_WS_GATEWAY_TOKEN: ""})])
     asyncio.run(persist.load_persistent_data(hass2))
     assert hass2.data[DOMAIN][WS_GATEWAY_SHARED_TOKEN_KEY] == ""
     assert wsg.ws_gateway_wanted(hass2) == (9001, "")

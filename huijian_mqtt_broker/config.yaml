@@ -1,5 +1,5 @@
 name: 慧尖 LoRa 网关
-version: "3.0.5"
+version: "3.0.6"
 slug: huijian_mqtt_broker
 description: 慧尖开窗器 LoRa 网关一体化插件，内置 Mosquitto Broker + 网关集成，安装即用
 url: 'https://github.com/fangwenyi-dev/HJKJ'
@@ -8,7 +8,9 @@ arch:
   - aarch64
 init: false
 startup: system
-watchdog: tcp://[HOST]:2022
+# v3.0.6：改为 HTTP 应用层探活（nginx /healthz → broker_healthy 文件由
+# MQTT 订阅/发布自检维护）。仅探 TCP 在 broker 假死/事件循环卡住时仍绿。
+watchdog: http://[HOST]:10998/healthz
 ingress: true
 ingress_port: 10998
 panel_icon: mdi:leaf-circle-outline

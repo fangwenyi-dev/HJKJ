@@ -47,7 +47,7 @@ class FakeHA:
     def __init__(self, *, entries=None, handlers=None, states=None,
                  platforms=None, flow_start=None, flow_advance=None,
                  flow_get=None, flow_cancel=None,
-                 flow_status_result=_UNSET):
+                 flow_status_result=_UNSET, write_status_result=_UNSET):
         self.entries = entries if entries is not None else []
         self.handlers = handlers if handlers is not None else ["music_assistant"]
         self._states = states or {}
@@ -57,6 +57,7 @@ class FakeHA:
         self.flow_get = flow_get
         self.flow_cancel = flow_cancel
         self.flow_status_result = flow_status_result
+        self.write_status_result = write_status_result
         self.calls = []
         self.headers = []
 
@@ -90,9 +91,7 @@ class FakeHA:
             return {"ok": True, "status": 200, "data": self.flow_get}
         return {"ok": False, "status": 404, "error": "HTTP 404"}
 
-    async def rest_write(self, method, path, body=None, timeout=8.0, headers=None):
-        self.calls.append((method, path, body))
-        self.headers.append((method, path, headers))
+    def _flow_write_data(self, method, path):
         if path.endswith("/config_entries/flow"):
             return self.flow_start
         if path.endswith("/config_entries/flow/abc12345"):
@@ -100,6 +99,20 @@ class FakeHA:
                 return self.flow_cancel
             return self.flow_advance
         return {"success": False, "error": "unexpected path"}
+
+    async def rest_write(self, method, path, body=None, timeout=8.0, headers=None):
+        self.calls.append((method, path, body))
+        self.headers.append((method, path, headers))
+        return self._flow_write_data(method, path)
+
+    async def rest_write_status(self, method, path, body=None, timeout=8.0,
+                                headers=None):
+        self.calls.append((method, path, body))
+        self.headers.append((method, path, headers))
+        if self.write_status_result is not _UNSET:
+            return self.write_status_result
+        return {"ok": True, "status": 200,
+                "data": self._flow_write_data(method, path), "error": ""}
 
 
 class FakeSettings:
@@ -319,6 +332,30 @@ def test_setup_flow_404_is_flow_missing():
     assert res["ok"] is False
     assert res["code"] == "flow_missing"
     assert res["error"] == "添加流程已结束或不存在"
+
+
+@pytest.mark.parametrize("fn, body", [
+    (ma.setup_advance, {"flow_id": "abc12345", "data": {}}),
+    (ma.setup_cancel, {"flow_id": "abc12345"}),
+])
+def test_setup_write_404_is_flow_missing_for_stuck_form_recovery(fn, body):
+    """v1.7.28：HA 在推进/取消时回 404（流程已结束）必须给 flow_missing，
+    前端据此清本地流程；旧形只回通用错误，表单永久卡在页面上。"""
+    ha = FakeHA(write_status_result={
+        "ok": False, "status": 404,
+        "data": {"message": "Flow not found"},
+        "error": "HA 返回 HTTP 404"})
+    res = asyncio.run(fn(_ctx(ha), body))
+    assert res["ok"] is False
+    assert res["code"] == "flow_missing", res
+    assert "已结束" in res["error"]
+
+
+def test_setup_cancel_success_shape_unchanged_for_frontend():
+    """成功取消仍走 ok:true（保持现有前端成功路径与文案）。"""
+    ha = FakeHA(flow_cancel={"success": True, "message": "Flow aborted"})
+    res = asyncio.run(ma.setup_cancel(_ctx(ha), {"flow_id": "abc12345"}))
+    assert res == {"ok": True, "message": "Flow aborted"}
 
 
 def test_setup_flow_200_dict_preserves_flow_payload():

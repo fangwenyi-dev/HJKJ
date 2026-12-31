@@ -24,7 +24,7 @@ STARSEA = (WWW / "css/starsea.css").read_text(encoding="utf-8")
 VIEWS = (WWW / "css/starsea-views.css").read_text(encoding="utf-8")
 WEAPP = (WWW / "css/starsea-weapp.css").read_text(encoding="utf-8")
 CONFIG = (ROOT / "config.yaml").read_text(encoding="utf-8")
-VERSION = "3.0.5"
+VERSION = "3.0.6"
 
 
 def _weapp_block():

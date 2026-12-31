@@ -731,6 +731,13 @@ def satellite_self_device_ids(hass) -> set:
         下一句再没人听得见（`core/nlu/fast_path.py:1025` 那条警告的形状）。
     ⇒ 判据只问一件事：**这台设备上有没有 assist_satellite 实体**，与哪个集成提供无关。
       拿不到 ⇒ 空集（宁多带一台，也不凭空剔掉客户能点名的设备——与原守卫同纪律）。永不抛。
+
+    2026-12-31（v1.7.28）：Music Assistant 给卫星播放器**另建了一台 device**
+    （平台是 music_assistant、device_id 不同），只看“同一台设备有没有
+    assist_satellite”抓不到它。MA 播放器设备通过设备注册表 via_device 挂在
+    卫星硬件链上，因此把承载 assist_satellite 的设备在 via_device 关系里的
+    整棵无向连通树都算作卫星自有设备。只走注册表关系，不用名字前缀，避免把
+    客户自命名 huijian-* 的正常设备误踢出批量面。
     """
     ids: set = set()
     try:
@@ -742,6 +749,7 @@ def satellite_self_device_ids(hass) -> set:
             er = getattr(hass, "_er", None)
         if er is None:
             return ids
+        direct = set()
         for st in hass.states.async_all():
             eid = str(getattr(st, "entity_id", "") or "")
             if not eid.startswith("assist_satellite."):
@@ -749,7 +757,49 @@ def satellite_self_device_ids(hass) -> set:
             ent = er.async_get(eid)
             did = getattr(ent, "device_id", None) if ent is not None else None
             if did:
-                ids.add(str(did))
+                direct.add(str(did))
+        if not direct:
+            return ids
+        ids = set(direct)
+        # 设备注册表在真实 HA 为 DeviceRegistry.devices；测试替身常用 by_id。
+        try:
+            dr = None
+            try:
+                from homeassistant.helpers import device_registry as dr_mod
+                dr = dr_mod.async_get(hass)
+            except Exception:                                # noqa: BLE001 替身/老 HA
+                dr = getattr(hass, "_dr", None)
+            devices_map = None
+            if dr is not None:
+                devices_map = getattr(dr, "devices", None)
+                if devices_map is None:
+                    devices_map = getattr(dr, "by_id", None)
+            if devices_map is None:
+                return ids
+            try:
+                devices = list(devices_map.values())
+            except Exception:                                # noqa: BLE001 旧替身直接可迭代
+                devices = list(devices_map)
+            adj: dict = {}
+            for dev in devices:
+                did = str(getattr(dev, "id", "") or "")
+                parent = getattr(dev, "via_device_id", None)
+                if isinstance(parent, (tuple, list)):
+                    parent = parent[-1] if parent else None
+                parent = str(parent or "")
+                if did and parent:
+                    adj.setdefault(did, set()).add(parent)
+                    adj.setdefault(parent, set()).add(did)
+            stack = list(ids)
+            while stack:
+                cur = stack.pop()
+                for nxt in adj.get(cur, ()):
+                    if nxt not in ids:
+                        ids.add(nxt)
+                        stack.append(nxt)
+        except Exception:                                    # noqa: BLE001
+            _LOGGER.warning("satellite via_device tree scan failed; use direct ids",
+                            exc_info=True)
     except Exception:                                        # noqa: BLE001
         _LOGGER.warning("satellite-self device scan failed; treated as none", exc_info=True)
         return set()

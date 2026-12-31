@@ -354,7 +354,7 @@ const okStatus = {
   ok: true, status: 200,
   json: function () {
     return Promise.resolve({
-      version: "1.7.27", uptime_s: 120, sessions: 1,
+      version: "1.7.28", uptime_s: 120, sessions: 1,
       stt_loaded: true, tts_loaded: true, stt_kind: "sensevoice"
     });
   }

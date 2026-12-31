@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -24,6 +25,13 @@ logger = logging.getLogger("huijian.ws")
 # v1.0.70（深审⑪）：三通道全客户并发上限（正常 LAN：卫星×个位数 + 小程序
 # 零星，32 倍裕量取 64）。见 _ws_handler 闸内注释。
 _MAX_SESSIONS = 64
+# v3.0.6（v1.7.28）：服务端空闲回收。保留 heartbeat=None（不主动 PING，避免
+# 杀不回 PONG 的旧嵌入式/小程序客户端），但按**任意收发活动**（业务帧、
+# PING/PONG、服务端下行帧）判断空闲：连续 300s 无任何活动才回收。不能改用
+# aiohttp receive_timeout——它只等“数据消息”，客户端 55s PING 不会重置，
+# 会把桥接正常的长连接误杀。因此 autoping=False 自己处理 PING/PONG，并在
+# BaseSession.last_activity 记账；空闲/半开连接最多占 300s，不再永久占 64 槽。
+WS_IDLE_RECV_TIMEOUT_S = 300.0
 
 try:
     CTX_KEY: web.AppKey = web.AppKey("huijian_ctx", object)   # aiohttp>=3.9
@@ -104,6 +112,44 @@ def _pending_slots(ctx) -> set:
     return pending
 
 
+async def _ws_idle_reaper(ws: web.WebSocketResponse, session) -> None:
+    """会话级空闲回收：按最后收发活动时间判断，不误杀有 PING 心跳的闲置链路。"""
+    interval = max(0.05, min(15.0, WS_IDLE_RECV_TIMEOUT_S / 4.0))
+    try:
+        while not getattr(ws, "closed", False):
+            await asyncio.sleep(interval)
+            idle = time.time() - float(getattr(session, "last_activity", 0.0) or 0.0)
+            if idle <= WS_IDLE_RECV_TIMEOUT_S:
+                continue
+            logger.info("[WS] %s 通道 %.0fs 无收发活动，回收空闲/半开连接（%s）",
+                        getattr(session, "channel", "") or "?",
+                        WS_IDLE_RECV_TIMEOUT_S, getattr(session, "device_hint", ""))
+            try:
+                await ws.close()
+            except Exception:  # noqa: BLE001 - 连接可能已自断
+                pass
+            return
+    except asyncio.CancelledError:
+        raise
+
+
+async def _iter_ws_messages(ws, timeout_s: float):
+    """统一真实 aiohttp WS 与测试替身：真实用 receive()（autoping=False 下可
+    自己处理 PING/PONG）；只有 `__aiter__` 的旧替身退回原异步迭代器。"""
+    receive = getattr(ws, "receive", None)
+    if callable(receive):
+        while True:
+            msg = await receive()
+            yield msg
+            if getattr(msg, "type", None) in (
+                    web.WSMsgType.CLOSE, web.WSMsgType.CLOSING,
+                    web.WSMsgType.CLOSED, web.WSMsgType.ERROR):
+                return
+    else:
+        async for msg in ws:
+            yield msg
+
+
 async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
     ctx = request.app[CTX_KEY]
     channel = request.match_info.get("channel", "")
@@ -140,7 +186,8 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
     token = object()
     pending.add(token)
     try:
-        ws = web.WebSocketResponse(heartbeat=None, max_msg_size=1 << 16, compress=False)
+        ws = web.WebSocketResponse(heartbeat=None, max_msg_size=1 << 16,
+                                   compress=False, autoping=False)
         await ws.prepare(request)
         session = cls(ws, ctx)
         session.device_hint = request.remote or ""
@@ -150,7 +197,9 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
     logger.info("[WS] %s 通道接入 %s（在线 %d 会话）", channel, session.device_hint, len(ctx.sessions))
     # v1.7.26：欢迎帧并入 try/finally——旧形只在 async for 外收口，若在欢迎帧
     # await 处被取消（客户端半途断开），session 会留在 ctx.sessions 成为泄漏。
+    idle_task = None
     try:
+        idle_task = asyncio.create_task(_ws_idle_reaper(ws, session))
         if channel == "tts":
             # v1.0.48（P5）：音色指纹随建连欢迎下发——集成在加载项保存后重连等
             # 场景也必须取到当前值（web 保存侧另有在线推送）。旧集成把此消息按
@@ -184,7 +233,8 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
                                          "llm_proto": const.LLM_PROTO_VERSION})
             except Exception:
                 logger.exception("[WS] llm 协议欢迎发送失败（不影响对话）")
-        async for msg in ws:
+        async for msg in _iter_ws_messages(ws, WS_IDLE_RECV_TIMEOUT_S):
+            session.last_activity = time.time()
             if msg.type == web.WSMsgType.TEXT:
                 try:
                     await session.on_text(msg.data)
@@ -195,9 +245,23 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
                     await session.on_binary(msg.data)
                 except Exception:
                     logger.exception("[WS] %s 二进制帧处理异常", channel)
-            elif msg.type in (web.WSMsgType.ERROR,):
+            elif msg.type == web.WSMsgType.PING:
+                # autoping=False：显式回 PONG，链路活动已记账
+                try:
+                    await ws.pong(msg.data)
+                except Exception:
+                    break
+            elif msg.type == web.WSMsgType.PONG:
+                continue
+            elif msg.type in (web.WSMsgType.CLOSE, web.WSMsgType.CLOSING,
+                              web.WSMsgType.CLOSED):
+                break
+            elif msg.type == web.WSMsgType.ERROR:
                 logger.info("[WS] %s 连接错误: %s", channel, ws.exception())
+                break
     finally:
+        if idle_task is not None:
+            idle_task.cancel()
         ctx.sessions.discard(session)
         await session.on_close()
         logger.info("[WS] %s 通道断开 %s（%.0fs）", channel, session.device_hint,

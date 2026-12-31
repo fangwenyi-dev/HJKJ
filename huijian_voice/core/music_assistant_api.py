@@ -132,6 +132,20 @@ async def _flow_write(ha, method: str, path: str, body: dict, timeout: float,
     return await ha.rest_write(method, path, body, timeout=timeout)
 
 
+async def _flow_write_status(ha, method: str, path: str, body: dict,
+                             timeout: float, frontend_base: str = ""):
+    """配置流程写请求的状态保留版（用于区分 HA 404=流程已结束）。"""
+    headers = _flow_headers(frontend_base)
+    if headers:
+        return await ha.rest_write_status(
+            method, path, body, timeout=timeout, headers=headers)
+    return await ha.rest_write_status(method, path, body, timeout=timeout)
+
+
+_FLOW_MISSING = {"ok": False, "code": "flow_missing",
+                 "error": "添加流程已结束或不存在"}
+
+
 def _ma_entries(entries: Any) -> list:
     if not isinstance(entries, list):
         return []
@@ -403,9 +417,19 @@ async def setup_advance(ctx, body: dict, frontend_base: str = "") -> dict:
         data = {}
     if not isinstance(data, dict):
         return {"ok": False, "error": "表单数据格式不正确"}
-    res = await _flow_write(
-        ha, "POST", f"/api/config/config_entries/flow/{flow_id}", data, 30.0, frontend_base)
-    return _flow_payload(res)
+    res = await _flow_write_status(
+        ha, "POST", f"/api/config/config_entries/flow/{flow_id}", data,
+        30.0, frontend_base)
+    if res.get("status") == 404:
+        return dict(_FLOW_MISSING)
+    payload = res.get("data")
+    if isinstance(payload, dict):
+        return _flow_payload(payload)
+    if res.get("ok"):
+        # 2xx 但没有流程 JSON：按旧路径的“格式异常/缺流程”折叠（不携带内部细节）
+        return {"ok": False, "error": "HA 配置流程返回格式异常"}
+    return {"ok": False,
+            "error": str(res.get("error") or "HA 配置流程调用失败")}
 
 
 async def setup_flow(ctx, flow_id_raw: Any, frontend_base: str = "") -> dict:
@@ -444,11 +468,21 @@ async def setup_cancel(ctx, body: dict, frontend_base: str = "") -> dict:
     flow_id = _valid_flow_id(body.get("flow_id"))
     if not flow_id:
         return {"ok": False, "code": "bad_flow_id", "error": "缺少有效的添加流程 ID"}
-    res = await _flow_write(
-        ha, "DELETE", f"/api/config/config_entries/flow/{flow_id}", {}, 15.0, frontend_base)
-    ok = bool(isinstance(res, dict) and res.get("success"))
-    return {"ok": ok, "message": str(
-        (res or {}).get("message") or (res or {}).get("error") or "")}
+    res = await _flow_write_status(
+        ha, "DELETE", f"/api/config/config_entries/flow/{flow_id}", {},
+        15.0, frontend_base)
+    if res.get("status") == 404:
+        out = dict(_FLOW_MISSING)
+        out["message"] = out["error"]
+        return out
+    payload = res.get("data")
+    ok = bool(res.get("ok"))
+    if isinstance(payload, dict) and "success" in payload:
+        ok = bool(payload.get("success")) and ok
+    message = ""
+    if isinstance(payload, dict):
+        message = str(payload.get("message") or payload.get("error") or "")
+    return {"ok": ok, "message": message or str(res.get("error") or "")}
 
 
 # ── 路由 ─────────────────────────────────────────────────────────────

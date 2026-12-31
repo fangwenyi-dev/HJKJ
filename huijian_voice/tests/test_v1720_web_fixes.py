@@ -151,7 +151,7 @@ def test_d2_legacy_guard_binds_tab_system():
     assert 'if (system && system.dataset.v2LegacyGuard !== "1")' in guard
     assert 'system.addEventListener("input", bump);' in guard
     assert 'system.addEventListener("change", bump);' in guard
-    assert "bumpSettingsRev();" in guard
+    assert 'bumpSettingsRev("legacy");' in guard
 
 
 def _legacy_guard_scenario(with_system: bool) -> dict:

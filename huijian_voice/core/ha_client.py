@@ -65,6 +65,10 @@ class HAClient:
         # 名下常挂十几条实体（办公室空调：本体 + 7 个功能位 + 指示灯 + 信息按钮）。
         # 没有这张表就只能按实体数数，"2 台都关了，另有 16 台没动"会念成 18 台。
         self._entity_device: dict[str, str] = {}
+        # v3.0.6（v1.7.28）：设备注册表 via_device 连通簇里含 assist_satellite
+        # 实体的整棵树 = 语音卫星自己。Music Assistant 给卫星另建的播放器设备
+        # 通过 via_device 挂进这棵树，批量“关闭所有设备”必须把它一并摘除。
+        self._satellite_device_ids: set[str] = set()
         self._cache_ts = 0.0
         self._CACHE_TTL = 5.0
         self._REG_TTL = 300.0
@@ -512,6 +516,63 @@ class HAClient:
                 out[eid] = dev.strip()
         return out
 
+    @staticmethod
+    def _has_satellite_rows(rows) -> bool:
+        """实体注册表里是否有 assist_satellite.*（决定要不要补拉设备树）。"""
+        for e in rows or []:
+            if not isinstance(e, dict):
+                continue
+            if str(e.get("entity_id") or "").startswith("assist_satellite."):
+                return True
+        return False
+
+    @staticmethod
+    def _satellite_device_closure(ent_rows, device_rows) -> set:
+        """assist_satellite 所在设备 + 设备 via_device 连通簇 → 卫星自有设备集。
+
+        为什么取整棵连通树：MA 给卫星创建的播放器是**另一台 device**，只有
+        via_device 链把它和卫星硬件连在一起；只看 platform/config_entry 或
+        只看同一 device_id 都抓不到它。按无向连通分量收口（父子都覆盖）；没有
+        via_device 关系或设备表缺失时，至少保留直接承载 assist_satellite 的设备。
+        永不抛：坏行直接跳过。
+        """
+        try:
+            direct = {
+                str(e.get("device_id") or "").strip()
+                for e in (ent_rows or [])
+                if isinstance(e, dict)
+                and str(e.get("entity_id") or "").startswith("assist_satellite.")
+                and e.get("device_id")
+            }
+            direct.discard("")
+            if not direct:
+                return set()
+            adj: dict[str, set] = {}
+            for d in device_rows or []:
+                if not isinstance(d, dict):
+                    continue
+                did = str(d.get("id") or "").strip()
+                if not did:
+                    continue
+                parent = d.get("via_device_id")
+                if isinstance(parent, (tuple, list)):
+                    parent = parent[-1] if parent else None
+                parent = str(parent or "").strip()
+                if parent:
+                    adj.setdefault(did, set()).add(parent)
+                    adj.setdefault(parent, set()).add(did)
+            seen = set(direct)
+            stack = list(direct)
+            while stack:
+                cur = stack.pop()
+                for nxt in adj.get(cur, ()):
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        stack.append(nxt)
+            return seen
+        except Exception:  # noqa: BLE001
+            return set()
+
     async def _load_registries(self) -> None:
         # v1.0.44 根治：现代 HA（2024.4 起）已**删除** /api/config/* REST——区域/
         # 实体注册表只剩 WebSocket 通道。旧实现 `if r.status == 200` 静默吞 404，
@@ -632,15 +693,22 @@ class HAClient:
                     # 因增强项失败把主数据一起丢掉，等于重演 v1.0.44 那次"区域恒空
                     # 但看似正常"的静默失误。
                     dev_area: dict = {}
-                    if areas and self._needs_device_area(ent_rows):
+                    device_rows = []
+                    # v3.0.6：除区域继承外，存在 assist_satellite 实体时也必须拉
+                    # 设备表——用于 via_device 树识别 MA 给卫星另建的播放器设备。
+                    if (areas and self._needs_device_area(ent_rows)) \
+                            or self._has_satellite_rows(ent_rows):
                         try:
-                            dev_area = self._device_area_map(
-                                await self._ws_cmd(
-                                    ws, "config/device_registry/list", timeout=reg_timeout) or [],
-                                areas)
+                            device_rows = await self._ws_cmd(
+                                ws, "config/device_registry/list",
+                                timeout=reg_timeout) or []
+                            dev_area = self._device_area_map(device_rows, areas)
                         except Exception as de:
-                            logger.warning("[HA] 设备注册表拉取失败（区域继承降级为"
-                                           "实体自带区域）: %s", de)
+                            logger.warning("[HA] 设备注册表拉取失败（区域继承/卫星"
+                                           "设备树降级）: %s", de)
+                            device_rows = []
+                    self._satellite_device_ids = self._satellite_device_closure(
+                        ent_rows, device_rows)
                     ent_map, alias_map, dc_map = self._parse_registry(
                         ent_rows, areas, dev_area)
                     return (areas, ent_map, alias_map, dc_map,
@@ -663,14 +731,20 @@ class HAClient:
                 rows = await r.json() if r.status == 200 else []
             # 同 WS 通道口径：设备注册表只补区域继承，失败即降级（见 _ws_registries）
             dev_area: dict = {}
-            if areas and self._needs_device_area(rows or []):
+            device_rows = []
+            if (areas and self._needs_device_area(rows or [])) \
+                    or self._has_satellite_rows(rows or []):
                 try:
                     async with self._session.get(
                             self._url("/api/config/device_registry/list")) as r:
-                        dev_area = self._device_area_map(
-                            await r.json() if r.status == 200 else [], areas)
+                        if r.status == 200:
+                            device_rows = await r.json()
+                        dev_area = self._device_area_map(device_rows, areas)
                 except Exception as de:
                     logger.debug("[HA] REST 设备注册表读取失败（区域继承降级）: %s", de)
+                    device_rows = []
+            self._satellite_device_ids = self._satellite_device_closure(
+                rows or [], device_rows)
             ent_map, alias_map, dc_map = self._parse_registry(rows or [], areas, dev_area)
             return (areas, ent_map, alias_map, dc_map,
                     self._parse_platforms(rows), self._parse_devices(rows), "")
@@ -841,6 +915,45 @@ class HAClient:
         except Exception as e:
             logger.debug("[HA] %s %s 失败: %s", method, path, e)
             return {"success": False, "error": str(e)[:120]}
+
+    async def rest_write_status(self, method: str, path: str,
+                                body: dict | None = None, timeout: float = 8.0,
+                                headers: dict | None = None) -> dict:
+        """带鉴权写请求的状态保留版（配置流程需要区分 404 与瞬时故障）。
+
+        返回 `{"ok": bool, "status": int|None, "data": <JSON|None>, "error": str}`；
+        不抛异常、错误文案不回显内部异常/令牌。与 `rest_get_status` 同形，供
+        Music Assistant 表单推进/取消遇 HA 404（流程已结束）时精确收口。
+        """
+        if not self.ok or self._session is None:
+            return {"ok": False, "status": None, "data": None,
+                    "error": "HA 通道未就绪"}
+        try:
+            kwargs = {"json": body or {},
+                      "timeout": aiohttp.ClientTimeout(total=timeout)}
+            if headers:
+                kwargs["headers"] = headers
+            async with self._session.request(
+                    method, self._url(path), **kwargs) as r:
+                try:
+                    data = await r.json(content_type=None)
+                except asyncio.TimeoutError:
+                    raise
+                except Exception:
+                    data = None
+                if r.status < 400:
+                    return {"ok": True, "status": r.status, "data": data,
+                            "error": ""}
+                return {"ok": False, "status": r.status, "data": data,
+                        "error": f"HA 返回 HTTP {r.status}"}
+        except asyncio.TimeoutError:
+            logger.debug("[HA] %s %s 超时", method, path)
+            return {"ok": False, "status": None, "data": None,
+                    "error": "HA 请求超时"}
+        except Exception as e:
+            logger.debug("[HA] %s %s 失败: %s", method, path, e)
+            return {"ok": False, "status": None, "data": None,
+                    "error": "HA 连接失败"}
 
     # ── 事件旁路（v4 §2 旁路：回合留痕）──────────────────────────
     async def fire_event(self, event_type: str, data: dict) -> None:

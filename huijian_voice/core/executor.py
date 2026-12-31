@@ -1074,8 +1074,17 @@ class Executor:
         dev_map = getattr(self.ha, "_entity_device", {}) or {}
         in_area = [e for e in (states or {}) if area_map.get(e) == area]
         dev_of = {e: (dev_map.get(e) or f"@{e}") for e in in_area}
+        # v3.0.6：除 platform=huijian_ai 外，接住 HAClient 从设备注册表
+        # via_device 连通树认出的整套卫星自有设备（MA 给卫星另建的播放器是
+        # 另一台 device，单看 platform 抓不到它）。
+        try:
+            satellite_devices = set(
+                getattr(self.ha, "_satellite_device_ids", set()) or set())
+        except Exception:  # noqa: BLE001 - 旧替身/取不到：退回平台判据
+            satellite_devices = set()
         sat = {dev_of[e] for e in in_area
-               if plat.get(e) == capability.BULK_SELF_PLATFORM}
+               if plat.get(e) == capability.BULK_SELF_PLATFORM
+               or dev_of[e] in satellite_devices}
         bulk = [e for e in in_area
                 if str(e).split(".", 1)[0] in wl and dev_of[e] not in sat]
         doms = {str(e).split(".", 1)[0] for e in bulk}

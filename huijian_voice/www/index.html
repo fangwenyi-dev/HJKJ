@@ -18,11 +18,11 @@
 <meta name="theme-color" content="#040916">
 <title>慧尖语音 · 管理后台</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<script src="js/theme-boot.js?v=1.7.27"></script>
-<link rel="stylesheet" href="css/huijian.css?v=1.7.27">
-<link rel="stylesheet" href="css/voice.css?v=1.7.27">
-<link rel="stylesheet" href="css/v2.css?v=1.7.27">
-<link rel="stylesheet" href="css/starsea.css?v=1.7.27">
+<script src="js/theme-boot.js?v=1.7.28"></script>
+<link rel="stylesheet" href="css/huijian.css?v=1.7.28">
+<link rel="stylesheet" href="css/voice.css?v=1.7.28">
+<link rel="stylesheet" href="css/v2.css?v=1.7.28">
+<link rel="stylesheet" href="css/starsea.css?v=1.7.28">
 </head>
 <body>
 <!-- 「星辰大海」背景层（与网关加载项同一设计标准/同一固定种子＝同一片天）：
@@ -185,11 +185,11 @@
   <details class="card runtime-card" id="runtimeCard">
     <summary class="runtime-summary">
       <span class="runtime-title">运行信息</span>
-      <span class="runtime-peek" id="runtimePeek">v1.7.27</span>
+      <span class="runtime-peek" id="runtimePeek">v1.7.28</span>
       <span class="v2-disclosure" aria-hidden="true"></span>
     </summary>
     <div class="runtime-body">
-      <div class="kv"><span>前端版本</span><b id="runtimeVersion">v1.7.27</b></div>
+      <div class="kv"><span>前端版本</span><b id="runtimeVersion">v1.7.28</b></div>
       <div class="kv"><span>核心版本</span><b id="runtimeCoreVersion">–</b></div>
       <div class="kv"><span>运行时长</span><b id="runtimeUptime">–</b></div>
       <div class="kv"><span>活动会话</span><b id="runtimeSessions">–</b></div>
@@ -639,7 +639,7 @@
 
 <script>
 "use strict";
-const CURRENT_VERSION = "1.7.27";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
+const CURRENT_VERSION = "1.7.28";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
 // 音色表 = kokoro-multi-lang-v1_1 官方 103 sid 全表（k2-fsa docs sid 表实证；
 // 标注=对用户上传试听样本的 CAM++ 声纹溯源榜：v1_1 不含晓晓/云扬，
 // sid18=zf_026 女声最似晓晓(0.454 全场最近)，sid81=zm_055 最似云扬）
@@ -935,6 +935,75 @@ function renderEnvOverrideHints(){
     el.style.display = "";
   });
 }
+/* v3.0.6（v1.7.28）：legacy 设置字段在首屏 GET 返回前被编辑时，旧 W-2 做法
+   是整份丢弃（按钮保持 disabled、编辑无法保存）。这里按“字段级脏值”保留：
+   快照仍然应用（其余字段立刻拿到服务端真值），但用户在等待期间改过的控件
+   恢复其编辑值；管理器自动保存/后端编辑（managerRev 前进）仍走整份丢弃，
+   不破坏 M8/M9 的重取语义。 */
+function _legacyFormNodes(){
+  if (typeof document === "undefined" || !document
+      || typeof document.querySelectorAll !== "function") return null;
+  try {
+    return Array.prototype.slice.call(document.querySelectorAll(
+      "#tab-settings input, #tab-settings select, #tab-settings textarea," +
+      "#tab-system input, #tab-system select, #tab-system textarea," +
+      "#tab-music input, #tab-music select, #tab-music textarea"));
+  } catch (e) { return null; }
+}
+function _legacyControlState(el){
+  const type = String(el.type || "").toLowerCase();
+  if (type === "checkbox" || type === "radio") {
+    return {checked: !!el.checked, value: el.value};
+  }
+  if (el.multiple && el.options) {
+    return {selected: Array.prototype.filter.call(el.options, function(o){
+      return o.selected;
+    }).map(function(o){ return o.value; })};
+  }
+  return {value: el.value};
+}
+function _captureLegacyFormState(){
+  const nodes = _legacyFormNodes();
+  if (nodes === null) return null;
+  return nodes.map(function(el){ return {el: el, state: _legacyControlState(el)}; });
+}
+function _collectDirtyLegacyFields(baseline){
+  if (!baseline) return [];
+  const out = [];
+  baseline.forEach(function(item){
+    const el = item.el;
+    if (!el || el.isConnected === false || el.disabled) return;
+    const now = _legacyControlState(el);
+    let dirty;
+    if (Object.prototype.hasOwnProperty.call(item.state, "checked"))
+      dirty = now.checked !== item.state.checked;
+    else if (item.state.selected)
+      dirty = JSON.stringify(now.selected) !== JSON.stringify(item.state.selected);
+    else
+      dirty = now.value !== item.state.value;
+    if (dirty) out.push({el: el, state: now});
+  });
+  return out;
+}
+function _restoreDirtyLegacyFields(dirty){
+  (dirty || []).forEach(function(item){
+    const el = item.el, st = item.state;
+    if (!el || el.isConnected === false || el.disabled) return;
+    if (Object.prototype.hasOwnProperty.call(st, "checked")) {
+      el.checked = st.checked;
+    } else if (st.selected) {
+      Array.prototype.forEach.call(el.options || [], function(o){
+        o.selected = st.selected.indexOf(o.value) >= 0;
+      });
+    } else {
+      const tag = String(el.tagName || "").toUpperCase();
+      if (tag === "SELECT" && !Array.prototype.some.call(
+          el.options || [], function(o){ return o.value === st.value; })) return;
+      el.value = st.value;
+      if (el.id === "tts_sid") _kokoroSid = st.value;
+    }
+  });
+}
 async function loadSettings(){
   /* v1.7.13：管理页自动保存在途时不拉取/应用旧快照，避免复选框被翻回旧值。 */
   if (typeof window !== "undefined" && typeof window.v2SettingsBusy === "function" && window.v2SettingsBusy()) return S;
@@ -942,6 +1011,10 @@ async function loadSettings(){
      切 LLM 开关触发自动保存（版本前进、POST 先完成）；旧 GET 返回时若版本已变则整份
      丢弃快照——不写 DOM、不置 S/settingsLoaded，交由 v2 在途结束后重取一次。 */
   const _rev0 = (typeof window !== "undefined" && typeof window.v2SettingsRev === "function") ? window.v2SettingsRev() : 0;
+  const _legRev0 = (typeof window !== "undefined" && typeof window.v2SettingsLegacyRev === "function") ? window.v2SettingsLegacyRev() : null;
+  const _mgrRev0 = (typeof window !== "undefined" && typeof window.v2SettingsManagerRev === "function") ? window.v2SettingsManagerRev() : null;
+  const _legacyBaseline = (typeof _captureLegacyFormState === "function")
+    ? _captureLegacyFormState() : null;
   let _settings;
   try { _settings = await api("/api/settings"); } catch(e){
     toast("读取设置失败："+e.message);
@@ -951,7 +1024,20 @@ async function loadSettings(){
   }
   if (typeof window !== "undefined" && typeof window.v2SettingsBusy === "function" && window.v2SettingsBusy()) return S;
   const _revNow = (typeof window !== "undefined" && typeof window.v2SettingsRev === "function") ? window.v2SettingsRev() : 0;
-  if (_revNow !== _rev0) return null;   // 版本已前进：丢弃旧快照（legacy 字段一并保护）
+  const _legRevNow = (typeof window !== "undefined" && typeof window.v2SettingsLegacyRev === "function") ? window.v2SettingsLegacyRev() : null;
+  const _mgrRevNow = (typeof window !== "undefined" && typeof window.v2SettingsManagerRev === "function") ? window.v2SettingsManagerRev() : null;
+  let _mergeLegacy = false;
+  if (_revNow !== _rev0) {
+    // 只有 legacy 表单编辑（managerRev 未动）→ 应用快照后恢复脏字段，不再把
+    // 用户锁在 disabled 的保存按钮外；管理器自动保存/后端编辑仍整份丢弃。
+    _mergeLegacy = (_legRev0 !== null && _mgrRev0 !== null
+      && _legRevNow !== null && _mgrRevNow !== null
+      && _legRevNow !== _legRev0 && _mgrRevNow === _mgrRev0
+      && _legacyBaseline !== null);
+    if (!_mergeLegacy) return null;
+  }
+  const _dirtyLegacy = (_mergeLegacy && typeof _collectDirtyLegacyFields === "function")
+    ? _collectDirtyLegacyFields(_legacyBaseline) : [];
   S = _settings;
   // v1.7.8（V-11）：旧后端没有该字段 → 正常隐藏提示。
   _envOverrideKeys = Array.isArray(S._env_override_keys) ? S._env_override_keys.map(String) : [];
@@ -1013,6 +1099,12 @@ async function loadSettings(){
   $("#fallback").value = S.dialog?.fallback_text||"";
   syncBoxes(); syncNluWarn();
   renderEnvOverrideHints();
+  if (_mergeLegacy) {
+    if (typeof _restoreDirtyLegacyFields === "function")
+      _restoreDirtyLegacyFields(_dirtyLegacy);
+    // 恢复的 provider/音色可能改变区段可见性；重跑同一同步函数（不改其它字段值）。
+    if (typeof syncBoxes === "function") syncBoxes();
+  }
   if (typeof window !== "undefined" && typeof window.v2OnSettingsLoaded === "function") {
     try { window.v2OnSettingsLoaded(S); } catch (e) { /* 面板同步失败不影响设置已应用 */ }
   }
@@ -1778,11 +1870,11 @@ $("#regenBtn").onclick = async ()=>{
   try { await post("/api/token/regenerate",{}); toast("已重置"); loadEndpoints(); } catch(e){ toast(e.message); }
 };
 </script>
-<script src="js/starsky.js?v=1.7.27"></script>
-<script src="js/sea-bg.js?v=1.7.27"></script>
-<script src="js/native-assist.js?v=1.7.27"></script>
-<script src="js/music-assistant.js?v=1.7.27"></script>
-<script src="js/v2.js?v=1.7.27"></script>
-<script src="js/starsea.js?v=1.7.27"></script>
+<script src="js/starsky.js?v=1.7.28"></script>
+<script src="js/sea-bg.js?v=1.7.28"></script>
+<script src="js/native-assist.js?v=1.7.28"></script>
+<script src="js/music-assistant.js?v=1.7.28"></script>
+<script src="js/v2.js?v=1.7.28"></script>
+<script src="js/starsea.js?v=1.7.28"></script>
 </body>
 </html>

@@ -91,10 +91,13 @@ def make_hass(area_override=None, dev_name=None, extra_rows=()):
         # 麦克风开关/连续对话挂在**同一台设备**下，而本夹具默认"一行一台设备"。
         # 不给就按老行为 dev{i}（既有用例逐字不变）。
         did = str(row[4]) if len(row) > 4 else f"dev{i}"
+        parent = str(row[5]) if len(row) > 5 and row[5] else None
         states.append(State(eid, fn, {"friendly_name": fn}, st))
         entries.append(_entry(eid, did, None))
         a = area if area_override is None else area_override.get(did, area)
-        devices[did] = types.SimpleNamespace(name=(dev_name or {}).get(eid) or f"设备{i}",
+        devices[did] = types.SimpleNamespace(id=did,
+                                             via_device_id=parent,
+                                             name=(dev_name or {}).get(eid) or f"设备{i}",
                                              name_by_user=None,
                                              area_id=None if not a else f"area_{a}")
     er_by_id = {x.entity_id: x for x in entries}
@@ -564,6 +567,25 @@ def test_p3_zero_change_when_home_has_no_satellite_registered():
     assert _sat_ids(hass) == set(), "无卫星的家凭空多出排除集"
     got = IWC.find_bulk_entities_by_area(hass, "办公室", WL)
     assert "light.ban_gong_shi_she_deng" in got, got
+
+
+def test_p3_ma_duplicate_player_on_via_device_child_is_excluded():
+    """v1.7.28：MA 给卫星另建的播放器在 via_device 子设备上，仍不得进批量。
+
+    旧判据只看“这台设备上有没有 assist_satellite 实体”——MA 播放器是**另一台
+    device**（fe5965…），于是被漏掉；现在沿设备注册表 via_device 连通树把它
+    和卫星硬件一起识别。灯等正常设备不受影响（不按名字前缀猜）。
+    """
+    rows = list(SAT_ROWS) + [
+        ("media_player.huijian_1f04_mei_ti_bo_fang_qi_2", "idle",
+         "HUIJIAN-1F04 媒体播放器", "办公室", "dev_ma", "dev_sat"),
+    ]
+    hass = make_hass(extra_rows=rows)
+    ids = _sat_ids(hass)
+    assert {"dev_sat", "dev_ma"} <= ids, ids
+    got = IWC.find_bulk_entities_by_area(hass, "办公室", WL)
+    assert "media_player.huijian_1f04_mei_ti_bo_fang_qi_2" not in got, got
+    assert "light.office_desk_lamp" in got, got
 
 
 def test_p3_helper_never_raises_on_broken_registry():

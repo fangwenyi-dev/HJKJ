@@ -171,7 +171,7 @@ class TestCacheInvalidation:
         self._patch(monkeypatch)
         waited = []
 
-        async def fake_settle(hass, entity_id, timeout):
+        async def fake_settle(hass, entity_id, timeout, **kwargs):
             waited.append((entity_id, timeout))
             return True
 

@@ -1184,12 +1184,16 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except Exception as e:  # noqa: BLE001 - 云通道故障不得拖累本地与 WS
         _LOGGER.warning("慧尖云 hub 通道状态同步失败: %s", e)
 
-    try:
-        from .home_sync import async_note_entry_unloaded
+    # v3.0.6：只有真正卸载成功才通知 home_sync。旧形无条件通知——平台/
+    # MQTT/设备清理任一步失败时 HA 仍把条目标为已加载，而最后一个条目的
+    # home_sync 监听却已停，即时推送静默失效。失败路径保留监听，待重载/重试。
+    if unload_successful:
+        try:
+            from .home_sync import async_note_entry_unloaded
 
-        await async_note_entry_unloaded(hass, entry_id)
-    except Exception as e:  # noqa: BLE001 - 增强面故障不拦卸载
-        _LOGGER.warning("全屋目录推送监听状态同步失败: %s", e)
+            await async_note_entry_unloaded(hass, entry_id)
+        except Exception as e:  # noqa: BLE001 - 增强面故障不拦卸载
+            _LOGGER.warning("全屋目录推送监听状态同步失败: %s", e)
 
     # v1.7.34：服务注销**不在此处**（v1.7.33 曾误放这里）——reload 也走
     # unload，而 reload 时条目仍留在 config_entries 里（"剩余条目为空"恒真），
@@ -1303,22 +1307,30 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
                                           entry.entry_id)
         if gateway_device:
             gateway_device_id = gateway_device.id
-            # 仅当该设备只关联到当前（被删除的）配置条目时才整删。
-            # 若被其他 entry 共享（罕见：同 SN 多 entry），整删会误伤另一网关。
-            # v1.6.12（第五轮审计 #6）：原读一个不存在的复数属性名——DeviceEntry 上
-            # 从未有过它（正确为 config_entries/旧版 config_entry_id），
-            # getattr 恒 None 使共享保护形同虚设，统一走 utils 双读兼容
+            # 共享保护按“每条实体→设备”逐级判断，不能只保护父设备：
+            #  · 共享父设备：保留父设备，只删当前 entry 自己的实体；
+            #  · 非共享父设备：沿用旧行为整删；
+            #  · 子设备同理（v3.0.6：旧代码只保护父设备，后面子设备循环却把
+            #    其他 entry 的子设备也删了——共享父设备下的子设备必须逐台核对）。
             from .utils import get_device_config_entry_ids
+            from .utils import call_registry_method as _call_reg
+            entity_registry = er.async_get(hass)
             entry_ids = get_device_config_entry_ids(gateway_device)
-            if entry_ids and entry_ids != {entry.entry_id}:
+            shared_parent = bool(entry_ids - {entry.entry_id})
+            if shared_parent:
+                # 父设备可能仍被其他 entry 使用：只清当前 entry 自己的实体
+                for entity_entry in list(entity_registry.entities.values()):
+                    if (entity_entry.device_id == gateway_device.id
+                            and getattr(entity_entry, "config_entry_id", None)
+                            == entry.entry_id):
+                        await _call_reg(entity_registry.async_remove,
+                                        entity_entry.entity_id)
                 _LOGGER.info(
                     "网关设备 %s 同时关联其他配置条目（%s），仅清理映射、保留设备注册表条目",
                     gateway_sn, sorted(entry_ids - {entry.entry_id}),
                 )
             else:
                 # 先删除该网关设备下的所有实体，避免留下孤儿实体
-                from .utils import call_registry_method as _call_reg
-                entity_registry = er.async_get(hass)
                 for entity_entry in list(entity_registry.entities.values()):
                     if entity_entry.device_id == gateway_device.id:
                         await _call_reg(entity_registry.async_remove, entity_entry.entity_id)
@@ -1343,12 +1355,22 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         for device in iter_devices(device_registry):  # v1.7.28：双形态兼容遍历
             via_id = get_via_device_id(device)
             if gateway_device_id and via_id == gateway_device_id:
+                from .utils import get_device_config_entry_ids
+                child_entry_ids = get_device_config_entry_ids(device)
+                child_shared = bool(child_entry_ids - {entry.entry_id})
                 # 先删除该子设备下的实体（仅限属于被删除网关 entry 的实体），
                 # 再删除设备条目本身
                 for entity_entry in list(entity_registry.entities.values()):
                     if (entity_entry.device_id == device.id
                             and entity_entry.config_entry_id == entry.entry_id):
                         await _call_reg(entity_registry.async_remove, entity_entry.entity_id)
+                if child_shared:
+                    # 子设备也被其他 entry 共享：保留它及另一条目的实体
+                    _LOGGER.info(
+                        "子设备 %s 仍关联其他配置条目（%s），保留设备注册表条目",
+                        device.id, sorted(child_entry_ids - {entry.entry_id}),
+                    )
+                    continue
                 await _call_reg(device_registry.async_remove_device, device.id)
                 _LOGGER.info("已删除网关 %s 的子设备注册表条目: %s", gateway_sn, device.id)
     except Exception as e:

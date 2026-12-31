@@ -840,6 +840,90 @@ def test_ma_poll_keeps_flow_on_ha_unavailable_and_cleans_only_flow_missing():
     assert any("添加流程已结束" in t for t in res2["calls"]["toast"])
 
 
+def test_ma_flow_missing_on_advance_and_cancel_clears_local_flow():
+    """v1.7.28：推进/取消收到 flow_missing 必须清死流程并回收状态（不再卡表单）。"""
+    js_src = _ma()
+    adv_fn = _js_function(js_src, "advanceFlow")
+    cancel_fn = _js_function(js_src, "cancelSetup")
+    assert 'res.code === "flow_missing"' in adv_fn
+    assert 'res.code === "flow_missing"' in cancel_fn
+    js = "\n".join([
+        '"use strict";',
+        "const MA = { flowId: 'f1', flow: { flow_id: 'f1', type: 'form', step_id: 's1' },",
+        "  flowBusy: false, cancelBusy: false, flowEpoch: 0, pollTimer: null,",
+        "  flowStartedAt: 1, pollBusy: false, formDraft: null, pollNote: '' };",
+        "const calls = { toast: [], refresh: 0, post: 0, render: 0, save: 0 };",
+        "function setupUrl(p){ return p; }",
+        "function toast(m){ calls.toast.push(String(m)); }",
+        "function refreshMusicStatus(){ calls.refresh += 1; }",
+        "function renderSetup(){ calls.render += 1; }",
+        "function saveFlow(){ calls.save += 1; }",
+        "function stopPolling(){ MA.pollTimer = null; }",
+        "function clearFlow(){ MA.flowId = ''; MA.flow = null; MA.formDraft = null; MA.pollNote = ''; saveFlow(); }",
+        "async function post(){ calls.post += 1; return { ok: false, code: 'flow_missing', error: '添加流程已结束或不存在' }; }",
+        adv_fn, cancel_fn,
+        "(async () => {",
+        "  await advanceFlow({});",
+        "  const afterAdvance = { flowId: MA.flowId, flow: MA.flow, refresh: calls.refresh,",
+        "    toast: calls.toast.slice(), busy: MA.flowBusy };",
+        "  MA.flowId = 'f2'; MA.flow = { flow_id: 'f2', type: 'form', step_id: 's1' };",
+        "  calls.toast.length = 0; calls.refresh = 0; MA.cancelBusy = false;",
+        "  await cancelSetup();",
+        "  const afterCancel = { flowId: MA.flowId, flow: MA.flow, refresh: calls.refresh,",
+        "    toast: calls.toast.slice(), cancelBusy: MA.cancelBusy };",
+        '  console.log("<<RESULT>>" + JSON.stringify({ a: afterAdvance, b: afterCancel }));',
+        "})();",
+    ])
+    res = _run_node(js)
+    assert res["a"]["flowId"] == "" and res["a"]["flow"] is None, _as_pretty(res)
+    assert res["a"]["refresh"] == 1 and res["a"]["busy"] is False
+    assert any("已结束" in t for t in res["a"]["toast"])
+    assert res["b"]["flowId"] == "" and res["b"]["flow"] is None, _as_pretty(res)
+    assert res["b"]["refresh"] == 1 and res["b"]["cancelBusy"] is False
+
+
+def test_legacy_merge_restores_user_edits_after_snapshot_apply():
+    """v1.7.28：legacy 字段在慢 GET 期间被改，应用快照后按字段恢复编辑值；
+    未改字段采用服务端真值（不是整份不加载）。"""
+    html = _html()
+    funcs = "\n".join(
+        _js_function(html, name) for name in (
+            "_legacyFormNodes", "_legacyControlState",
+            "_captureLegacyFormState", "_collectDirtyLegacyFields",
+            "_restoreDirtyLegacyFields"))
+    js = "\n".join([
+        '"use strict";',
+        "let _kokoroSid = 'old';",
+        "const speed = { id: 'tts_speed', tagName: 'INPUT', type: 'text',",
+        "  value: '1.0', checked: false, disabled: false, isConnected: true };",
+        "const llm = { id: 'llm_enabled', tagName: 'INPUT', type: 'checkbox',",
+        "  value: 'on', checked: false, disabled: false, isConnected: true };",
+        "const untouched = { id: 'tts_rate', tagName: 'INPUT', type: 'text',",
+        "  value: '0', checked: false, disabled: false, isConnected: true };",
+        "const nodes = [speed, llm, untouched];",
+        "const document = { querySelectorAll: function(){ return nodes; } };",
+        funcs,
+        "const baseline = _captureLegacyFormState();",
+        "speed.value = '2.0'; llm.checked = true;",  # user edits during slow GET
+        "const dirty = _collectDirtyLegacyFields(baseline);",
+        "speed.value = '1.25'; llm.checked = false; untouched.value = '30';",
+        "_restoreDirtyLegacyFields(dirty);",
+        "const out = { speed: speed.value, llm: llm.checked, untouched: untouched.value,",
+        "  dirtyCount: dirty.length };",
+        'console.log("<<RESULT>>" + JSON.stringify(out));',
+    ])
+    res = _run_node(js)
+    assert res == {"speed": "2.0", "llm": True, "untouched": "30", "dirtyCount": 2}, _as_pretty(res)
+
+
+def test_v2_settings_rev_accessors_and_engine_save_feedback():
+    js = _v2()
+    assert "window.v2SettingsLegacyRev = function () {" in js
+    assert "window.v2SettingsManagerRev = function () {" in js
+    assert 'bumpSettingsRev("legacy")' in js
+    assert "设置尚未加载完成，请稍后再试" in js
+
+
 def test_music_settings_guard_and_save_button_recovery():
     js_src = _ma()
     for marker in ("function musicSettingsReady()", "window.v2SettingsReady"):

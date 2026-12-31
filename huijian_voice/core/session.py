@@ -57,6 +57,8 @@ class BaseSession:
         self.device_hint = ""
         self._send_lock = asyncio.Lock()
         self.created = time.time()
+        # v3.0.6：任意收发活动的最后时间（服务端空闲回收按它判断；PING/PONG 也计入）。
+        self.last_activity = self.created
         # F7b：fire-and-forget 回执帧（pong/hello）必须持强引用——asyncio 仅弱
         # 引用 task，GC 时机不巧即丢 pong → 客户端 keepalive 超时断链。
         self._pending: set[asyncio.Task] = set()
@@ -113,12 +115,32 @@ class BaseSession:
                 if not self._send_guard(guard):
                     return None
                 await coro_fn()
+                self.last_activity = time.time()
                 return True
         try:
             return await asyncio.wait_for(_locked(), self._SEND_TIMEOUT_S)
         except asyncio.TimeoutError:
             logger.warning("[%s] 发送超 %ss（对端停读/积压），按断连处理",
                            self.channel or "?", self._SEND_TIMEOUT_S)
+            # v3.0.6：旧形只返回 False，接收循环仍停在 async for，半开连接继续
+            # 占 64 槽位。这里起一个受会话持有的关闭任务，让接收循环收口并触发
+            # WS handler 的 finally（ctx.sessions.discard + on_close）。
+            closer = getattr(getattr(self, "ws", None), "close", None)
+            if callable(closer):
+                try:
+                    task = asyncio.ensure_future(closer())
+                    self._send_close_task = task
+
+                    def _consume(t):
+                        try:
+                            if not t.cancelled():
+                                t.exception()
+                        except Exception:
+                            pass
+
+                    task.add_done_callback(_consume)
+                except Exception:
+                    pass
             return False
         except Exception:
             return False

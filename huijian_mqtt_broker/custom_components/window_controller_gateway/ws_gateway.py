@@ -1604,7 +1604,15 @@ def _first_custom_ws_token(hass: HomeAssistant) -> Optional[str]:
 
 
 def ws_gateway_inherited_token(hass: HomeAssistant) -> Optional[str]:
-    """新建条目/选项页应继承的令牌；None=未设置自定义（用公开默认）。"""
+    """新建条目/选项页应继承的令牌；None=未设置自定义（用公开默认）。
+
+    先以当前实际会生效的条目令牌为准（v3.0.4 口径：首个未禁用且 WS 开启的
+    条目）；没有可用条目时才看共享镜像/历史条目。绝不能为了“共享”把一个
+    休眠条目的旧自定义值塞进当前生效条目的 UI 默认值。
+    """
+    wanted = ws_gateway_wanted(hass)
+    if wanted is not None:
+        return wanted[1] if _valid_custom_ws_token(wanted[1]) else None
     shared = _get_shared_ws_token(hass)
     if shared is not None and _valid_custom_ws_token(shared):
         return shared
@@ -1646,27 +1654,47 @@ async def async_store_ws_gateway_token(
 
 
 async def _async_migrate_shared_ws_token(hass: HomeAssistant) -> None:
-    """旧版本升级迁移：共享槽缺席时，从现有条目 options 提取自定义令牌。"""
-    if _get_shared_ws_token(hass) is not None:
+    """让共享槽成为**当前生效条目令牌**的镜像（v3.0.4 运行语义优先）。
+
+    运行态令牌只由 `ws_gateway_wanted()` 从首个可用条目决定；共享文件不再
+    反向覆盖它。本函数只做镜像同步：
+      · 生效令牌是自定义/显式空串 → 共享槽对齐它；
+      · 生效令牌是公开默认 → 清掉共享槽（防止旧共享自定义覆盖回默认后的状态）；
+      · 没有任何可用条目 → 保留共享槽（供之后新增条目/选项页继承参考）。
+
+    v3.0.5 的根因是：共享槽缺席时优先从 WS 关闭/禁用/非首位条目里挑自定义
+    令牌，并在运行态优先使用它，等于在升级时把休眠旧值变成当前值，导致原本
+    用默认令牌的小程序/云端客户端 401。v3.0.4 的实际生效令牌现在始终优先。
+    """
+    wanted = ws_gateway_wanted(hass)
+    if wanted is None:
         return
-    token = _first_custom_ws_token(hass)
-    if token is None:
-        return
-    _set_shared_ws_token(hass, token)
+    token = wanted[1]
+    shared = _get_shared_ws_token(hass)
+    if token == DEFAULT_WS_GATEWAY_TOKEN:
+        if shared is None:
+            return
+        _set_shared_ws_token(hass, token)      # 清除自定义镜像
+    else:
+        if shared == token:
+            return
+        _set_shared_ws_token(hass, token)
     try:
         from .persist import save_persistent_data
         await save_persistent_data(hass)
     except Exception as e:  # noqa: BLE001
-        _LOGGER.warning("WS 网关迁移令牌落盘失败（本会话仍用共享值）: %s", e)
+        _LOGGER.warning("WS 网关共享令牌镜像落盘失败（运行态按条目值，不受影响）: %s", e)
 
 
 def ws_gateway_wanted(hass: HomeAssistant) -> Optional[Tuple[int, str]]:
     """聚合各 entry options：返回 (port, token)——取第一个未显式关闭
     WS 的 entry 的配置（v1.6.16 默认开）；全部显式关闭/无 entry → None。
 
-    v3.0.4：令牌优先取安装级共享值（由 set_token/选项页写入并落盘），
-    只有共享值缺席（旧版本首启/测试直构 hass）才回退读该 entry 的
-    options——防止删除/禁用承载条目后下一个条目的默认令牌静默生效。
+    运行态令牌严格按 v3.0.4 口径：取第一个可用条目自己保存的令牌。共享槽
+    只是该值的镜像（供新增条目/选项页继承，不反过来覆盖运行态）。这样：
+      · 升级不会把休眠条目的旧自定义令牌变成当前令牌；
+      · 共享文件写盘失败/滞后不会让重启后的运行令牌回退；
+      · 选项页/set_token 已把自定义值同步到所有条目，删除一个条目也不会回退。
     """
     for entry in hass.config_entries.async_entries(DOMAIN):
         # 审计 2026-09-30 E-2：禁用条目不算有效配置。这是本仓已经收过口的纪律
@@ -1704,11 +1732,8 @@ def ws_gateway_wanted(hass: HomeAssistant) -> Optional[Tuple[int, str]]:
                 port, sorted(WS_RESERVED_PORTS), DEFAULT_WS_GATEWAY_PORT,
             )
             port = DEFAULT_WS_GATEWAY_PORT
-        shared = _get_shared_ws_token(hass)
         token = _runtime_ws_token(
-            shared if shared is not None
-            else options.get(CONF_WS_GATEWAY_TOKEN, DEFAULT_WS_GATEWAY_TOKEN)
-        )
+            options.get(CONF_WS_GATEWAY_TOKEN, DEFAULT_WS_GATEWAY_TOKEN))
         return port, token
     return None
 

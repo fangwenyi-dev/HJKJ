@@ -327,7 +327,8 @@ def test_w2_load_settings_captures_rev_and_keeps_busy_guards():
     ls = _js_function(html, "loadSettings")
     assert "window.v2SettingsRev" in ls, "必须经 window 暴露的只读访问器取版本"
     assert "const _rev0 =" in ls and "const _revNow =" in ls
-    assert "if (_revNow !== _rev0) return null;" in ls
+    assert "_revNow !== _rev0" in ls and "if (!_mergeLegacy) return null;" in ls
+    assert "v2SettingsLegacyRev" in ls and "v2SettingsManagerRev" in ls
     # 既有前后两道 busy 守卫保留（test_audit_2026_12_29_web_fixes 也钉这条）。
     assert ls.count("window.v2SettingsBusy") >= 2
     assert "S = _settings;" in ls and "return S;" in ls
@@ -406,5 +407,5 @@ def test_w2_legacy_stt_tts_nlu_edits_bump_same_version_guard():
     assert 'settings.dataset.v2LegacyGuard === "1"' in guard
     assert 'settings.addEventListener("input", bump);' in guard
     assert 'settings.addEventListener("change", bump);' in guard
-    assert "bumpSettingsRev();" in guard
+    assert 'bumpSettingsRev("legacy");' in guard
     assert "bindLegacySettingsGuard();" in js, "init 必须挂上 legacy 守卫"

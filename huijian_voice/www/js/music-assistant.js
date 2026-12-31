@@ -645,6 +645,14 @@
             renderSetup();
             return;
         }
+        // v1.7.28：HA 在推进表单/提交时明确 404（流程已被重启/他处取消）——
+        // 清掉本地死流程并回收状态，不再把用户永久困在旧表单里。
+        if (res && res.code === "flow_missing") {
+            clearFlow();
+            toast("添加流程已结束或不存在");
+            refreshMusicStatus();
+            return;
+        }
         // HA 返回明确失败（非瞬时 ha_unavailable）：表单保留并按草稿回填，允许直接重试。
         if (res && res.ok === false && MA.flow && MA.flow.type === "form"
                 && res.code !== "flow_missing" && res.code !== "ha_unavailable") {
@@ -706,6 +714,12 @@
         }
         MA.cancelBusy = false;
         if (MA.flowEpoch !== epoch) return;
+        if (res && res.code === "flow_missing") {
+            clearFlow();
+            toast("添加流程已结束或不存在");
+            refreshMusicStatus();
+            return;
+        }
         if (res && res.ok) {
             clearFlow();
             toast("已取消 Music Assistant 添加");

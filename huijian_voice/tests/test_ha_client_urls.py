@@ -304,3 +304,40 @@ def test_rest_get_status_timeout_and_connection_failure_have_no_status():
     assert failed["ok"] is False and failed["status"] is None
     assert failed["error"]
     assert "secret-token" not in failed["error"]
+
+
+def test_rest_write_status_preserves_http_status_and_data():
+    """v1.7.28：配置流程写请求的 404 必须保留（前端据此解除卡死的表单）。"""
+    async def _missing(request):
+        return web.json_response({"message": "Flow not found"}, status=404)
+
+    async def _ok(request):
+        return web.json_response({"flow_id": "abc12345", "type": "form"})
+
+    async def _go():
+        app = web.Application()
+        app.router.add_post("/api/x/missing12345", _missing)
+        app.router.add_post("/api/x/ok12345", _ok)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            async with aiohttp.ClientSession(
+                    headers={"Authorization": "Bearer secret"}) as session:
+                c = HAClient(session=session)
+                c.base = f"http://127.0.0.1:{port}"
+                missing = await c.rest_write_status(
+                    "POST", "/api/x/missing12345", {"a": 1})
+                ok = await c.rest_write_status(
+                    "POST", "/api/x/ok12345", {"a": 1})
+                return missing, ok
+        finally:
+            await runner.cleanup()
+
+    missing, ok = asyncio.run(_go())
+    assert missing["ok"] is False and missing["status"] == 404
+    assert missing["data"]["message"] == "Flow not found"
+    assert ok["ok"] is True and ok["status"] == 200
+    assert ok["data"]["type"] == "form"

@@ -118,6 +118,30 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         from .discovery import async_remove_awaiting_entries
         self.hass.async_create_task(async_remove_awaiting_entries(self.hass))
 
+    def _ws_entry_options(self) -> Optional[dict]:
+        """新条目的 options：继承当前安装级自定义 WS 令牌（若有）。
+
+        v3.0.6：运行态令牌以第一个可用条目的令牌为准；新条目若什么都不带，
+        会以公开默认起步（v3.0.4 行为）——在选项页打开并保存之前，它先于
+        旧承载条目生效时会把小程序/云端客户端锁成 401。创建时就继承当前
+        有效自定义令牌，既保留 v3.0.5 的“后建条目自动继承”能力，又不让共享
+        文件反向覆盖已有条目的运行令牌。
+        """
+        try:
+            from .ws_gateway import ws_gateway_inherited_token
+            token = ws_gateway_inherited_token(self.hass)
+            if isinstance(token, str):
+                return {CONF_WS_GATEWAY_TOKEN: token}
+        except Exception:  # noqa: BLE001 - 测试替身/极早期：按无自定义处理
+            pass
+        return None
+
+    def _create_entry_with_ws_options(self, title: str, data: dict) -> FlowResult:
+        opts = self._ws_entry_options()
+        if opts:
+            return self.async_create_entry(title=title, data=data, options=opts)
+        return self.async_create_entry(title=title, data=data)
+
     async def async_step_user(self, user_input: Optional[Dict[str, Any]] = None) -> FlowResult:
         """Handle user step
 
@@ -184,12 +208,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
                     if not errors:
                         self._schedule_awaiting_cleanup()
-                        return self.async_create_entry(
-                            title=gateway_name,
-                            data={
+                        return self._create_entry_with_ws_options(
+                            gateway_name,
+                            {
                                 CONF_GATEWAY_SN: gateway_sn,
                                 CONF_GATEWAY_NAME: gateway_name
-                            }
+                            },
                         )
             else:
                 # ---- 无 SN：直接完成安装，网关待后续添加 ----
@@ -216,10 +240,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     # ensure 的意外异常直接冒泡打穿"不阻塞安装"的自我承诺
                     _LOGGER.warning("MQTT 引导异常（无 SN 安装不阻塞，继续创建）: %s", e)
 
-                return self.async_create_entry(
-                    title="慧尖网关",
-                    data={}
-                )
+                return self._create_entry_with_ws_options("慧尖网关", {})
 
         # ---- 表单 ----
         # v1.7.18（第 7 轮审计 BUG-10）：回填优先级翻转——用户已提交过
@@ -291,12 +312,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     if entry.data.get(CONF_GATEWAY_SN, "").lower() == gateway_sn.lower():
                         return self.async_abort(reason="already_configured")
                 self._schedule_awaiting_cleanup()
-                return self.async_create_entry(
-                    title=gateway_name,
-                    data={
+                return self._create_entry_with_ws_options(
+                    gateway_name,
+                    {
                         CONF_GATEWAY_SN: gateway_sn,
                         CONF_GATEWAY_NAME: gateway_name
-                    }
+                    },
                 )
             # 用户选择返回修改：把已输入的值带回表单
             self.context["gateway_sn"] = self._pending_gateway_sn

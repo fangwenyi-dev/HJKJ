@@ -385,6 +385,15 @@ if ! host supervisor >/dev/null 2>&1; then
     echo "[Ingress] supervisor 主机名无法解析，使用固定 IP 172.30.32.2"
     SUPERVISOR_HOST="172.30.32.2"
 fi
+# v3.0.6：同一兜底地址必须交给五个 HA API 消费进程——旧版只改了 nginx 的
+# proxy_pass；助手的 HAClient 与发现代理仍默认 http://supervisor/core/api，
+# host_network 下 DNS 解析失败时 Web 可用而四个助手/发现代理全部 502。
+# 显式环境变量由各脚本既有的 *_HA_API 覆写口接收（WS 也从 HAClient.base_url 派生）。
+export APPLE_HOME_HA_API="http://${SUPERVISOR_HOST}/core/api"
+export ONECONNECT_HA_API="http://${SUPERVISOR_HOST}/core/api"
+export TUYA_HA_API="http://${SUPERVISOR_HOST}/core/api"
+export VIVO_HA_API="http://${SUPERVISOR_HOST}/core/api"
+export HUIJIAN_HA_API="http://${SUPERVISOR_HOST}/core/api"
 
 # v2.1.1（审计 P2-12）：nginx 在**配置加载期**解析 proxy_pass 里的域名，
 # api.github.com / gitee.com 任一解析失败就是 `[emerg] host not found in
@@ -450,6 +459,19 @@ server {
     gzip_comp_level 5;
     gzip_min_length 1024;
     gzip_types text/plain text/css application/javascript application/json image/svg+xml;
+
+    # v3.0.6：Supervisor HTTP watchdog 入口。broker 巡检只有在 MQTT 应用层
+    # 探活通过时才创建 broker_healthy；文件不在（进程死了/事件循环卡死/端口
+    # 假 LISTEN）返回 503，Supervisor 才会重启加载项。旧 watchdog 仅 TCP，
+    # broker 假死时永远显示运行中。
+    location = /healthz {
+        root /usr/share/nginx/html;
+        default_type text/plain;
+        try_files /broker_healthy @broker_unhealthy;
+    }
+    location @broker_unhealthy {
+        return 503 "broker unhealthy\n";
+    }
 
     location / {
         root /usr/share/nginx/html;
@@ -1236,6 +1258,8 @@ _bridge_off() {
 
 PORT_HEX=$(printf '%04X' "${MQTT_PORT}")
 BRIDGE_TICK=0
+BROKER_PROBE_FAILS=0
+HEALTH_FILE="/usr/share/nginx/html/broker_healthy"
 (
     while true; do
         # v1.6.24 共存桥对账：每 30s（6×5s tick）一次；动作后冷却 120s，
@@ -1309,10 +1333,57 @@ BRIDGE_TICK=0
         if [ "${PID_NOW}" -gt 0 ] 2>/dev/null && kill -0 "${PID_NOW}" 2>/dev/null; then
             PID_ALIVE=true
         fi
+        # v3.0.6：端口 LISTEN + PID 存活只是一半；再做一次 MQTT 应用层自检
+        # （QoS1 PUBLISH 等 broker PUBACK，timeout 3s）。mosquitto 事件循环卡死
+        # 但内核仍 LISTEN 时，旧判据会永远显示 running、Supervisor TCP 看门狗也
+        # 永远绿。现在：
+        #   · 探活成功 → 写 broker_healthy（nginx /healthz 200）并 RUNNING=true；
+        #   · 单次失败先保留上一次健康窗口（防瞬时抖动被 Supervisor 误重启）；
+        #   · 连续 2 次失败 → RUNNING=false、删除健康文件（/healthz 503）；
+        #   · 连续 3 次失败 → kill -TERM（2s 后 KILL 兜底）本容器 broker，由下方 wait
+        #     自愈循环重启；
+        #   · 找不到 mosquitto_pub 的裁剪环境 → 退回旧 base 判据（不误杀）。
+        PROBE_OK=false
         if [ "${LISTENERS:-0}" -gt 0 ] 2>/dev/null && [ "${PID_ALIVE}" = "true" ]; then
+            if command -v mosquitto_pub >/dev/null 2>&1; then
+                if timeout 3 mosquitto_pub -h 127.0.0.1 -p "${MQTT_PORT}" \
+                        -u "${USERNAME}" -P "${PASSWORD}" -t "test/ping" \
+                        -m "health" -q 1 >/dev/null 2>&1; then
+                    PROBE_OK=true
+                fi
+            else
+                PROBE_OK=true
+            fi
+        fi
+        if [ "${PROBE_OK}" = "true" ]; then
+            BROKER_PROBE_FAILS=0
             RUNNING=true
+            printf 'ok\n' > "${HEALTH_FILE}.tmp" 2>/dev/null \
+                && mv "${HEALTH_FILE}.tmp" "${HEALTH_FILE}" 2>/dev/null \
+                || { rm -f "${HEALTH_FILE}" 2>/dev/null || true; }
         else
-            RUNNING=false
+            if [ "${LISTENERS:-0}" -gt 0 ] 2>/dev/null && [ "${PID_ALIVE}" = "true" ] \
+                    && command -v mosquitto_pub >/dev/null 2>&1; then
+                BROKER_PROBE_FAILS=$((BROKER_PROBE_FAILS + 1))
+                if [ "${BROKER_PROBE_FAILS}" -ge 2 ]; then
+                    RUNNING=false
+                    rm -f "${HEALTH_FILE}" "${HEALTH_FILE}.tmp" 2>/dev/null || true
+                else
+                    # 单次抖动：沿用上一健康窗口，不立刻让 /healthz 503
+                    RUNNING=true
+                    [ -f "${HEALTH_FILE}" ] || RUNNING=false
+                fi
+                if [ "${BROKER_PROBE_FAILS}" -ge 3 ]; then
+                    echo "[警告] MQTT 应用层探活连续 3 次失败，重启 broker（PID ${PID_NOW}）"
+                    kill -TERM "${PID_NOW}" 2>/dev/null || true
+                    ( sleep 2; kill -KILL "${PID_NOW}" 2>/dev/null || true ) &
+                    BROKER_PROBE_FAILS=0
+                fi
+            else
+                BROKER_PROBE_FAILS=0
+                RUNNING=false
+                rm -f "${HEALTH_FILE}" "${HEALTH_FILE}.tmp" 2>/dev/null || true
+            fi
         fi
         # v1.6.21: 默认密码提示位——与 config.yaml schema default 同串（交叉
         # 引用见 const.py DEFAULT_MQTT_PASSWORD 注释）；Web UI 概览据此提示改密
@@ -1384,6 +1455,11 @@ fi
 if command -v mosquitto_pub >/dev/null 2>&1; then
     if mosquitto_pub -h 127.0.0.1 -p "${MQTT_PORT}" -u "${USERNAME}" -P "${PASSWORD}" -t "test/ping" -m "ok" 2>/dev/null; then
         echo "[OK] Mosquitto MQTT 协议验证通过（mosquitto_pub 成功）"
+        # v3.0.6：首检通过即置健康文件，避免 Supervisor HTTP watchdog 在
+        # 状态巡检首个 5s 周期前读到临时 503；后续由巡检探活维护。
+        printf 'ok\n' > "${HEALTH_FILE}.tmp" 2>/dev/null \
+            && mv "${HEALTH_FILE}.tmp" "${HEALTH_FILE}" 2>/dev/null \
+            || { rm -f "${HEALTH_FILE}" "${HEALTH_FILE}.tmp" 2>/dev/null || true; }
     else
         echo "[警告] mosquitto_pub 测试失败（broker 可能仍在初始化或密码配置有误）"
         # v1.6.3：只打印用户名，不 head 完整哈希行
