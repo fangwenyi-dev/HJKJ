@@ -18,11 +18,11 @@
 <meta name="theme-color" content="#040916">
 <title>慧尖语音 · 管理后台</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<script src="js/theme-boot.js?v=1.7.24"></script>
-<link rel="stylesheet" href="css/huijian.css?v=1.7.24">
-<link rel="stylesheet" href="css/voice.css?v=1.7.24">
-<link rel="stylesheet" href="css/v2.css?v=1.7.24">
-<link rel="stylesheet" href="css/starsea.css?v=1.7.24">
+<script src="js/theme-boot.js?v=1.7.25"></script>
+<link rel="stylesheet" href="css/huijian.css?v=1.7.25">
+<link rel="stylesheet" href="css/voice.css?v=1.7.25">
+<link rel="stylesheet" href="css/v2.css?v=1.7.25">
+<link rel="stylesheet" href="css/starsea.css?v=1.7.25">
 </head>
 <body>
 <!-- 「星辰大海」背景层（与网关加载项同一设计标准/同一固定种子＝同一片天）：
@@ -185,11 +185,11 @@
   <details class="card runtime-card" id="runtimeCard">
     <summary class="runtime-summary">
       <span class="runtime-title">运行信息</span>
-      <span class="runtime-peek" id="runtimePeek">v1.7.24</span>
+      <span class="runtime-peek" id="runtimePeek">v1.7.25</span>
       <span class="v2-disclosure" aria-hidden="true"></span>
     </summary>
     <div class="runtime-body">
-      <div class="kv"><span>前端版本</span><b id="runtimeVersion">v1.7.24</b></div>
+      <div class="kv"><span>前端版本</span><b id="runtimeVersion">v1.7.25</b></div>
       <div class="kv"><span>核心版本</span><b id="runtimeCoreVersion">–</b></div>
       <div class="kv"><span>运行时长</span><b id="runtimeUptime">–</b></div>
       <div class="kv"><span>活动会话</span><b id="runtimeSessions">–</b></div>
@@ -567,7 +567,7 @@
 
   <div class="card" id="cardMusic"><h3>音乐（语音点歌 · 过渡带）</h3>
     <div class="hj-row" style="align-items:flex-end">
-      <div style="flex:1 1 240px"><label class="hj-field">播放端点（自动取自 HA 的 media_player 实体列表；需先安装 Music Assistant 加载项并把本地曲库/电台挂进它，由其托管该播放器；说"播放周杰伦/暂停/下一首/停止播放/现在放的是什么歌"即达。留空=点歌只回配置指引，不抢闲聊）</label><select id="music_player"></select></div>
+      <div style="flex:1 1 240px"><label class="hj-field">播放端点（只列 Music Assistant 托管且在线的可用播放器；非 MA/离线实体不会出现在这里；已保存但当前不可用的旧值会标 ⚠。说"播放周杰伦/暂停/下一首/停止播放/现在放的是什么歌"即达。留空=点歌只回配置指引，不抢闲聊）</label><select id="music_player"></select></div>
       <div style="flex:0 0 auto"><button type="button" class="act gray" id="mp_refresh">刷新列表</button></div>
       <div style="flex:1 1 100%"><span class="hint" id="mp_panel"></span></div>
     </div>
@@ -639,7 +639,7 @@
 
 <script>
 "use strict";
-const CURRENT_VERSION = "1.7.24";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
+const CURRENT_VERSION = "1.7.25";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
 // 音色表 = kokoro-multi-lang-v1_1 官方 103 sid 全表（k2-fsa docs sid 表实证；
 // 标注=对用户上传试听样本的 CAM++ 声纹溯源榜：v1_1 不含晓晓/云扬，
 // sid18=zf_026 女声最似晓晓(0.454 全场最近)，sid81=zm_055 最似云扬）
@@ -1115,16 +1115,26 @@ $("#tv_scan").onclick = async () => {
    手填 entity_id 拼错 → 点歌永远"端点没有响应"死循环）。区域映射同批从
    JSON 文本升级为行编辑器，序列化形态与旧 settings（{区域: entity}）不变。── */
 let _mps = [], _mpAreas = [], _maSeed = {};
+function _isUsableMa(p) {
+  if (!p) return false;
+  if (typeof p.usable === "boolean") return p.usable;
+  // 旧核心没有 usable 字段时按同口径兜底，避免升级瞬间下拉变空。
+  return p.platform === "music_assistant"
+    && !["", "unavailable", "unknown"].includes(String(p.state || ""));
+}
 function _mpOptions(sel, cur) {
   cur = String(cur || "");
   sel.innerHTML = "";
   sel.add(new Option("（不指定 = 点歌只回配置指引）", ""));
-  _mps.forEach(p => sel.add(new Option(
-    (p.state === "unavailable" ? "⚠ " : "") + `${p.name} · ${p.entity_id}`
-      + (p.platform === "music_assistant" ? "（Music Assistant）"
-         : (p.platform ? `（${p.platform} · 非 MA）` : "")), p.entity_id)));
-  if (cur && !_mps.some(p => p.entity_id === cur))
-    sel.add(new Option(`⚠ ${cur}（当前 HA 中未找到，请改选或清空）`, cur));
+  const usable = _mps.filter(_isUsableMa);
+  usable.forEach(p => sel.add(new Option(
+    `${p.name} · ${p.entity_id}（Music Assistant）`, p.entity_id)));
+  if (cur && !usable.some(p => p.entity_id === cur)) {
+    const old = _mps.find(p => p.entity_id === cur);
+    const why = (old && old.platform !== "music_assistant") ? "非 Music Assistant"
+      : (old ? "当前不可用" : "当前 HA 中未找到");
+    sel.add(new Option(`⚠ ${cur}（${why}；已保存，请改选或清空）`, cur));
+  }
   sel.value = cur;   // 空值=「不指定」；stale 值有上项兜底，绝不静默丢
 }
 function _maCollect() {
@@ -1179,8 +1189,11 @@ async function refreshMusicPanel() {
   try {
     const d = await api("/api/media_players");
     _mps = d.players || []; _mpAreas = d.areas || [];
+    const usableCount = _mps.filter(_isUsableMa).length;
     $("#mp_panel").textContent =
-      (_mps.length ? `已从 HA 发现 ${_mps.length} 个播放器` : "HA 中暂未发现播放器（media_player）实体")
+      (usableCount ? `可用点歌端点 ${usableCount} 个（Music Assistant，在线）`
+        : "暂无可用的 Music Assistant 点歌端点")
+      + (_mps.length > usableCount ? ` · 另有 ${_mps.length - usableCount} 个未列出（非 MA 或不可用）` : "")
       + (!_mps.length && d.note ? `（${d.note}）` : "")
       + (_mpAreas.length ? ` · 区域 ${_mpAreas.length} 个` : "");
   } catch (e) {
@@ -1695,11 +1708,11 @@ $("#regenBtn").onclick = async ()=>{
   try { await post("/api/token/regenerate",{}); toast("已重置"); loadEndpoints(); } catch(e){ toast(e.message); }
 };
 </script>
-<script src="js/starsky.js?v=1.7.24"></script>
-<script src="js/sea-bg.js?v=1.7.24"></script>
-<script src="js/native-assist.js?v=1.7.24"></script>
-<script src="js/music-assistant.js?v=1.7.24"></script>
-<script src="js/v2.js?v=1.7.24"></script>
-<script src="js/starsea.js?v=1.7.24"></script>
+<script src="js/starsky.js?v=1.7.25"></script>
+<script src="js/sea-bg.js?v=1.7.25"></script>
+<script src="js/native-assist.js?v=1.7.25"></script>
+<script src="js/music-assistant.js?v=1.7.25"></script>
+<script src="js/v2.js?v=1.7.25"></script>
+<script src="js/starsea.js?v=1.7.25"></script>
 </body>
 </html>

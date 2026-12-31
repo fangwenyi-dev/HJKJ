@@ -6,8 +6,11 @@ states 本就缓存在 ha_client（查询族/executor 共用），列个下拉�
 
 挂载：admin_api.make_admin_app 内 `media_players_api.setup(app, ctx)` 一行。
 契约：
-  GET /api/media_players → {players:[{entity_id,name,state}], areas:[...], note}
+  GET /api/media_players → {players:[{entity_id,name,state,platform,is_ma,usable}],
+                            areas:[...], note}
   数据源 = ha_client.states()/area_names()（公开面，TTL 缓存内零额外 HTTP）。
+  前端只把 usable=true（MA 托管且在线的真实播放器）放进点歌下拉；非 MA/离线
+  实体仍保留在 payload 里供已保存旧值标 ⚠，不静默丢配置。
   fail-open：HA 不可达 → players 空 + note 说明原因，永不抛（面板照常渲染，
   已存的 stale entity_id 由前端原样保留展示，绝不静默丢值）。
 """
@@ -42,11 +45,21 @@ async def players_payload(ctx) -> dict:
             continue
         ent = ent or {}
         attrs = ent.get("attributes") or {}
+        state = str(ent.get("state") or "")
+        platform = str(platforms.get(eid) or "")
+        # Music Assistant 可能走实体注册表 platform，也可能在属性里以 app_id /
+        # mass_player_type 自报。只有「MA 托管 + 在线可响应」的才是点歌可用端点。
+        is_ma = (platform == "music_assistant"
+                 or str(attrs.get("app_id") or "") == "music_assistant"
+                 or bool(attrs.get("mass_player_type")))
+        usable = is_ma and state not in ("", "unavailable", "unknown")
         players.append({
             "entity_id": eid,
             "name": str(attrs.get("friendly_name") or eid.split(".", 1)[1]),
-            "state": str(ent.get("state") or ""),
-            "platform": str(platforms.get(eid) or ""),
+            "state": state,
+            "platform": platform,
+            "is_ma": is_ma,
+            "usable": usable,
         })
     # Music Assistant 托管的播放器排前面（语音点歌只认它们），其余按名称。
     players.sort(key=lambda p: (

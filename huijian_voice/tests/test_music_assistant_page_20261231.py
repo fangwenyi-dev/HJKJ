@@ -22,6 +22,21 @@ def test_music_area_mapping_refuses_duplicate_area() -> None:
     assert "同一区域只能绑定一个端点" in html
 
 
+def test_music_endpoint_dropdown_only_lists_usable_ma_players() -> None:
+    """v1.7.25：点歌下拉只列 MA 托管且在线播放器；旧保存值标 ⚠ 不静默丢。"""
+    html = (WWW / "index.html").read_text(encoding="utf-8")
+    for marker in (
+        "function _isUsableMa(p)",
+        "const usable = _mps.filter(_isUsableMa);",
+        'p.platform === "music_assistant"',
+        "非 Music Assistant",
+        "当前不可用",
+        "当前 HA 中未找到",
+        "⚠ ${cur}（${why}；已保存，请改选或清空）",
+    ):
+        assert marker in html, marker
+
+
 class FakeHA:
     def __init__(self, *, entries=None, handlers=None, states=None,
                  platforms=None, flow_start=None, flow_advance=None,

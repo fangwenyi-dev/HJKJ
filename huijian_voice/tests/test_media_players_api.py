@@ -91,3 +91,27 @@ def test_mounted_in_admin_app():
         settings=None, store=None, tts=None))
     paths = {r.resource.canonical for r in app.router.routes()}
     assert "/api/media_players" in paths
+
+
+def test_marks_only_online_music_assistant_players_usable():
+    class HA(FakeHa):
+        _entity_platform = {
+            "media_player.ma_idle": "music_assistant",
+            "media_player.ma_offline": "music_assistant",
+            "media_player.app_reported": "",
+            "media_player.xiaomi": "xiaomi_home",
+        }
+
+    ha = HA(states={
+        "media_player.ma_idle": {"state": "idle", "attributes": {"friendly_name": "办公室 MA"}},
+        "media_player.ma_offline": {"state": "unavailable", "attributes": {"friendly_name": "离线 MA"}},
+        "media_player.app_reported": {"state": "paused", "attributes": {
+            "app_id": "music_assistant", "friendly_name": "应用自报 MA"}},
+        "media_player.xiaomi": {"state": "playing", "attributes": {"friendly_name": "小米"}},
+    })
+    j = asyncio.run(media_players_api.players_payload(SimpleNamespace(ha=ha)))
+    flags = {p["entity_id"]: (p["is_ma"], p["usable"]) for p in j["players"]}
+    assert flags["media_player.ma_idle"] == (True, True)
+    assert flags["media_player.ma_offline"] == (True, False)
+    assert flags["media_player.app_reported"] == (True, True)
+    assert flags["media_player.xiaomi"] == (False, False)
