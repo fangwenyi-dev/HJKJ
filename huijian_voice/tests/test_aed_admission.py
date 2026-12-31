@@ -278,6 +278,16 @@ def test_models_pass_notices_a_landed_model_on_the_next_check():
         "落盘后当轮没预热（旧形态要等 parked backoff 睡醒）"
 
 
+def test_models_pass_does_not_refetch_user_removed_asr_fallback():
+    """用户显式删除的回落档不得被 60s 保障循环立刻下回来；切回该档/手动下载才恢复。"""
+    store, a, t = _LoopStore(), _LoopAsr(), _LoopTts()
+    store.ready.update({ASR_KEY, TTS_KEY})
+    store.is_removed = lambda k: k == "asr_firered_ctc"
+    svc = _svc(store, a, t)
+    asyncio.run(core_main.Service._models_pass(svc, {}, now=0.0))
+    assert "asr_firered_ctc" not in [k for k, _ in store.pokes], store.pokes
+
+
 def test_models_pass_rebinds_a_stale_engine_promptly():
     """N3：在载档≠主档时，pend 为空的那一轮就要换绑（不是等下个 900s）。"""
     store = _LoopStore()

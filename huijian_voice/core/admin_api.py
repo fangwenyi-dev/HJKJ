@@ -38,6 +38,7 @@ def make_admin_app(ctx) -> web.Application:
     app.router.add_post("/api/settings", _post_settings)
     app.router.add_get("/api/models", _models)
     app.router.add_post("/api/models/download", _model_download)
+    app.router.add_post("/api/models/delete", _model_delete)
     app.router.add_get("/api/endpoints", _endpoints)
     app.router.add_post("/api/token/regenerate", _regen_token)
     app.router.add_post("/api/nlu/test", _nlu_test)
@@ -279,7 +280,18 @@ async def _llm_probe(request):
 
 async def _models(request):
     ctx = request.app[CTX_KEY]
-    return web.json_response(ctx.store.snapshot())
+    snap = ctx.store.snapshot()
+    # 给面板一个「使用中」标记：前端不必猜当前 provider/local_model；删除按钮也据此禁用。
+    try:
+        protected = _protected_model_keys(ctx)
+        for key, item in list(snap.items()):
+            if isinstance(item, dict):
+                item = dict(item)
+                item["in_use"] = key in protected
+                snap[key] = item
+    except Exception:  # noqa: BLE001 标记失败不影响模型状态读取
+        logger.exception("[模型] in_use 标记失败")
+    return web.json_response(snap)
 
 
 def _ensure_accepted(store, key: str) -> bool:
@@ -318,6 +330,92 @@ async def _model_download(request):
                         "未被受理——等当前任务结束（进度看本页状态列）再点"},
             status=409)
     return web.json_response({"ok": True, "accepted": True})
+
+
+_ASR_LOCAL_KEYS = {
+    "sensevoice": "asr_sensevoice_small",
+    "firered_ctc": "asr_firered_ctc",
+    "firered_aed": "asr_firered_aed",
+}
+_TTS_LOCAL_KEYS = {
+    "local_kokoro": "tts_kokoro_multilang",
+    "local_matcha": "tts_matcha_zh_en",
+    "local_melo": "tts_melo_zh_en",
+}
+
+
+def _protected_model_keys(ctx) -> set[str]:
+    """当前配置/在载引擎仍需要的模型键——删除接口必须拒绝它们。
+
+    云档也会在失败时回落本地：STT 用 stt.local_model 对应的主档，TTS 用默认
+    local_melo。因此这里不按 provider 是否 cloud 放行，宁可多保护一个。
+    """
+    keys: set[str] = set()
+    for attr in ("asr", "tts"):
+        svc = getattr(ctx, attr, None)
+        try:
+            getter = getattr(svc, "model_key", None)
+            key = getter() if callable(getter) else getter
+            if key:
+                keys.add(str(key))
+        except Exception:  # noqa: BLE001 观测面失败时仍用 settings 兜底
+            pass
+    # 切档换绑窗口内，旧档可能仍在载/在飞；删除也不能拿掉它。
+    try:
+        kind = getattr(getattr(ctx, "asr", None), "loaded_kind", None)
+        kind = kind() if callable(kind) else kind
+        if kind in _ASR_LOCAL_KEYS:
+            keys.add(_ASR_LOCAL_KEYS[kind])
+    except Exception:  # noqa: BLE001 在载探测失败按未加载
+        pass
+    try:
+        prov = getattr(getattr(ctx, "tts", None), "active_provider", None)
+        prov = prov() if callable(prov) else prov
+        if prov in _TTS_LOCAL_KEYS:
+            keys.add(_TTS_LOCAL_KEYS[prov])
+    except Exception:  # noqa: BLE001 在载探测失败按未加载
+        pass
+    try:
+        settings = ctx.settings
+        stt_local = str(settings.get("stt.local_model", "firered_aed") or "firered_aed")
+        keys.add(_ASR_LOCAL_KEYS.get(stt_local, "asr_firered_aed"))
+        tts_provider = str(settings.get("tts.provider", "local_melo") or "local_melo")
+        if tts_provider.startswith("cloud"):
+            keys.add("tts_melo_zh_en")
+        else:
+            keys.add(_TTS_LOCAL_KEYS.get(tts_provider, "tts_melo_zh_en"))
+    except Exception:  # noqa: BLE001 最小上下文/旧替身不阻断删除路由
+        pass
+    return keys
+
+
+async def _model_delete(request):
+    """删除本机模型（解包树 + 下载缓存），不删用户手动放进 import/ 的源包。
+
+    当前引擎/云回落仍会使用的模型拒绝删除；后台回落档预取由 store 的
+    「用户已删除」标记抑制，直到用户重新点下载或把引擎切到该档。
+    """
+    ctx = request.app[CTX_KEY]
+    body = await _json_body(request)
+    key = str(body.get("key", ""))
+    if key not in ctx.store.keys():
+        return web.json_response({"ok": False, "message": f"未知模型 {key}"}, status=400)
+    if key in _protected_model_keys(ctx):
+        return web.json_response(
+            {"ok": False, "message": "该模型是当前语音引擎正在使用（或云失败回落）的本地模型，"
+                                     "不能删除。请先在「语音模型」页切换到其他引擎并保存，再删除。"},
+            status=409)
+    fn = getattr(ctx.store, "delete", None)
+    if not callable(fn):
+        return web.json_response({"ok": False, "message": "当前核心不支持删除模型"}, status=501)
+    try:
+        result = await asyncio.to_thread(fn, key)
+    except Exception as e:  # noqa: BLE001 删除失败不能把管理页打成 500 白屏
+        logger.exception("[模型] 删除 %s 失败", key)
+        return web.json_response({"ok": False, "message": f"删除失败：{e}"}, status=500)
+    if not result.get("ok"):
+        return web.json_response(result, status=409)
+    return web.json_response(result)
 
 
 async def _endpoints(request):

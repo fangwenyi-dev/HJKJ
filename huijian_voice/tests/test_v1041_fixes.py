@@ -230,7 +230,11 @@ def test_f6_models_table_consumes_snapshot_shape():
     assert "${v.size_mb" not in WWW and "${v.path" not in WWW   # 不存在的键已除根
     assert "${v.status" not in WWW
     assert 'const prog = (o.pct != null && s === "downloading") ? o.pct+"%" : "";' in WWW
-    assert '<td>${o.ready?"":`<button class="act"' in WWW       # ready 才隐藏下载钮
+    # v1.7.23：ready 不再摆下载钮；改为「删除」或「使用中」（in_use）。
+    assert "const modelAction = o.ready" in WWW
+    assert "const inUse = o.in_use === true;" in WWW
+    assert 'data-del="${esc0(k)}"' in WWW and 'data-in-use="1"' in WWW
+    assert 'data-dl="${esc0(k)}"' in WWW
 
 
 # ── F7：status.json ts 停更检测（核心死了页面不再谎报"正常"）──────

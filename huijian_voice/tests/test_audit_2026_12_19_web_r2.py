@@ -529,13 +529,15 @@ def test_v10_model_page_ready_wins_over_pending_state():
         f"{{state:'pending',ready:true}} 仍显示排队：{pending_ready}"
     assert "排队" not in pending_ready
     assert "37%" not in pending_ready, "已就绪还残留进度百分比（判据没同步）"
-    assert "<button" not in pending_ready, "已就绪仍摆下载按钮"
+    assert "data-dl=" not in pending_ready, "已就绪仍摆下载按钮"
+    assert 'data-del="tts_kokoro_multilang"' in pending_ready, "已下载模型应给删除入口"
     assert 'class="pill warn">排队<' in pending_wait and "下载" in pending_wait
     assert 'class="pill bad">失败<' in failed_ready and "就绪" not in failed_ready, \
         f"state=failed 不得被 ready 洗成就绪：{failed_ready}"
     assert "下载" in failed_ready, "failed 行应可重试下载"
     assert "下载中" in downloading and "50%" in downloading
-    assert 'class="pill ok">就绪<' in ready and "<button" not in ready
+    assert 'class="pill ok">就绪<' in ready and "data-dl=" not in ready
+    assert 'data-del="asr_firered_ctc"' in ready, "已下载模型应给删除入口"
 
 
 # ── V-11：env 覆盖提示与保存体隔离 ──────────────────────────────────────

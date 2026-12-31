@@ -570,6 +570,84 @@ class ModelStore:
         except OSError as e:
             logger.warning("[模型] 归档删除失败（不阻断）: %s", e)
 
+    # ── 用户显式删除（v1.7.23）─────────────────────────────────
+    # 删除是用户意图，不能被后台「回落档预取」立刻抵消：用持久卷里的小标记
+    # 记住，直到用户重新点下载/把引擎切到该档（ensure 真正开始时清掉）。
+    def _removed_dir(self) -> Path:
+        return self.models_dir / ".removed"
+
+    def _removed_marker(self, key: str) -> Path:
+        return self._removed_dir() / key
+
+    def is_removed(self, key: str) -> bool:
+        """该模型是否被用户显式删除且尚未重新启用。"""
+        return self._removed_marker(key).is_file()
+
+    def _mark_removed(self, key: str) -> None:
+        try:
+            self._removed_dir().mkdir(parents=True, exist_ok=True)
+            self._removed_marker(key).write_text(time.strftime("%Y-%m-%dT%H:%M:%S"), encoding="utf-8")
+        except OSError as e:
+            logger.warning("[模型] %s 删除标记写入失败（后台预取可能恢复它）: %s", key, e)
+
+    def _clear_removed(self, key: str) -> None:
+        try:
+            self._removed_marker(key).unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning("[模型] %s 删除标记清理失败: %s", key, e)
+
+    def delete(self, key: str) -> dict:
+        """删除本机模型：解包树、完成章与下载缓存；保留 import/ 手动源包。
+
+        同步执行（调用方放线程）。下载/换绑在途时拒绝，避免一边写一边删。
+        """
+        import shutil
+        entry = self._manifest.get(key)
+        if not entry:
+            return {"ok": False, "message": f"未知模型 {key}"}
+        guard = getattr(self, "_threads_guard", None)
+        thread = None
+        if guard is not None:
+            with guard:
+                thread = (getattr(self, "_threads", {}) or {}).get(key)
+        if thread is not None and thread.is_alive():
+            return {"ok": False, "message": "该模型正在下载/校验/换绑，请等它结束后再删除"}
+        lock = self._key_lock(key)
+        if not lock.acquire(timeout=0.3):
+            return {"ok": False, "message": "该模型正在下载/校验/换绑，请稍后再删除"}
+        try:
+            if guard is not None:
+                with guard:
+                    thread = (getattr(self, "_threads", {}) or {}).get(key)
+                if thread is not None and thread.is_alive():
+                    return {"ok": False, "message": "该模型正在下载/校验/换绑，请等它结束后再删除"}
+            target = self.models_dir / key
+            archive = self.models_dir / str(entry.get("tarball") or "")
+            removed = False
+            if target.is_dir():
+                try:
+                    shutil.rmtree(target)
+                except OSError as e:
+                    logger.warning("[模型] %s 解包目录删除失败: %s", key, e)
+                    return {"ok": False, "message": f"删除失败（文件被占用？）：{e}"}
+                removed = True
+            if entry.get("tarball") and archive.parent == self.models_dir:
+                for path in (archive, Path(str(archive) + ".part")):
+                    try:
+                        if path.is_file():
+                            path.unlink()
+                            removed = True
+                    except OSError as e:
+                        logger.warning("[模型] %s 下载缓存 %s 删除失败: %s", key, path.name, e)
+            if not removed:
+                return {"ok": False, "message": "该模型尚未下载，无需删除"}
+            self._mark_removed(key)
+            self._set_status(key, state="pending", pct=0, detail="已删除，可按需重新下载")
+            logger.info("[模型] 用户删除 %s（import/ 源包保留）", key)
+            return {"ok": True, "key": key, "message": "已删除，可按需重新下载"}
+        finally:
+            lock.release()
+
     def ensure(self, key: str, force: bool = False) -> bool:
         """幂等确保模型就绪。同步执行（调用方放线程）。F2：per-key 锁 single-flight。
         force=True（M11 接线）：面板「重新下载」——清旧树旧章后重走校验下载。"""
@@ -580,6 +658,8 @@ class ModelStore:
             return self._ensure_locked(key, entry, force)
 
     def _ensure_locked(self, key: str, entry: dict, force: bool) -> bool:
+        # 用户重新下载或被引擎重新需要时，清掉「已删除」标记再走正常获取。
+        self._clear_removed(key)
         if not force and self.is_ready(key):
             self._set_status(key, state="ready", pct=100, detail="已就绪")
             return True
@@ -705,7 +785,7 @@ class ModelStore:
 
     def ensure_all_async(self) -> None:
         for k in self.keys():
-            if not self.is_ready(k):
+            if not self.is_ready(k) and not self.is_removed(k):
                 self.ensure_async(k)
 
     def _download_any(self, entry, dest: Path) -> bool:

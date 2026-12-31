@@ -20,14 +20,22 @@ from core.ws_server import AppContext
 
 
 class StoreSnap:
+    def __init__(self):
+        self.deleted = []
+
     # v1.0.41：快照键形对齐 model_store.snapshot() 真形态 {state,pct,detail,ready}
     # （F6 前端就按此消费；旧的 {"status":…} 假形曾让页面字段错位无人察觉）。
     def snapshot(self):
         return {"asr_firered_ctc": {"state": "ready", "pct": 100,
                                              "detail": "已就绪", "ready": True}}
     def is_ready(self, k): return True
-    def keys(self): return ["asr_firered_ctc", "tts_kokoro_multilang"]
+    def keys(self): return ["asr_firered_ctc", "asr_firered_aed", "tts_kokoro_multilang", "tts_melo_zh_en"]
     def ensure_async(self, key, force=False): pass  # 对齐 model_store 真签名（M11 接 force）
+    def delete(self, key):
+        if key not in self.keys():
+            return {"ok": False, "message": f"未知模型 {key}"}
+        self.deleted.append(key)
+        return {"ok": True, "key": key, "message": "已删除，可按需重新下载"}
 
 
 class ScenesFake:
@@ -208,10 +216,22 @@ def test_settings_roundtrip(admin):
 
 def test_models_and_download(admin):
     st, body = _get(admin, "/api/models")
-    assert st == 200 and "asr_firered_ctc" in json.loads(body)
+    models = json.loads(body)
+    assert st == 200 and "asr_firered_ctc" in models
+    assert models["asr_firered_ctc"]["in_use"] is False
     st2, b2 = _post(admin, "/api/models/download", {"key": "asr_firered_ctc"})
     assert st2 == 200
     st3, _ = _post(admin, "/api/models/download", {"key": "不存在的包"})
+    assert st3 == 400
+
+
+def test_models_delete_route_allows_unused_blocks_active(admin):
+    """已下载模型可删除；当前引擎/云回落仍需要的模型必须被 409 拒绝。"""
+    st, b = _post(admin, "/api/models/delete", {"key": "tts_kokoro_multilang"})
+    assert st == 200 and json.loads(b)["ok"], b
+    st2, b2 = _post(admin, "/api/models/delete", {"key": "asr_firered_aed"})
+    assert st2 == 409 and "当前语音引擎" in json.loads(b2)["message"], b2
+    st3, _ = _post(admin, "/api/models/delete", {"key": "不存在"})
     assert st3 == 400
 
 

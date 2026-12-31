@@ -8,18 +8,21 @@
   CURRENT_VERSION 与 config.yaml/CHANGELOG 一致性由 tests/test_release_consistency.py 钉桩；
   ?v= cache-bust 与该版本同步 bump（网关 v1.7.1 同款教训：不硬刷拿不到新 UI）。
 -->
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
 <!-- 定案②：主底色四处同步 #071426（ea92e36c 方案A「深蓝夜空」，母本 98ebc5b v1.4.15）；
      v1.0.42 的 #1d1750「过紫」与更早 #030712「过黑」均已作废，勿回潮 -->
-<meta name="theme-color" content="#071426">
+<meta name="theme-color" content="#040916">
 <title>慧尖语音 · 管理后台</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/huijian.css?v=1.7.22">
-<link rel="stylesheet" href="css/voice.css?v=1.7.22">
-<link rel="stylesheet" href="css/v2.css?v=1.7.22">
+<script src="js/theme-boot.js?v=1.7.23"></script>
+<link rel="stylesheet" href="css/huijian.css?v=1.7.23">
+<link rel="stylesheet" href="css/voice.css?v=1.7.23">
+<link rel="stylesheet" href="css/v2.css?v=1.7.23">
+<link rel="stylesheet" href="css/starsea.css?v=1.7.23">
 </head>
 <body>
 <!-- 「星辰大海」背景层（与网关加载项同一设计标准/同一固定种子＝同一片天）：
@@ -33,6 +36,7 @@
   <div class="stars-near" id="starsNear"></div>
   <div class="stars-cluster" id="clusters"></div>
   <div class="planets" id="planets"></div>
+  <div class="starsea-dust"></div>
   <span class="meteor meteor-1"></span><span class="meteor meteor-2 m-blue"></span><span class="meteor meteor-3"></span><span class="meteor meteor-4 m-amber"></span><span class="meteor meteor-5 m-blue"></span><span class="meteor meteor-6"></span><span class="meteor meteor-7"></span>
 </div>
 <!-- 「海天活水」融合背景（v1.7.21 设计落地）：地平线 + 下方静态海面流场。
@@ -57,7 +61,27 @@
       <span class="ver">v<span id="ver">–</span><span class="ver-detail"> · <span id="haver">检测中</span></span></span>
     </div>
   </div>
+  <button class="voice-overview-btn" id="voiceOverviewBtn" type="button"
+          aria-expanded="false" aria-controls="voiceOverview" title="展开语音服务概览">
+    <span class="voice-overview-dot" aria-hidden="true"></span>
+    <span class="voice-overview-label">语音概览</span>
+    <svg class="voice-overview-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+  </button>
+  <nav class="top-tabs v2-top-tabs" role="tablist" aria-label="语音加载项主导航">
+    <button class="top-tab" type="button" role="tab" data-v2-tab="overview" data-short="概览" aria-selected="true">概览</button>
+    <button class="top-tab" type="button" role="tab" data-v2-tab="voice" data-short="语音" aria-selected="false">手机语音</button>
+    <button class="top-tab" type="button" role="tab" data-v2-tab="models" data-short="模型" aria-selected="false">语音模型</button>
+    <button class="top-tab" type="button" role="tab" data-v2-tab="backend" data-short="后端" aria-selected="false">大模型后端</button>
+    <button class="top-tab" type="button" role="tab" data-v2-tab="scenes" data-short="场景" aria-selected="false">场景与自动化</button>
+    <button class="top-tab" type="button" role="tab" data-v2-tab="music" data-short="音乐" aria-selected="false">音乐</button>
+    <button class="top-tab" type="button" role="tab" data-v2-tab="devices" data-short="设置" aria-selected="false">设备与设置</button>
+  </nav>
   <div class="v2-header-actions">
+    <button class="theme-switch" id="themeToggle" type="button" role="switch"
+            aria-checked="true" aria-label="主题：星光 / 晨光" title="当前：星光 · 点击切换到晨光">
+      <span class="theme-opt theme-opt-dark"><span class="theme-full">星光</span><span class="theme-short">星</span></span>
+      <span class="theme-opt theme-opt-light"><span class="theme-full">晨光</span><span class="theme-short">晨</span></span>
+    </button>
     <a class="v2-web-voice-link v2-native-assist-link" id="nativeAssistHeaderLink" data-native-assist
        href="homeassistant://navigate/?conversation=1" target="_top" hidden
        aria-label="打开 Home Assistant 自带语音助手" title="打开 HA 语音助手">
@@ -70,15 +94,19 @@
     </a>
   </div>
 </header>
-<nav class="top-tabs v2-top-tabs" role="tablist" aria-label="语音加载项主导航">
-  <button class="top-tab" type="button" role="tab" data-v2-tab="overview" aria-selected="true">概览</button>
-  <button class="top-tab" type="button" role="tab" data-v2-tab="voice" aria-selected="false">手机语音</button>
-  <button class="top-tab" type="button" role="tab" data-v2-tab="models" aria-selected="false">语音模型</button>
-  <button class="top-tab" type="button" role="tab" data-v2-tab="backend" aria-selected="false">大模型后端</button>
-  <button class="top-tab" type="button" role="tab" data-v2-tab="scenes" aria-selected="false">场景与自动化</button>
-  <button class="top-tab" type="button" role="tab" data-v2-tab="music" aria-selected="false">音乐</button>
-  <button class="top-tab" type="button" role="tab" data-v2-tab="devices" aria-selected="false">设备与设置</button>
-</nav>
+<div class="voice-overview" id="voiceOverview" hidden>
+  <div class="card voice-overview-card">
+    <div class="card-head">
+      <h3>语音服务</h3>
+      <span class="card-meta">LIVE TELEMETRY</span>
+    </div>
+    <div class="grid" id="statusGrid">
+      <div class="stat-row"><span class="stat-label">服务</span><span class="stat-val"><span class="pill warn">加载中…</span></span></div>
+    </div>
+    <p class="version-alert" id="versionAlert" role="alert" hidden></p>
+    <div class="hint">端口：WS :8000（小智协议三通道）· 管理 :8002（仅本机）· Ingress :8001</div>
+  </div>
+</div>
 <nav class="hj-nav" hidden>
   <button data-tab="status" class="on">状态</button>
   <button data-tab="settings">设置</button>
@@ -92,6 +120,25 @@
 
 <!-- ══ 状态 ══ -->
 <section id="tab-status" class="on">
+  <!-- 手机首屏：打开即说话。桌面保留下方原「大标题 + 声纳月」构图并由 CSS 隐藏本块。 -->
+  <div class="voice-mobile-hero" id="voiceMobileHero">
+    <div class="vmh-top">
+      <span class="vmh-sonar" aria-hidden="true"><i></i></span>
+      <div class="vmh-copy">
+        <p class="v2-kicker">本地优先 · 云端兜底</p>
+        <h2>开口，<em>家</em>就回应。</h2>
+        <p>语音识别、合成与意图理解各自运行；常用控制先走本机规则。</p>
+      </div>
+    </div>
+    <div class="vmh-actions">
+      <a class="v2-btn primary" id="mobileNativeAssistLink" data-native-assist
+         href="homeassistant://navigate/?conversation=1" target="_top" hidden>
+        <svg class="nav-ico" aria-hidden="true"><use href="#v2i-assist"></use></svg>打开 HA 语音助手</a>
+      <a class="v2-btn ghost" id="mobileWebVoiceLink" href="assistant.html">
+        <svg class="nav-ico" aria-hidden="true"><use href="#v2i-mic"></use></svg>网页语音</a>
+    </div>
+    <p class="vmh-hint">官方 App 内直接唤起原生 Assist；网页语音需 HTTPS 麦克风。</p>
+  </div>
   <div class="v2-page-lead v2-lead-sea">
     <p class="v2-kicker">本地优先 · 云端兜底</p>
     <h2>开口，家就回应。</h2>
@@ -117,19 +164,39 @@
       <a class="v2-btn ghost" href="assistant.html" id="webVoiceHeroLink">网页语音（备选）</a>
     </div>
   </div>
-  <div class="card"><h3>服务</h3>
-    <div class="grid" id="statusGrid">
-      <div class="stat-row"><span class="stat-label">服务</span><span class="stat-val"><span class="pill warn">加载中…</span></span></div>
+  <div class="card overview-music" id="overviewMusicCard">
+    <div class="card-head">
+      <h3>Music Assistant</h3>
+      <span class="badge badge-gray" id="overviewMaBadge">读取中</span>
     </div>
-    <p class="version-alert" id="versionAlert" role="alert" hidden></p>
-    <div class="hint">端口：WS :8000（小智协议三通道）· 管理 :8002（仅本机）· Ingress :8001</div>
+    <div class="om-main">
+      <div class="om-copy">
+        <b id="overviewMaTitle">正在检查音乐服务…</b>
+        <p id="overviewMaDesc">语音点歌由 Music Assistant 托管，先把输出接到实际音箱。</p>
+      </div>
+      <button class="v2-btn ghost" type="button" data-v2-goto="music">打开音乐</button>
+    </div>
+    <div class="om-players" id="overviewMaPlayers" hidden></div>
+    <div class="hint" id="overviewMaHint">HomePod 请在 MA 里选择「使用苹果播放」/ AirPlay；小米音箱确认未静音且已接通。</div>
   </div>
   <div class="card"><h3>模型就绪度</h3><div id="modelPills" class="grid">–</div>
     <div class="hint">未就绪时到「语音模型」页手动触发下载，或将解包目录投放到 /data/models/import/。</div>
   </div>
-  <div class="card"><h3>最近识别（点「调试」页做干跑；此处为统计）</h3>
-    <div class="hint" id="rtip">运行时长、会话数见上方服务卡片。</div>
-  </div>
+  <details class="card runtime-card" id="runtimeCard">
+    <summary class="runtime-summary">
+      <span class="runtime-title">运行信息</span>
+      <span class="runtime-peek" id="runtimePeek">v1.7.23</span>
+      <span class="v2-disclosure" aria-hidden="true"></span>
+    </summary>
+    <div class="runtime-body">
+      <div class="kv"><span>前端版本</span><b id="runtimeVersion">v1.7.23</b></div>
+      <div class="kv"><span>核心版本</span><b id="runtimeCoreVersion">–</b></div>
+      <div class="kv"><span>运行时长</span><b id="runtimeUptime">–</b></div>
+      <div class="kv"><span>活动会话</span><b id="runtimeSessions">–</b></div>
+      <div class="kv"><span>服务端口</span><b>WS :8000 · 管理 :8002 · Ingress :8001</b></div>
+      <p class="hint" id="rtip">运行时长、会话数来自 status.json；核心未就绪时显示为 –。点顶部「语音概览」查看完整服务状态。</p>
+    </div>
+  </details>
 </section>
 
 <!-- ══ 手机语音入口：官方 Android 原生 Assist 优先，网页语音备选 ══ -->
@@ -221,7 +288,17 @@
     <p>语音识别、语音合成与本地理解都在本页；模型包和调试在下方。大模型与多后端档案在「大模型后端」页。</p>
     <p class="v2-save-lead">本页字段改完点底部常驻的「保存设置」；模型包在下方。</p>
   </div>
-  <div class="card" id="cardStt"><h3>语音识别（STT）</h3>
+  <div class="card engine-card" id="cardEngine">
+    <div class="card-head engine-card-head">
+      <h3>语音引擎</h3>
+      <span class="card-meta">STT / TTS · LOCAL FIRST</span>
+    </div>
+    <div class="engine-cols">
+  <section class="engine-pane" id="cardStt">
+    <div class="engine-pane-head">
+      <h4>语音识别（STT）</h4>
+      <span class="badge badge-gray" id="sttStateBadge">读取中</span>
+    </div>
     <div class="hj-row">
       <div><label class="hj-field">引擎</label>
         <select id="stt_provider">
@@ -248,9 +325,13 @@
       <label class="hj-field">API Key（显示为 **** 即未变更；输入新值才覆盖）</label><input id="stt_cloud_key" type="password">
     </div>
     <div class="hint">默认引擎本地优先；云端失败自动回落本地（日志可见）。本地模型切换保存后自动生效（未装的模型自动下载，约 1 分钟内换绑，进行中的会话不受影响；进度见下方「模型包」）。</div>
-  </div>
+  </section>
 
-  <div class="card" id="cardTts"><h3>语音合成（TTS）</h3>
+  <section class="engine-pane" id="cardTts">
+    <div class="engine-pane-head">
+      <h4>语音合成（TTS）</h4>
+      <span class="badge badge-gray" id="ttsStateBadge">读取中</span>
+    </div>
     <div class="hj-row">
       <div><label class="hj-field">引擎</label>
         <select id="tts_provider">
@@ -281,6 +362,8 @@
       </div>
       <div class="hint">音色归属：本地=本页所选音色；云=云端+此音色名（留空用平台默认，部分平台默认是英文男声）；云失败回落本地时用**本地默认音色 sid28（zf_044 女声）**（会换嗓，日志逐句点名引擎）</div>
       <label class="hj-field">API Key</label><input id="tts_cloud_key" type="password">
+    </div>
+  </section>
     </div>
   </div>
 
@@ -368,7 +451,7 @@
       </div>
     </div>
     <table id="modelTable"><thead><tr><th>模型</th><th>状态</th><th>大小/进度</th><th></th></tr></thead><tbody></tbody></table>
-    <div class="hint">下载中断可直接点重试（断点校验 sha256）。手动投放：把<b>解包后</b>的模型目录放到
+    <div class="hint">已下载的模型可删除；当前引擎使用中、或云失败回落需要的模型会被拒绝。下载中断可直接点重试（断点校验 sha256）。手动投放：把<b>解包后</b>的模型目录放到
       加载项 /data/models/import/&lt;顶层目录名&gt;/（默认档是 sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26/），重启即可识别，零网络。</div>
   </div>
 </section>
@@ -455,6 +538,11 @@
       <div style="flex:0 0 auto"><button type="button" class="v2-btn" id="maStatusRefresh">刷新状态</button></div>
       <div style="flex:1 1 220px"><span class="hint" id="maStatusMsg"></span></div>
     </div>
+  </div>
+
+  <div class="music-mobile-callout" id="maMobileCallout">
+    <span class="badge badge-warn">关键</span>
+    <p>HomePod 先在 Music Assistant 里选择 <b>「使用苹果播放」/ AirPlay</b>，否则 MA 只排队、不出声。</p>
   </div>
 
   <div class="card" id="maSetupCard" hidden>
@@ -551,7 +639,7 @@
 
 <script>
 "use strict";
-const CURRENT_VERSION = "1.7.22";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
+const CURRENT_VERSION = "1.7.23";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
 // 音色表 = kokoro-multi-lang-v1_1 官方 103 sid 全表（k2-fsa docs sid 表实证；
 // 标注=对用户上传试听样本的 CAM++ 声纹溯源榜：v1_1 不含晓晓/云扬，
 // sid18=zf_026 女声最似晓晓(0.454 全场最近)，sid81=zm_055 最似云扬）
@@ -749,7 +837,15 @@ async function refreshStatus(){ if (document.visibilityState === "hidden") retur
       const pct = (o.pct!=null) ? Math.round(o.pct) : (o.progress!=null ? Math.round(o.progress*100) : null);
       const extra = (pct!=null && s!=="ready" ? ` <span class="mut">${pct}%</span>` : "")
                   + (o.detail ? ` <span class="hint">${esc0(String(o.detail).slice(0,42))}</span>` : "");
-      return statRow(MODEL_NAMES[k]||k, pill(s,cls)+extra);
+      // 状态页给人看的中文：原始 state 值只用于判色/判进度，不直接甩给客户。
+      const sText = (s==="ready"||s==="ok") ? "已就绪"
+                  : s==="pending" ? "待下载"
+                  : s==="downloading" ? "下载中"
+                  : s==="extracting" ? "解包中"
+                  : s==="checking" ? "校验中"
+                  : s==="incomplete" ? "不完整"
+                  : s==="failed" ? "失败" : s;
+      return statRow(MODEL_NAMES[k]||k, pill(sText,cls)+extra);
     }).join("") || '<span class="mut">暂无状态</span>';
     if (mm !== ms && ms && ms.updated) {
       $("#modelPills").innerHTML += `<div class="hint" style="grid-column:1/-1">状态更新于 ${new Date(ms.updated*1000).toLocaleTimeString()}</div>`;
@@ -1176,14 +1272,32 @@ async function loadModels(){
     const cls = (o.ready || s==="ready") ? "ok" : (s==="failed" ? "bad" : "warn");
     const cn = MODEL_STATE_CN[s] || (o.ready ? "就绪" : "未下载");
     const prog = (o.pct != null && s === "downloading") ? o.pct+"%" : "";
+    const inUse = o.in_use === true;
+    const modelAction = o.ready
+      ? (inUse
+          ? `<button class="act gray" type="button" disabled data-in-use="1" title="当前引擎正在使用（或云失败回落需要），请先切换引擎并保存后再删除">使用中</button>`
+          : `<button class="act gray" data-del="${esc0(k)}">删除</button>`)
+      : `<button class="act" data-dl="${esc0(k)}">下载</button>`;
     tr.innerHTML = `<td>${MODEL_NAMES[k]||k}<br><span class="mut code">${k}</span></td>
       <td>${pill(cn,cls)}</td><td>${prog}<br><span class="mut">${esc0(String(o.detail||"").slice(0,60))}</span></td>
-      <td>${o.ready?"":`<button class="act" data-dl="${esc0(k)}">下载</button>`}</td>`;
+      <td>${modelAction}</td>`;
     tb.appendChild(tr);
   }
   tb.querySelectorAll("button[data-dl]").forEach(b=>b.onclick=async()=>{
     try { await post("/api/models/download",{key:b.dataset.dl}); toast("已加入下载队列，进度看「状态」页"); }
     catch(e){ toast(e.message); }
+  });
+  tb.querySelectorAll("button[data-del]").forEach(b=>b.onclick=async()=>{
+    const key = b.dataset.del, name = MODEL_NAMES[key] || key;
+    if (!confirm(`删除已下载模型「${name}」？\n\n会删除本机解包文件和下载缓存；手动放进 import/ 的源包不会删除。\n当前引擎正在使用或云失败回落需要的模型会被拒绝。\n\n需要时可重新下载。`)) return;
+    b.disabled = true; b.textContent = "删除中…";
+    try {
+      const r = await post("/api/models/delete", {key});
+      toast((r && r.message) || "已删除，可按需重新下载");
+      await loadModels();
+    } catch(e) {
+      toast(e.message); b.disabled = false; b.textContent = "删除";
+    }
   });
 }
 $("#reloadBtn").onclick = async ()=>{ try{ const r=await post("/api/system/reload_models",{},{timeoutMs:60000}); $("#reloadMsg").textContent=r.note||"ok";}catch(e){toast(e.message);} };
@@ -1574,10 +1688,11 @@ $("#regenBtn").onclick = async ()=>{
   try { await post("/api/token/regenerate",{}); toast("已重置"); loadEndpoints(); } catch(e){ toast(e.message); }
 };
 </script>
-<script src="js/starsky.js?v=1.7.22"></script>
-<script src="js/sea-bg.js?v=1.7.22"></script>
-<script src="js/native-assist.js?v=1.7.22"></script>
-<script src="js/music-assistant.js?v=1.7.22"></script>
-<script src="js/v2.js?v=1.7.22"></script>
+<script src="js/starsky.js?v=1.7.23"></script>
+<script src="js/sea-bg.js?v=1.7.23"></script>
+<script src="js/native-assist.js?v=1.7.23"></script>
+<script src="js/music-assistant.js?v=1.7.23"></script>
+<script src="js/v2.js?v=1.7.23"></script>
+<script src="js/starsea.js?v=1.7.23"></script>
 </body>
 </html>

@@ -191,7 +191,11 @@ class Service:
         fetch = list(need)
         if need_asr and self.store.is_ready(self.asr.model_key):
             fb = self.asr.fallback_key        # 直读：缺这个属性就是要炸，别用 getattr 宽容读
-            if fb and not self.store.is_ready(fb) and fb not in fetch:
+            try:
+                removed = bool(self.store.is_removed(fb)) if fb else False
+            except Exception:  # noqa: BLE001 旧替身无此方法：保持旧预取行为
+                removed = False
+            if fb and not self.store.is_ready(fb) and fb not in fetch and not removed:
                 fetch.append(fb)
         pend = [k for k in fetch if not self.store.is_ready(k)]
         pend_main = [k for k in need if not self.store.is_ready(k)]
