@@ -18,11 +18,11 @@
 <meta name="theme-color" content="#040916">
 <title>慧尖语音 · 管理后台</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<script src="js/theme-boot.js?v=1.7.26"></script>
-<link rel="stylesheet" href="css/huijian.css?v=1.7.26">
-<link rel="stylesheet" href="css/voice.css?v=1.7.26">
-<link rel="stylesheet" href="css/v2.css?v=1.7.26">
-<link rel="stylesheet" href="css/starsea.css?v=1.7.26">
+<script src="js/theme-boot.js?v=1.7.27"></script>
+<link rel="stylesheet" href="css/huijian.css?v=1.7.27">
+<link rel="stylesheet" href="css/voice.css?v=1.7.27">
+<link rel="stylesheet" href="css/v2.css?v=1.7.27">
+<link rel="stylesheet" href="css/starsea.css?v=1.7.27">
 </head>
 <body>
 <!-- 「星辰大海」背景层（与网关加载项同一设计标准/同一固定种子＝同一片天）：
@@ -185,11 +185,11 @@
   <details class="card runtime-card" id="runtimeCard">
     <summary class="runtime-summary">
       <span class="runtime-title">运行信息</span>
-      <span class="runtime-peek" id="runtimePeek">v1.7.26</span>
+      <span class="runtime-peek" id="runtimePeek">v1.7.27</span>
       <span class="v2-disclosure" aria-hidden="true"></span>
     </summary>
     <div class="runtime-body">
-      <div class="kv"><span>前端版本</span><b id="runtimeVersion">v1.7.26</b></div>
+      <div class="kv"><span>前端版本</span><b id="runtimeVersion">v1.7.27</b></div>
       <div class="kv"><span>核心版本</span><b id="runtimeCoreVersion">–</b></div>
       <div class="kv"><span>运行时长</span><b id="runtimeUptime">–</b></div>
       <div class="kv"><span>活动会话</span><b id="runtimeSessions">–</b></div>
@@ -405,7 +405,7 @@
     <div id="unloadEnvHint" class="hint" style="display:none;color:#e6a23c;margin-top:6px"></div>
     <label class="hj-field">兜底话术（未理解时播报）</label><input id="fallback">
     <div class="hint" style="margin-top:10px">
-      <button class="act" id="saveBtn">保存设置</button>
+      <button class="act" id="saveBtn" disabled>保存设置</button>
       <span id="saveMsg" class="mut"></span>
     </div>
   </div>
@@ -577,7 +577,7 @@
     <datalist id="mp_areas_dl"></datalist>
     <div class="hj-row"><div><label><input id="music_wait" type="checkbox" style="width:auto"> 点歌后提示"可能要等一小会儿"<span class="label-detail">（慧尖卫星整曲下载形态的首音预期管理；第三方秒开音箱可关）</span></label></div></div>
     <div class="hint" style="margin-top:10px">
-      <button class="act" id="saveMusicBtn">保存音乐设置</button>
+      <button class="act" id="saveMusicBtn" disabled>保存音乐设置</button>
       <span id="saveMusicMsg" class="mut"></span>
     </div>
   </div>
@@ -639,7 +639,7 @@
 
 <script>
 "use strict";
-const CURRENT_VERSION = "1.7.26";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
+const CURRENT_VERSION = "1.7.27";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
 // 音色表 = kokoro-multi-lang-v1_1 官方 103 sid 全表（k2-fsa docs sid 表实证；
 // 标注=对用户上传试听样本的 CAM++ 声纹溯源榜：v1_1 不含晓晓/云扬，
 // sid18=zf_026 女声最似晓晓(0.454 全场最近)，sid81=zm_055 最似云扬）
@@ -739,7 +739,7 @@ async function api(path, opt) {
     if (r.ok && ct.indexOf("json") < 0)
       throw new Error("返回的不是 JSON（核心未就绪或事实文件尚未写出）");
     const j = await r.json().catch(()=>({message:"响应解析失败"}));
-    if (!r.ok) throw new Error(j.message || ("HTTP "+r.status));
+    if (!r.ok) throw new Error(j.message || j.error || ("HTTP "+r.status));
     return j;
   } finally {
     clearTimeout(timer);
@@ -907,8 +907,8 @@ let _envOverrideKeys = [];
    哪些项当前被 Supervisor options（run.sh 导出的环境变量）覆盖；masked 里对应的值
    已是运行期覆盖值。这些键只读展示，不参与保存（保存体是显式字段，不展开 S）。 */
 const ENV_OVERRIDE_FIELDS = {
-  "stt.provider": { el: "#sttEnvHint", label: "STT 引擎" },
-  "power.unload_when_idle_min": { el: "#unloadEnvHint", label: "空闲卸载分钟" },
+  "stt.provider": { el: "#sttEnvHint", label: "STT 引擎", ctrl: "#stt_provider" },
+  "power.unload_when_idle_min": { el: "#unloadEnvHint", label: "空闲卸载分钟", ctrl: "#unload" },
 };
 function envOverrideNames(){
   return (Array.isArray(_envOverrideKeys) ? _envOverrideKeys : [])
@@ -919,7 +919,11 @@ function renderEnvOverrideHints(){
   Object.keys(ENV_OVERRIDE_FIELDS).forEach(function(k){
     const cfg = ENV_OVERRIDE_FIELDS[k], el = $(cfg.el);
     if (!el) return;
-    if (keys.indexOf(k) < 0) { el.style.display = "none"; el.textContent = ""; return; }
+    const overridden = keys.indexOf(k) >= 0;
+    const ctrl = cfg.ctrl ? $(cfg.ctrl) : null;
+    // 运行期覆盖值只读展示：禁止用户误以为改完下拉/输入就能落盘。
+    if (ctrl) ctrl.disabled = overridden;
+    if (!overridden) { el.style.display = "none"; el.textContent = ""; return; }
     let cur = "";
     if (k === "stt.provider" && S && S.stt) {
       cur = String(S.stt.provider || "").startsWith("cloud") ? "云端" : "本地";
@@ -939,7 +943,12 @@ async function loadSettings(){
      丢弃快照——不写 DOM、不置 S/settingsLoaded，交由 v2 在途结束后重取一次。 */
   const _rev0 = (typeof window !== "undefined" && typeof window.v2SettingsRev === "function") ? window.v2SettingsRev() : 0;
   let _settings;
-  try { _settings = await api("/api/settings"); } catch(e){ toast("读取设置失败："+e.message); return; }
+  try { _settings = await api("/api/settings"); } catch(e){
+    toast("读取设置失败："+e.message);
+    const _sm = $("#saveMsg");
+    if (_sm) _sm.textContent = "设置未加载成功，请切换页面后重试";
+    return;
+  }
   if (typeof window !== "undefined" && typeof window.v2SettingsBusy === "function" && window.v2SettingsBusy()) return S;
   const _revNow = (typeof window !== "undefined" && typeof window.v2SettingsRev === "function") ? window.v2SettingsRev() : 0;
   if (_revNow !== _rev0) return null;   // 版本已前进：丢弃旧快照（legacy 字段一并保护）
@@ -1004,6 +1013,9 @@ async function loadSettings(){
   $("#fallback").value = S.dialog?.fallback_text||"";
   syncBoxes(); syncNluWarn();
   renderEnvOverrideHints();
+  if (typeof window !== "undefined" && typeof window.v2OnSettingsLoaded === "function") {
+    try { window.v2OnSettingsLoaded(S); } catch (e) { /* 面板同步失败不影响设置已应用 */ }
+  }
   return S;   // 供 v2 复用同一份快照（进入引擎页不再二次 GET /api/settings）
 }
 function syncBoxes(){
@@ -1040,6 +1052,11 @@ function renderVoiceTable(){
   $("#tv_row").style.display = fixed ? "none" : "";     // 自定义音色上传只服务 Kokoro
 }
 $("#stt_provider").onchange=syncBoxes; $("#tts_provider").onchange=syncBoxes;
+/* 用户一改音色立刻记住选择：refreshVoicesPanel 异步重扫返回时用的是最新的
+   _kokoroSid/当前 DOM 选中值，不能拿重扫前的旧值把刚选的音色翻回去。 */
+$("#tts_sid").addEventListener("change", function(){
+  if (voiceEngine() === TTS_SID_OWNER && this.value) _kokoroSid = this.value;
+});
 function syncNluWarn(){ $("#nluOffWarn").style.display = $("#nlu_enabled").checked ? "none" : ""; }
 $("#nlu_enabled").onchange = syncNluWarn;
 // 关掉本地理解 = 场景触发词/本地建改删/查询族/音乐带一起停（防手滑：保存前显式确认）
@@ -1052,8 +1069,13 @@ let _tvmeta = null;
    否则"切到 Matcha/Melo 存一次"就会把 Kokoro 档的选择静默改写成该档的表值。 */
 function ttsSidPatch(){
   if ($("#tts_provider").value !== TTS_SID_OWNER) return {};
-  const v = $("#tts_sid").value;
+  const sel = $("#tts_sid");
+  const v = sel.value;
   if (!v) return {};               // 自定义项异步注入窗口 → 不写，保住已存值
+  const opt = (sel.options && sel.selectedIndex >= 0) ? sel.options[sel.selectedIndex] : null;
+  // 自定义音色按字符串提交（名字可能是纯数字，后端会先按自定义名解析）；
+  // 官方音色才按整数 sid 提交。
+  if (opt && opt.dataset && opt.dataset.custom) return {sid: String(v)};
   return {sid: /^-?\d+$/.test(v) ? parseInt(v,10) : v};
 }
 async function refreshVoicesPanel() {      // 只服务 Kokoro 档（其余档的表由 renderVoiceTable 定死）
@@ -1074,6 +1096,9 @@ async function refreshVoicesPanel() {      // 只服务 Kokoro 档（其余档�
       + `已注入 ${Object.keys(v.injected || {}).length} 路`
       + (bad.length ? ` · ⚠ ${bad.length} 个尺寸不符文件被忽略` : "")
       + ` · 投递目录 ${v.dir}`;
+    // v1.7.27：始终以 _kokoroSid（change 监听已实时更新）为准。真实浏览器删除
+    // 当前选中的自定义 option 时会自动选中第一个官方项，不能先读 DOM value——
+    // 那会在自定义项重新注入后把用户刚选的音色翻回官方默认。
     sid.value = String(_kokoroSid ?? KOKORO_DEFAULT_SID);
     if (sid.selectedIndex < 0) sid.value = String(KOKORO_DEFAULT_SID);   // 自定义项已撤/未注入 → 防把空值存回
     _kokoroSid = sid.value;
@@ -1092,7 +1117,7 @@ $("#tv_upload").onclick = async () => {
   try {
     const r = await fetch(U("/api/tts/voices/upload?name=" + encodeURIComponent(name)), { method: "POST", body: f });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.message || ("HTTP " + r.status));
+    if (!r.ok) throw new Error(j.message || j.error || ("HTTP " + r.status));
     const rl = await post("/api/system/reload_models", {}, {timeoutMs: 60000});
     await refreshVoicesPanel();
     _kokoroSid = name;                        // 上传成功即选中新嗓（保存后播报生效）
@@ -1223,6 +1248,11 @@ $("#ma_add").onclick = () => {
 $("#saveBtn").onclick = async ()=>{
   const _saveBtn = $("#saveBtn");
   if (_saveBtn.disabled) return;   // 在途禁点：双击不得重复 POST
+  if (typeof window !== "undefined" && typeof window.v2SettingsReady === "function" && !window.v2SettingsReady()) {
+    toast("设置尚未加载完成，请稍后再试");
+    _saveBtn.disabled = true;
+    return;
+  }
   _saveBtn.disabled = true; _saveBtn.setAttribute("aria-busy", "true");
   try {
   const _ma = _maCollect();          // 区域映射行编辑器 → {区域: entity}；半配行已 toast 拦下
@@ -1242,6 +1272,11 @@ $("#saveBtn").onclick = async ()=>{
             area_entities: _ma,
             expect_wait_note: $("#music_wait").checked },
   };
+  // 被 Supervisor/环境变量覆盖的项不提交：面板显示的是运行期生效值，写回只会
+  // 让人误以为改动了配置（后端仍会再防御一次）。
+  const _envKeys = Array.isArray(_envOverrideKeys) ? _envOverrideKeys : [];
+  if (_envKeys.indexOf("stt.provider") >= 0) delete body.stt.provider;
+  if (_envKeys.indexOf("power.unload_when_idle_min") >= 0) delete body.power.unload_when_idle_min;
   // H6（2026-09-23 深审）：dict 数据字段三态守卫——undefined(解析失败)/null/
   // 数组/标量全拦。旧判据 `typeof x!=="object"` 对 null、[] 恒假=死守卫。
   const isObj = v => v !== undefined && v !== null && typeof v === "object" && !Array.isArray(v);
@@ -1261,10 +1296,14 @@ $("#saveBtn").onclick = async ()=>{
     const _ovr = envOverrideNames();
     toast(_ovr.length ? `已保存；${_ovr.join("、")}仍由加载项配置覆盖（Supervisor），以覆盖值为准`
                       : "已保存并即时生效");
-    $("#saveMsg").textContent="✓ "+new Date().toLocaleTimeString(); }
+    $("#saveMsg").textContent="✓ "+new Date().toLocaleTimeString();
+    // 切 STT/TTS 引擎会影响模型 in_use 与删除按钮，保存成功后同步模型表。
+    if (typeof loadModels === "function") loadModels(); }
   catch(e){ toast("保存失败："+e.message); }
   } finally {
-    _saveBtn.disabled = false; _saveBtn.removeAttribute("aria-busy");
+    const _ready = !(typeof window !== "undefined" && typeof window.v2SettingsReady === "function") || window.v2SettingsReady();
+    if (_ready) _saveBtn.disabled = false; else _saveBtn.disabled = true;
+    _saveBtn.removeAttribute("aria-busy");
   }
 };
 function safeJson(t, d){ if(!t||!t.trim()) return d; try{ return JSON.parse(t);}catch(e){ return undefined; } }  // H6：解析失败必须与合法值可区分——旧版返回 null，而 typeof null==="object" 恒真，下方守卫全为死代码，脏输入 POST null 后端静默清空已存数据还报「已保存」
@@ -1277,6 +1316,32 @@ function safeJson(t, d){ if(!t||!t.trim()) return d; try{ return JSON.parse(t);}
 const MODEL_STATE_CN = {pending:"排队",checking:"校验",downloading:"下载中",
                         extracting:"解包中",ready:"就绪",failed:"失败",
                         manual:"待手动",incomplete:"不完整"};
+/* 模型下载/解包进度自动刷新：只在模型页可见且确有进行中的状态时挂**单一**定时器。
+   入口/切回模型页仍由 v2 的 setTopTab 调 loadModels()；离开模型页由 v2 调
+   stopModelAutoRefresh() 清掉在途定时器。 */
+let _modelAutoTimer = null;
+function modelTabVisible(){
+  const sec = document.getElementById("tab-models");
+  return !!(sec && sec.classList && sec.classList.contains("on"));
+}
+function stopModelAutoRefresh(){
+  if (_modelAutoTimer) { clearTimeout(_modelAutoTimer); _modelAutoTimer = null; }
+}
+function scheduleModelAutoRefresh(snap){
+  stopModelAutoRefresh();
+  const active = Object.keys(snap || {}).some(function(k){
+    const o = (snap[k] && typeof snap[k] === "object") ? snap[k] : {};
+    const raw = String(o.state || "");
+    if (o.ready && raw !== "failed") return false;   // 已就绪优先（与表格同判据）
+    return raw === "downloading" || raw === "checking" || raw === "extracting";
+  });
+  if (!active || !modelTabVisible()) return;
+  _modelAutoTimer = setTimeout(function(){
+    _modelAutoTimer = null;
+    if (!modelTabVisible()) return;
+    loadModels();
+  }, 2000);
+}
 async function loadModels(){
   let snap={}; try { snap = await api("/api/models"); } catch(e){ toast(e.message); return; }
   const tb = $("#modelTable tbody"); tb.innerHTML="";
@@ -1304,7 +1369,11 @@ async function loadModels(){
     tb.appendChild(tr);
   }
   tb.querySelectorAll("button[data-dl]").forEach(b=>b.onclick=async()=>{
-    try { await post("/api/models/download",{key:b.dataset.dl}); toast("已加入下载队列，进度看「状态」页"); }
+    try {
+      await post("/api/models/download",{key:b.dataset.dl});
+      toast("已加入下载队列，进度看当前模型表");
+      await loadModels();   // 立即体现在途状态；后续由单一定时器跟随进度
+    }
     catch(e){ toast(e.message); }
   });
   tb.querySelectorAll("button[data-del]").forEach(b=>b.onclick=async()=>{
@@ -1319,6 +1388,7 @@ async function loadModels(){
       toast(e.message); b.disabled = false; b.textContent = "删除";
     }
   });
+  if (typeof scheduleModelAutoRefresh === "function") scheduleModelAutoRefresh(snap);
 }
 $("#reloadBtn").onclick = async ()=>{ try{ const r=await post("/api/system/reload_models",{},{timeoutMs:60000}); $("#reloadMsg").textContent=r.note||"ok";}catch(e){toast(e.message);} };
 
@@ -1546,7 +1616,7 @@ $("#ttsBtn").onclick = async ()=>{
   try {
     const r = await fetch(U("/api/tts/test"),{method:"POST",headers:{"Content-Type":"application/json"},
       body:JSON.stringify({text:$("#ttsText").value||"你好，我是慧尖。"})});
-    if(!r.ok){ const j=await r.json().catch(()=>({})); throw new Error(j.message||("HTTP "+r.status)); }
+    if(!r.ok){ const j=await r.json().catch(()=>({})); throw new Error(j.message||j.error||("HTTP "+r.status)); }
     const blob = await r.blob();
     const url = URL.createObjectURL(blob);
     $("#ttsPlayer").innerHTML = `<audio controls autoplay src="${url}"></audio><div class="hint">24kHz 原始采样，经下载解码为 wav 播放；设备端实际收到 16k opus。</div>`;
@@ -1708,11 +1778,11 @@ $("#regenBtn").onclick = async ()=>{
   try { await post("/api/token/regenerate",{}); toast("已重置"); loadEndpoints(); } catch(e){ toast(e.message); }
 };
 </script>
-<script src="js/starsky.js?v=1.7.26"></script>
-<script src="js/sea-bg.js?v=1.7.26"></script>
-<script src="js/native-assist.js?v=1.7.26"></script>
-<script src="js/music-assistant.js?v=1.7.26"></script>
-<script src="js/v2.js?v=1.7.26"></script>
-<script src="js/starsea.js?v=1.7.26"></script>
+<script src="js/starsky.js?v=1.7.27"></script>
+<script src="js/sea-bg.js?v=1.7.27"></script>
+<script src="js/native-assist.js?v=1.7.27"></script>
+<script src="js/music-assistant.js?v=1.7.27"></script>
+<script src="js/v2.js?v=1.7.27"></script>
+<script src="js/starsea.js?v=1.7.27"></script>
 </body>
 </html>

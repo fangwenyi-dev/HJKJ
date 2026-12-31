@@ -6,6 +6,8 @@
  * - 顶栏「语音概览」胶囊展开/收起；版本不一致或核心未就绪时自动展开告警
  * - 概览「运行信息」默认折叠，按 status.json 回填版本/运行时长/会话数
  * - 概览 Music Assistant 摘要（状态读取失败只降级显示，不影响管理功能）
+ * - v1.7.27：概览轮询只在概览页签可见时进行；两条请求各自在飞去重，
+ *   fetchJson 带 12s AbortController 超时；切回概览立即刷新一次
  */
 (function () {
     "use strict";
@@ -17,12 +19,39 @@
         return window.location.pathname.replace(/\/[^/]*$/, "/");
     }
 
+    var FETCH_TIMEOUT_MS = 12000;
+    /* v1.7.27：概览两条请求各自在飞闩，慢响应/超时期间不叠加并发。 */
+    var pollBusy = { runtime: false, music: false };
+
     function fetchJson(path) {
         var url = ingressBase() + String(path || "").replace(/^\//, "");
-        return fetch(url, { credentials: "same-origin", cache: "no-store" }).then(function (r) {
+        var controller = typeof AbortController === "function" ? new AbortController() : null;
+        var options = { credentials: "same-origin", cache: "no-store" };
+        if (controller) options.signal = controller.signal;
+        var timer = null;
+        var timeout = new Promise(function (_, reject) {
+            timer = window.setTimeout(function () {
+                if (controller) {
+                    try { controller.abort(); } catch (e) { /* 忽略 */ }
+                }
+                reject(new Error("请求超时（" + Math.round(FETCH_TIMEOUT_MS / 1000) + " 秒）"));
+            }, FETCH_TIMEOUT_MS);
+        });
+        var request = fetch(url, options).then(function (r) {
             if (!r.ok) throw new Error("HTTP " + r.status);
             return r.json();
         });
+        return Promise.race([request, timeout]).then(function (data) {
+            window.clearTimeout(timer);
+            return data;
+        }, function (error) {
+            window.clearTimeout(timer);
+            throw error;
+        });
+    }
+
+    function overviewTabActive() {
+        return document.body.getAttribute("data-v2-top-tab") === "overview";
     }
 
     /* ── 主题：暗 = 星光，亮 = 晨光 ─────────────────────────────── */
@@ -154,12 +183,19 @@
 
     function refreshRuntime() {
         if (document.visibilityState === "hidden") return;
-        fetchJson("status.json").then(updateRuntime).catch(function () {
+        if (!overviewTabActive()) return;
+        if (pollBusy.runtime) return;
+        pollBusy.runtime = true;
+        fetchJson("status.json").then(function (st) {
+            updateRuntime(st);
+        }).catch(function () {
             setText("runtimeCoreVersion", "–");
             setText("runtimeUptime", "–");
             setText("runtimeSessions", "–");
             setBadge("sttStateBadge", "状态未知", "badge-warn");
             setBadge("ttsStateBadge", "状态未知", "badge-warn");
+        }).then(function () {
+            pollBusy.runtime = false;
         });
     }
 
@@ -230,14 +266,39 @@
 
     function refreshMusicSummary() {
         if (document.visibilityState === "hidden") return;
-        fetchJson("api/music/status").then(updateMusicSummary).catch(function () {
+        if (!overviewTabActive()) return;
+        if (pollBusy.music) return;
+        pollBusy.music = true;
+        fetchJson("api/music/status").then(function (j) {
+            updateMusicSummary(j);
+        }).catch(function () {
             updateMusicSummary({ ok: false });
+        }).then(function () {
+            pollBusy.music = false;
+        });
+    }
+
+    function refreshOverviewNow() {
+        refreshRuntime();
+        refreshMusicSummary();
+    }
+
+    function initOverviewRefresh() {
+        var tabs = document.querySelectorAll(".top-tab[data-v2-tab]");
+        Array.prototype.forEach.call(tabs, function (tab) {
+            tab.addEventListener("click", function () {
+                if (tab.getAttribute("data-v2-tab") !== "overview") return;
+                // v2.js 的点击处理器先写 body[data-v2-top-tab]；放到下一个宏任务，
+                // 不依赖监听器注册顺序，切回概览立即刷新一次。
+                window.setTimeout(refreshOverviewNow, 0);
+            });
         });
     }
 
     function init() {
         initTheme();
         initOverview();
+        initOverviewRefresh();
         refreshRuntime();
         refreshMusicSummary();
         window.setInterval(refreshRuntime, 15000);

@@ -67,8 +67,13 @@ def test_patch_never_rebuilds_inner_html():
 def test_patch_bails_out_when_structure_changes():
     """原来没有进度条、现在有了：必须交回整块重绘，否则进度条永远不出现。"""
     at = JS.index("function _haDetailPatchMedia(")
-    seg = JS[at:at + 700]
-    assert "if (dur > 0 && !seek) return false;" in seg, "结构变化时应返回 false 让上层重绘"
+    seg = JS[at:at + 1100]
+    assert "const wantSeek = dur > 0 && d.can_seek !== false;" in seg, \
+        "v3.0.4：进度条是否应显示必须同时看 dur 与 can_seek"
+    assert "if (wantSeek && !seek) return false;" in seg, \
+        "结构变化（该有进度条却没有）时应返回 false 让上层重绘"
+    assert "if (!wantSeek && seek) return false;" in seg, \
+        "can_seek 变 false 时必须返回 false 让上层整块重绘把旧进度条隐藏"
 
 
 def test_patch_skips_value_write_while_dragging():

@@ -350,7 +350,9 @@ class TestPersistToken:
         return srv
 
     @pytest.mark.asyncio
-    async def test_no_enabled_entry_rolls_back(self):
+    async def test_ws_disabled_entry_persists_and_zero_entries_roll_back(self):
+        """v3.0.4：当时 WS 关闭的条目也必须继承新令牌（重新开启不回退默认）；
+        真正没有任何条目可写时才回滚内存（D-F3 "持久化失败不得假成功" 的原意图）。"""
         global entries_updates
         entries_updates = []
         e = SimpleNamespace(entry_id="e1",
@@ -358,7 +360,14 @@ class TestPersistToken:
         srv = self._srv([e])
         srv._token = "new"
         await srv._persist_token("new", "old")
-        assert srv._token == "old", "零命中必须回滚（D-F3）"
+        assert srv._token == "new"
+        assert entries_updates and entries_updates[0][1][c.CONF_WS_GATEWAY_TOKEN] == "new"
+
+        entries_updates = []
+        srv2 = self._srv([])
+        srv2._token = "new"
+        await srv2._persist_token("new", "old")
+        assert srv2._token == "old", "没有任何条目可写时必须回滚（D-F3）"
         assert entries_updates == []
 
     @pytest.mark.asyncio

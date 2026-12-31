@@ -776,6 +776,44 @@ class HAClient:
             logger.debug("[HA] GET %s 失败: %s", path, e)
         return None
 
+    async def rest_get_status(self, path: str, timeout: float = 6.0,
+                              headers: dict | None = None) -> dict:
+        """带鉴权 GET 的状态保留版（配置流程轮询等需区分 404 与 HA 故障的场景）。
+
+        与 `rest_get` 的兼容契约不同：本方法恒返回结构化结果、永不抛：
+          {"ok": True, "status": 200, "data": <JSON>}
+          {"ok": False, "status": <HTTP 状态；传输失败为 None>, "error": "..."}
+        `error` 只用固定短文案，不携带请求头/令牌/内部异常文本。
+        headers 与 `rest_get` 同式：仅传入时交给 aiohttp，由 session 默认头
+        （如 Authorization）自动合并；不传时不注入空头。
+        """
+        if not self.ok or self._session is None:
+            return {"ok": False, "status": None, "error": "HA 通道未就绪"}
+        try:
+            kwargs = {"timeout": aiohttp.ClientTimeout(total=timeout)}
+            if headers:
+                kwargs["headers"] = headers
+            async with self._session.get(self._url(path), **kwargs) as r:
+                if r.status != 200:
+                    logger.debug("[HA] GET %s → HTTP %s", path, r.status)
+                    return {"ok": False, "status": r.status,
+                            "error": f"HA 返回 HTTP {r.status}"}
+                try:
+                    data = await r.json(content_type=None)
+                except asyncio.TimeoutError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    logger.debug("[HA] GET %s 响应不是有效 JSON: %s", path, e)
+                    return {"ok": False, "status": 200,
+                            "error": "HA 返回内容无法解析"}
+                return {"ok": True, "status": 200, "data": data}
+        except asyncio.TimeoutError:
+            logger.debug("[HA] GET %s 超时", path)
+            return {"ok": False, "status": None, "error": "HA 请求超时"}
+        except Exception as e:  # noqa: BLE001
+            logger.debug("[HA] GET %s 失败: %s", path, e)
+            return {"ok": False, "status": None, "error": "HA 连接失败"}
+
     async def rest_write(self, method: str, path: str, body: dict | None = None,
                          timeout: float = 8.0, headers: dict | None = None) -> dict:
         """带鉴权写通道（v1.0.34 场景/自动化页内操作：测试/改名/编辑）。

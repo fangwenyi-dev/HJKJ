@@ -13,6 +13,7 @@ from .const import (
     GLOBAL_MANUALLY_REMOVED_DEVICES,
     GLOBAL_IGNORED_GATEWAYS,
     DEVICE_SETPOINTS,
+    WS_GATEWAY_SHARED_TOKEN_KEY,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -171,6 +172,19 @@ async def load_persistent_data(hass: HomeAssistant) -> None:
         hass.data[DOMAIN][DEVICE_SETPOINTS] = sp
         _LOGGER.info("已加载设备参数设定值，共 %d 个设备", len(sp))
 
+    # v3.0.4（审计）：安装级共享 WS 令牌。旧文件没有此字段 = 尚未迁移；
+    # ws_gateway_wanted 仍会回退读第一个启用条目的 options，随后 ensure 会
+    # 把旧值迁移进来并落盘。空串是 D-1 合法的"不认证"形态，必须原样保留。
+    if 'ws_gateway_token' in data:
+        shared_token = data['ws_gateway_token']
+        if isinstance(shared_token, str):
+            hass.data[DOMAIN][WS_GATEWAY_SHARED_TOKEN_KEY] = shared_token
+        elif shared_token is not None:
+            _LOGGER.error(
+                "ws_gateway_token 字段类型非法（%s），已丢弃",
+                type(shared_token).__name__,
+            )
+
 
 async def save_persistent_data(hass: HomeAssistant) -> None:
     """保存设备映射和手动删除列表到持久化存储
@@ -245,8 +259,11 @@ async def _do_save(hass: HomeAssistant) -> None:
             'device_to_gateway_mapping': mapping_snapshot,
             'manually_removed_devices': removed_snapshot,
             'ignored_gateways': ignored_snapshot,
-            'device_setpoints': setpoints_snapshot
+            'device_setpoints': setpoints_snapshot,
         }
+        shared_token = hass.data[DOMAIN].get(WS_GATEWAY_SHARED_TOKEN_KEY)
+        if isinstance(shared_token, str):
+            data['ws_gateway_token'] = shared_token
 
         def _write_file():
             tmp_file = data_file + ".tmp"

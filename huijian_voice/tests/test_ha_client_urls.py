@@ -12,7 +12,9 @@ curl 实证所有 HA REST 都打在 /api/api/... → HA 404 {"message":"Not Foun
 """
 import asyncio
 
+import aiohttp
 import pytest
+from aiohttp import web
 
 from core import ha_client as hc_mod
 from core.ha_client import HAClient
@@ -177,3 +179,128 @@ def test_rest_helpers_forward_optional_headers_and_keep_defaults():
     s2 = _Session(200, {})
     asyncio.run(_client(SUP, s2).rest_get("/api/config"))
     assert "headers" not in s2.calls[0][2]
+
+
+def test_rest_get_status_real_aiohttp_preserves_status_and_merges_headers():
+    """真实 aiohttp：新方法保留 HTTP 状态/JSON；session 默认头与自定义头合并。"""
+    seen = []
+
+    async def _ok(request):
+        seen.append({k.lower(): v for k, v in request.headers.items()})
+        return web.json_response({"flow_id": "abc12345", "type": "form"})
+
+    async def _missing(request):
+        return web.json_response({"message": "Flow not found"}, status=404)
+
+    async def _error(request):
+        return web.Response(text="internal error", status=500)
+
+    async def _unauthorized(request):
+        return web.json_response({"message": "Unauthorized"}, status=401)
+
+    async def _forbidden(request):
+        return web.json_response({"message": "Forbidden"}, status=403)
+
+    async def _bad_json(request):
+        return web.Response(text="not-json", status=200)
+
+    async def _go():
+        app = web.Application()
+        app.router.add_get("/api/config/config_entries/flow/abc12345", _ok)
+        app.router.add_get("/api/config/config_entries/flow/miss12345", _missing)
+        app.router.add_get("/api/config/config_entries/flow/error12345", _error)
+        app.router.add_get("/api/config/config_entries/flow/unauth12345", _unauthorized)
+        app.router.add_get("/api/config/config_entries/flow/forbid12345", _forbidden)
+        app.router.add_get("/api/config/config_entries/flow/badjson12345", _bad_json)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            async with aiohttp.ClientSession(headers={
+                    "Authorization": "Bearer real-token",
+                    "Content-Type": "application/json"}) as session:
+                c = HAClient(session=session)
+                c.base = f"http://127.0.0.1:{port}"
+                custom = {"HA-Frontend-Base": "https://ha.example.com"}
+                ok = await c.rest_get_status(
+                    "/api/config/config_entries/flow/abc12345", headers=custom)
+                missing = await c.rest_get_status(
+                    "/api/config/config_entries/flow/miss12345")
+                error = await c.rest_get_status(
+                    "/api/config/config_entries/flow/error12345")
+                unauthorized = await c.rest_get_status(
+                    "/api/config/config_entries/flow/unauth12345")
+                forbidden = await c.rest_get_status(
+                    "/api/config/config_entries/flow/forbid12345")
+                bad_json = await c.rest_get_status(
+                    "/api/config/config_entries/flow/badjson12345")
+                legacy_ok = await c.rest_get(
+                    "/api/config/config_entries/flow/abc12345", headers=custom)
+                legacy_missing = await c.rest_get(
+                    "/api/config/config_entries/flow/miss12345")
+                return (ok, missing, error, unauthorized, forbidden, bad_json,
+                        legacy_ok, legacy_missing)
+        finally:
+            await runner.cleanup()
+
+    (ok, missing, error, unauthorized, forbidden, bad_json,
+     legacy_ok, legacy_missing) = asyncio.run(_go())
+    assert ok == {"ok": True, "status": 200,
+                  "data": {"flow_id": "abc12345", "type": "form"}}
+    assert missing["ok"] is False and missing["status"] == 404 and missing["error"]
+    assert error["ok"] is False and error["status"] == 500
+    assert unauthorized["ok"] is False and unauthorized["status"] == 401
+    assert forbidden["ok"] is False and forbidden["status"] == 403
+    assert bad_json["ok"] is False and bad_json["status"] == 200 and bad_json["error"]
+    # 兼容契约：rest_get 仍正常返 JSON、非 200 折叠 None
+    assert legacy_ok == {"flow_id": "abc12345", "type": "form"}
+    assert legacy_missing is None
+    # 新方法与旧方法都保持 session 默认头 + 单次请求头合并
+    assert len(seen) == 2
+    for headers in seen:
+        assert headers.get("authorization") == "Bearer real-token"
+        assert headers.get("content-type") == "application/json"
+        assert headers.get("ha-frontend-base") == "https://ha.example.com"
+
+
+def test_rest_get_status_timeout_and_connection_failure_have_no_status():
+    async def _slow(request):
+        await asyncio.sleep(0.25)
+        return web.json_response({"flow_id": "abc12345"})
+
+    async def _go():
+        app = web.Application()
+        app.router.add_get("/api/config/config_entries/flow/slow12345", _slow)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            async with aiohttp.ClientSession() as session:
+                c = HAClient(session=session)
+                c.base = f"http://127.0.0.1:{port}"
+                status = await c.rest_get_status(
+                    "/api/config/config_entries/flow/slow12345", timeout=0.05)
+                legacy = await c.rest_get(
+                    "/api/config/config_entries/flow/slow12345", timeout=0.05)
+                return status, legacy
+        finally:
+            await runner.cleanup()
+
+    timed, legacy_timed = asyncio.run(_go())
+    assert timed["ok"] is False and timed["status"] is None
+    assert "超时" in timed["error"]
+    assert legacy_timed is None
+
+    class _BoomSession:
+        def get(self, url, **kw):
+            raise aiohttp.ClientConnectionError("secret-token-should-not-leak")
+
+    failed = asyncio.run(_client(SUP, _BoomSession()).rest_get_status(
+        "/api/config/config_entries/flow/abc12345"))
+    assert failed["ok"] is False and failed["status"] is None
+    assert failed["error"]
+    assert "secret-token" not in failed["error"]

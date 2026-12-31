@@ -1898,7 +1898,9 @@ class Pipeline:
                          "music", ok=False, trace=["music:多房:端点重复"])
         replies = []
         for cmd in cmds:
-            replies.append(await self._music(cmd, text, origin))
+            # v1.7.26（后端审计）：子句不各自记账（否则一句话两房会在对话账本
+            # 里产生 2 条用户轮），合并完只记一次 user/assistant 对。
+            replies.append(await self._music(cmd, text, origin, remember=False))
         chunks = []
         for idx, reply in enumerate(replies):
             speech = reply.text
@@ -1910,11 +1912,12 @@ class Pipeline:
         trace = ["music:多房"] + [t for r in replies for t in (r.trace or [])]
         return Reply(speech, "music", all(r.ok for r in replies), trace)
 
-    async def _music(self, cmd: dict, text: str, origin: str) -> Reply:
+    async def _music(self, cmd: dict, text: str, origin: str,
+                     remember: bool = True) -> Reply:
         """音乐带执行（P1）：端点解析（区域定向→映射→默认+如实回退）、
         now_playing 查询（读端点态，缺曲目回退点歌记账）、play_media 虚拟
         路径拦闸、首音预期话术。永不抛（ha_client 已折叠）；失败话术保
-        「抱歉」前缀纪律。"""
+        「抱歉」前缀纪律。`remember=False` 供多房合并调用方统一记一次账。"""
         act = cmd["action"]
         if act == "now_playing":
             return await self._now_playing_say(cmd)
@@ -1951,7 +1954,8 @@ class Pipeline:
                 else await self._music_fail_say(entity, res)
         if note:
             speech = f"{speech}（{note}）"
-        self._remember_turn(origin, text, speech)
+        if remember:
+            self._remember_turn(origin, text, speech)
         tag = f"music:{act}" + (f":{cmd['area']}" if cmd.get("area") else "")
         return Reply(speech, "music", ok, [tag])
 

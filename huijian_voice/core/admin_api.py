@@ -94,12 +94,33 @@ async def _health(request):
         "tts_provider": str(s.get("tts.provider", "")),
         # 一级 NLU 是否在降级走 TextCNN：降级是对的，"降了级没人知道"才是缺陷
         "klar": klar_state,
-        "textcnn_ready": bool(getattr(ctx, "textcnn", None)),
+        "textcnn_ready": _textcnn_ready(ctx),
         "llm_enabled": bool(s.get("llm.enabled")),
         # 本地理解总开关（首页状态位数据源）：关掉后场景触发词/本地建・改・删/
         # 查询族/音乐带全停，必须一眼可见，不能静默降级
         "nlu_enabled": bool(s.get("nlu.enabled", True)),
     })
+
+
+_MISSING = object()
+
+
+def _textcnn_ready(ctx) -> bool:
+    """TextCNN 的真实可用态（v1.7.26 后端审计）。
+
+    旧实现只看对象存在性——对象在但模型未加载（`TextCNN.available=False`）时
+    健康面仍报 ready=true，首页把"本地理解已降级"错报成在线。真实判据是
+    `.available`；旧替身/旧构造无此属性时退回真值判断（兼容既有测试面）。"""
+    obj = getattr(ctx, "textcnn", None)
+    if obj is None:
+        return False
+    try:
+        avail = getattr(obj, "available", _MISSING)
+    except Exception:  # noqa: BLE001 观测面不得把健康页弄成 500
+        return False
+    if avail is _MISSING:
+        return bool(obj)
+    return bool(avail)
 
 
 def _addon_version() -> str:

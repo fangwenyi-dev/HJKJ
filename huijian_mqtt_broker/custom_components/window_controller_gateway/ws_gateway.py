@@ -72,6 +72,7 @@ from .const import (
     POSITION_CAPABLE_SN_PREFIXES,
     WS_GATEWAY_ONLINE_STALE_SECONDS,
     WS_GATEWAY_PATH,
+    WS_GATEWAY_SHARED_TOKEN_KEY,
     WS_MAX_CLIENTS,
     WS_MAX_FRAME_BYTES,
     WS_RECV_TIMEOUT_SECONDS,
@@ -1202,33 +1203,29 @@ class WsGatewayServer:
         return {"type": "set_token_ack", "ok": True, "msg": "token updated"}
 
     async def _persist_token(self, new_token: str, prev_token: str) -> bool:
-        """把新令牌写入主控 entry options。三种结局都保证"内存==持久化"：
+        """把新令牌写入全部 entry options 与安装级共享槽。三种结局都保证"内存==持久化"：
         ①写入/命中成功 → 回灌内存（A-MED3：本任务排队期间 ensure 热同步可能
         用旧 options 覆写内存，成功路径必须把内存夺回来）；
         ②抛异常 → 回滚内存（联审 F6 定案，固件 NVS 写失败同款语义）；
-        ③一个可写 enabled 条目都没命中 → 同样回滚（v1.6.19 D-F3：旧写法
-        循环空转正常结束不回滚，"小程序已存新令牌、HA 重启回退旧令牌"的
-        永久 401 漂移从这条路漏出去）。
+        ③没有任何条目可写 → 同样回滚（v1.6.19 D-F3：不能 ack 成功却
+        "小程序已存新令牌、HA 重启回退旧令牌"）。
 
-        v1.7.33（全量审计）：旧实现只写**第一个** enabled 条目即 break，
-        而 ws_gateway_wanted 的运行态取值同样只看第一个 enabled 条目——
-        删掉/禁用承载令牌的那个条目后，下一个条目的 options 仍是默认令牌，
-        重启静默回退、小程序侧永久 401（正是 docstring 自称已封堵的
-        "内存==持久化"之外的第四种结局）。改为写入**全部** enabled 条目。
+        v3.0.4（审计）：旧实现只写调用当时已存在且 WS-enabled 的条目，
+        后建条目/当时 WS 关闭的条目仍是 DEFAULT_WS_GATEWAY_TOKEN；删除或
+        禁用承载条目后 ws_gateway_wanted 会把下一个条目的公开默认令牌热同步
+        给运行服务器。现在：
+        - **全部条目**（含 disabled_by 与 WS 关闭的）都写入新令牌，这样任何
+          条目被重新启用/重新开启直连时都不会从默认值起步；
+        - 同时写入安装级共享槽（hass.data + persist.py 持久化文件），即使
+          承载条目被删除或所有条目暂时不可用，重启/新增条目也不会静默回退；
+        - 令牌改回公开默认时清掉共享槽（"未设置自定义令牌=公开默认"定案不变）。
 
         返回值：True=已持久化（内存已回灌新令牌）；False=失败并已回滚内存。
         """
         wrote = False
         try:
             for entry in self.hass.config_entries.async_entries(DOMAIN):
-                # 审计 2026-09-30 E-2 同族：被禁用的条目不是"有效配置"，把新令牌
-                # 写进它的 options 既不会被运行态采纳（ws_gateway_wanted 已跳过），
-                # 又会让"全部条目禁用"那一路误判成 wrote=True 而不回滚内存值。
-                if getattr(entry, "disabled_by", None):
-                    continue
                 options = dict(entry.options or {})
-                if not options.get(CONF_WS_GATEWAY_ENABLED, DEFAULT_WS_GATEWAY_ENABLED):
-                    continue
                 if options.get(CONF_WS_GATEWAY_TOKEN, DEFAULT_WS_GATEWAY_TOKEN) != new_token:
                     options[CONF_WS_GATEWAY_TOKEN] = new_token
                     self.hass.config_entries.async_update_entry(entry, options=options)
@@ -1240,10 +1237,19 @@ class WsGatewayServer:
                 self._token = prev_token
             return False
         if not wrote:
-            _LOGGER.error("WS 网关无任何 enabled 条目可持久化令牌，回滚内存值（防重启回退漂移）")
+            _LOGGER.error("WS 网关无任何条目可持久化令牌，回滚内存值（防重启回退漂移）")
             if self._token == new_token:
                 self._token = prev_token
             return False
+        # 安装级共享槽：这是"删除承载条目/全部条目暂不可用后新增条目"仍不
+        # 回退公开默认的最后一道持久化。写盘失败不回滚已写进 entries 的令牌
+        # （那份是 HA 自己持久化的主副本），只告警；重启后迁移会从 entries 恢复。
+        _set_shared_ws_token(self.hass, new_token)
+        try:
+            from .persist import save_persistent_data
+            await save_persistent_data(self.hass)
+        except Exception as e:  # noqa: BLE001 - 共享副本失败不推翻主副本成功
+            _LOGGER.warning("WS 网关共享令牌落盘失败（条目 options 已写入）: %s", e)
         # A-MED3 写后回灌：确保内存令牌与本任务落盘的 options 一致
         self._token = new_token
         return True
@@ -1496,9 +1502,172 @@ class WsGatewayServer:
 
 # ==================== 生命周期入口（__init__.py 调用） ====================
 
+def _get_shared_ws_token(hass: HomeAssistant) -> Optional[str]:
+    """读安装级共享令牌（hass.data[DOMAIN]）。区分"未设置"(None) 与
+    显式空串 ""（D-1 不认证合法形态）——只用 truthiness 判断会把空串
+    静默当成未设置并回退公开默认令牌。"""
+    try:
+        data = getattr(hass, "data", None)
+        if not isinstance(data, dict):
+            return None
+        domain_data = data.get(DOMAIN)
+        if not isinstance(domain_data, dict):
+            return None
+        token = domain_data.get(WS_GATEWAY_SHARED_TOKEN_KEY)
+    except Exception:  # noqa: BLE001 - 极早期/测试替身
+        return None
+    return token if isinstance(token, str) else None
+
+
+def _set_shared_ws_token(hass: HomeAssistant, token: str) -> None:
+    """写安装级共享令牌；改回公开默认=清除自定义（既有定案不变）。"""
+    try:
+        data = getattr(hass, "data", None)
+        if not isinstance(data, dict):
+            return
+        domain_data = data.setdefault(DOMAIN, {})
+        if not isinstance(domain_data, dict):
+            return
+        if not isinstance(token, str) or token == DEFAULT_WS_GATEWAY_TOKEN:
+            domain_data.pop(WS_GATEWAY_SHARED_TOKEN_KEY, None)
+        else:
+            domain_data[WS_GATEWAY_SHARED_TOKEN_KEY] = token
+    except Exception as e:  # noqa: BLE001 - 共享槽失败不阻断主持久化路径
+        _LOGGER.warning("WS 网关共享令牌写入内存失败: %s", e)
+
+
+def _runtime_ws_token(raw: Any) -> str:
+    """运行态令牌闸：非 str/字符集非法/过短/超长回退公开默认；空串保留。"""
+    if not isinstance(raw, str):
+        return DEFAULT_WS_GATEWAY_TOKEN
+    if raw == "":
+        return ""
+    if (not token_charset_ok(raw)
+            or len(raw) < WS_TOKEN_MIN_LEN
+            or len(raw) >= WS_TOKEN_MAX_LEN):
+        # v1.7.31（B-4，与 port 侧 BUG-7 同威胁模型补全）：子协议头按
+        # ",\s" 拆分候选——含空白/逗号的令牌是不可满足握手（对任何客户端
+        # 恒 401 永久自锁，0918 机制实锤），且会写进 101 响应头成非法
+        # HTTP 值；≥63 为固件判式上限。表单层与 set_token 层均已拦，
+        # Storage 手改/迁移残留不走表单 ⇒ 运行时同样回退默认+告警。
+        # 空串=不认证是 D-1 合法形态，不在回退之列。
+        # v1.7.33：补 < WS_TOKEN_MIN_LEN——短令牌（storage 手改/迁移残留
+        # 可写入 3 字符）在线枚举成本极低，破之即得物理开窗能力；表单层
+        # 早有下限判据，运行态此前漏判（判据分叉）。
+        _LOGGER.warning(
+            "WS 网关令牌含 RFC6455 子协议不安全字符或超长（不可满足握手"
+            "=全部客户端永久 401），已回退默认令牌——若小程序侧存有"
+            "自定义令牌，请两侧重新同步或修正 storage",
+        )
+        return DEFAULT_WS_GATEWAY_TOKEN
+    return raw
+
+
+def _valid_custom_ws_token(raw: Any) -> bool:
+    """是否是合法的**自定义**令牌（含显式空串；公开默认值不算自定义）。"""
+    if not isinstance(raw, str) or raw == DEFAULT_WS_GATEWAY_TOKEN:
+        return False
+    if raw == "":
+        return True
+    return (token_charset_ok(raw)
+            and WS_TOKEN_MIN_LEN <= len(raw) < WS_TOKEN_MAX_LEN)
+
+
+def _first_custom_ws_token(hass: HomeAssistant) -> Optional[str]:
+    """从现有条目里找可迁移的自定义令牌。
+
+    优先返回"已启用且 WS 开着"的第一个合法自定义值（与历史运行态口径
+    一致）；若启用条目全是默认值，再回退到 WS 关闭/被禁用条目里的合法
+    自定义值——旧实现曾在承载条目被禁用后把公开默认值热同步到服务器，
+    这里宁可沿用旧自定义值也不静默降级成公开令牌。
+    """
+    try:
+        entries = list(hass.config_entries.async_entries(DOMAIN))
+    except Exception:  # noqa: BLE001 - 测试替身/极早期
+        return None
+    fallback: Optional[str] = None
+    for entry in entries:
+        try:
+            options = entry.options or {}
+            raw = options.get(CONF_WS_GATEWAY_TOKEN, None)
+        except Exception:  # noqa: BLE001 - 单条目脏数据不影响其余
+            continue
+        if not _valid_custom_ws_token(raw):
+            continue
+        eligible = (not getattr(entry, "disabled_by", None)
+                    and options.get(CONF_WS_GATEWAY_ENABLED, DEFAULT_WS_GATEWAY_ENABLED))
+        if eligible:
+            return raw
+        if fallback is None:
+            fallback = raw
+    return fallback
+
+
+def ws_gateway_inherited_token(hass: HomeAssistant) -> Optional[str]:
+    """新建条目/选项页应继承的令牌；None=未设置自定义（用公开默认）。"""
+    shared = _get_shared_ws_token(hass)
+    if shared is not None and _valid_custom_ws_token(shared):
+        return shared
+    return _first_custom_ws_token(hass)
+
+
+async def async_store_ws_gateway_token(
+    hass: HomeAssistant, token: str, source_entry_id: Optional[str] = None
+) -> None:
+    """把用户设置的令牌同步为安装级共享值，并继承给其余全部条目。
+
+    由 OptionsFlow 调用（set_token 那条路径在 WsGatewayServer._persist_token
+    里同口径写入）。source_entry_id 是当前选项页条目——它由 HA 在
+    async_create_entry 后自己落盘，这里跳过以免重复更新触发额外 reload。
+    """
+    _set_shared_ws_token(hass, token)
+    try:
+        entries = list(hass.config_entries.async_entries(DOMAIN))
+    except Exception:  # noqa: BLE001
+        entries = []
+    for entry in entries:
+        try:
+            if (source_entry_id is not None
+                    and getattr(entry, "entry_id", None) == source_entry_id):
+                continue
+            options = dict(entry.options or {})
+            if options.get(CONF_WS_GATEWAY_TOKEN, DEFAULT_WS_GATEWAY_TOKEN) == token:
+                continue
+            options[CONF_WS_GATEWAY_TOKEN] = token
+            hass.config_entries.async_update_entry(entry, options=options)
+            _LOGGER.info("WS 网关令牌已继承到条目 %s", entry.entry_id)
+        except Exception as e:  # noqa: BLE001 - 单条目失败不影响其余继承
+            _LOGGER.warning("WS 网关令牌继承到条目失败: %s", e)
+    try:
+        from .persist import save_persistent_data
+        await save_persistent_data(hass)
+    except Exception as e:  # noqa: BLE001 - 共享副本失败不阻断选项保存
+        _LOGGER.warning("WS 网关共享令牌落盘失败（条目 options 已写入）: %s", e)
+
+
+async def _async_migrate_shared_ws_token(hass: HomeAssistant) -> None:
+    """旧版本升级迁移：共享槽缺席时，从现有条目 options 提取自定义令牌。"""
+    if _get_shared_ws_token(hass) is not None:
+        return
+    token = _first_custom_ws_token(hass)
+    if token is None:
+        return
+    _set_shared_ws_token(hass, token)
+    try:
+        from .persist import save_persistent_data
+        await save_persistent_data(hass)
+    except Exception as e:  # noqa: BLE001
+        _LOGGER.warning("WS 网关迁移令牌落盘失败（本会话仍用共享值）: %s", e)
+
+
 def ws_gateway_wanted(hass: HomeAssistant) -> Optional[Tuple[int, str]]:
     """聚合各 entry options：返回 (port, token)——取第一个未显式关闭
-    WS 的 entry 的配置（v1.6.16 默认开）；全部显式关闭/无 entry → None。"""
+    WS 的 entry 的配置（v1.6.16 默认开）；全部显式关闭/无 entry → None。
+
+    v3.0.4：令牌优先取安装级共享值（由 set_token/选项页写入并落盘），
+    只有共享值缺席（旧版本首启/测试直构 hass）才回退读该 entry 的
+    options——防止删除/禁用承载条目后下一个条目的默认令牌静默生效。
+    """
     for entry in hass.config_entries.async_entries(DOMAIN):
         # 审计 2026-09-30 E-2：禁用条目不算有效配置。这是本仓已经收过口的纪律
         # （utils.py:92 把它定为"单一真源"、mqtt_bootstrap.py:229/352/450/563、
@@ -1535,27 +1704,11 @@ def ws_gateway_wanted(hass: HomeAssistant) -> Optional[Tuple[int, str]]:
                 port, sorted(WS_RESERVED_PORTS), DEFAULT_WS_GATEWAY_PORT,
             )
             port = DEFAULT_WS_GATEWAY_PORT
-        token = options.get(CONF_WS_GATEWAY_TOKEN, DEFAULT_WS_GATEWAY_TOKEN)
-        if not isinstance(token, str):
-            token = DEFAULT_WS_GATEWAY_TOKEN
-        elif token and (not token_charset_ok(token)
-                        or len(token) < WS_TOKEN_MIN_LEN
-                        or len(token) >= WS_TOKEN_MAX_LEN):
-            # v1.7.31（B-4，与 port 侧 BUG-7 同威胁模型补全）：子协议头按
-            # ",\s" 拆分候选——含空白/逗号的令牌是不可满足握手（对任何客户端
-            # 恒 401 永久自锁，0918 机制实锤），且会写进 101 响应头成非法
-            # HTTP 值；≥63 为固件判式上限。表单层与 set_token 层均已拦，
-            # Storage 手改/迁移残留不走表单 ⇒ 运行时同样回退默认+告警。
-            # 空串=不认证是 D-1 合法形态，不在回退之列。
-            # v1.7.33：补 < WS_TOKEN_MIN_LEN——短令牌（storage 手改/迁移残留
-            # 可写入 3 字符）在线枚举成本极低，破之即得物理开窗能力；表单层
-            # 早有下限判据，运行态此前漏判（判据分叉）。
-            _LOGGER.warning(
-                "WS 网关令牌含 RFC6455 子协议不安全字符或超长（不可满足握手"
-                "=全部客户端永久 401），已回退默认令牌——若小程序侧存有"
-                "自定义令牌，请两侧重新同步或修正 storage",
-            )
-            token = DEFAULT_WS_GATEWAY_TOKEN
+        shared = _get_shared_ws_token(hass)
+        token = _runtime_ws_token(
+            shared if shared is not None
+            else options.get(CONF_WS_GATEWAY_TOKEN, DEFAULT_WS_GATEWAY_TOKEN)
+        )
         return port, token
     return None
 
@@ -1569,6 +1722,12 @@ async def async_ensure_ws_gateway(hass: HomeAssistant) -> None:
     if DOMAIN not in hass.data:
         return
     domain_data = hass.data[DOMAIN]
+    # v3.0.4：旧版本升级首启——把散在 entry.options 里的自定义令牌迁进
+    # 安装级共享槽并落盘，之后再删/禁用承载条目也不会回退公开默认。
+    try:
+        await _async_migrate_shared_ws_token(hass)
+    except Exception as e:  # noqa: BLE001 - 迁移失败不阻断监听生命周期
+        _LOGGER.warning("WS 网关共享令牌迁移异常: %s", e)
     current: Optional[WsGatewayServer] = domain_data.get(WS_GATEWAY_DATA_KEY)
     wanted = ws_gateway_wanted(hass)
 

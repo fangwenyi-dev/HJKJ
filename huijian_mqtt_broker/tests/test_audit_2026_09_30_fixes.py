@@ -1826,23 +1826,21 @@ def test_e2_explicitly_disabled_option_still_skipped():
         _hass_with([_ws_entry(enabled=False, port=9001, token="goodtoken1")])) is None
 
 
-def test_e2_token_persist_skips_disabled_entries():
-    """_persist_token 不得把新令牌写进被禁用条目（否则全禁用时误判写入成功、不回滚）。
-
-    本条只作**存在性**辅助钉（常数在场）；真正的判据是下面那条行为钉——
-    对抗复核实测：删掉行为、只留一行含 "disabled_by" 的赋值，本条照样绿。
-    """
-    # getattr(entry, "disabled_by", None) 里 "disabled_by" 是**常量**而非名字，
-    # 按 co_names 找会永远找不到（一条恒假的正向判据不如不写）。
-    consts = wsg.WsGatewayServer._persist_token.__code__.co_consts
-    assert "disabled_by" in consts, "令牌持久化未跳过禁用条目（E-2 同族）"
+def test_e2_token_persist_uses_installation_shared_slot():
+    """v3.0.4（审计）：令牌不再只散在 entry.options——持久化同时写安装级
+    共享槽（hass.data + persist.py 文件）。本辅助钉只确认共享槽契约在场；
+    真正的判据是下面那条行为钉。"""
+    assert c.WS_GATEWAY_SHARED_TOKEN_KEY == wsg.WS_GATEWAY_SHARED_TOKEN_KEY
+    assert "async_store_ws_gateway_token" in wsg.WsGatewayServer._persist_token.__code__.co_names \
+        or "_set_shared_ws_token" in wsg.WsGatewayServer._persist_token.__code__.co_names, \
+        "_persist_token 未写安装级共享槽"
 
 
 def test_e2_token_persist_skips_disabled_entries_by_behavior():
-    """行为钉（复核点名的"字符串常量在场、行为删光仍绿"）：真跑 _persist_token。
+    """v3.0.4 行为钉：真跑 _persist_token，禁用/关闭 WS 的条目也必须继承新令牌。
 
-    两臂：①禁用条目不得收到写入、启用条目照写；②全禁用 ⇒ 零命中必须回滚
-    内存令牌（否则 HA 重启回退旧令牌、小程序侧永久 401 漂移）。
+    两臂：①禁用条目与启用条目都收到写入（否则重新启用后是默认令牌）；
+    ②没有任何条目时才回滚内存令牌（"持久化失败不得假成功"的原意图保留）。
     """
     updates = []
 
@@ -1864,16 +1862,17 @@ def test_e2_token_persist_skips_disabled_entries_by_behavior():
     srv = wsg.WsGatewayServer(_hass([off, on]), port=9001, token="old")
     srv._token = "new"
     asyncio.run(srv._persist_token("new", "old"))
-    assert [eid for eid, _ in updates] == ["e-on"], \
-        "被禁用条目也被写进了新令牌（E-2 同族；全禁用时还会误判 wrote=True 不回滚）"
+    assert [eid for eid, _ in updates] == ["e-off", "e-on"], \
+        "v3.0.4：禁用条目也必须继承新令牌，否则重新启用会静默回退公开默认"
+    assert all(opts[c.CONF_WS_GATEWAY_TOKEN] == "new" for _, opts in updates)
     assert srv._token == "new"
 
     updates.clear()
-    srv2 = wsg.WsGatewayServer(_hass([_mk("e-off", "user")]), port=9001, token="old")
+    srv2 = wsg.WsGatewayServer(_hass([]), port=9001, token="old")
     srv2._token = "new"
     asyncio.run(srv2._persist_token("new", "old"))
     assert updates == [] and srv2._token == "old", \
-        "全部条目被禁用时未回滚内存令牌（重启回退漂移）"
+        "没有任何条目可持久化时仍未回滚内存令牌（重启回退漂移）"
 
 
 def test_e2_hub_option_skips_disabled_entries():
@@ -2033,7 +2032,9 @@ _E2_VALID_SITES = {
     ("mqtt_bootstrap.py", "_enabled_huijian_entry_count"): "healer 计数按生效条目",
     ("utils.py", "entry_state_for_sn"): "单一真源本身",
     ("ws_gateway.py", "ws_gateway_wanted"): "端口/令牌采纳——E-2 案发现场",
-    ("ws_gateway.py", "WsGatewayServer._persist_token"): "新令牌不得写进禁用条目",
+    ("ws_gateway.py", "_first_custom_ws_token"):
+        "v3.0.4 迁移：先取生效条目的自定义令牌，再回退到 WS 关闭/禁用条目里的"
+        "自定义值（只读 disabled_by 做优先级，不把禁用条目的端口/运行态配置当有效）",
     ("ws_gateway.py", "WsGatewayServer._expected_gateway_sns"):
         "v2.0.10 Q-08：reload 窗口的期望集只数启用且带 SN 的条目"
         "（v2.0.12 把计数/取 SN 拆开后，过滤点落在取 SN 这一层）",
@@ -2052,6 +2053,10 @@ _E2_EXISTENCE_SITES = {
     ("gateway.py", "_entry_still_configured"): "reload 让出点：条目还在不在列表",
     ("utils.py", "_watch_ear_promotion._check"): "已有条目则静默退出",
     ("ws_gateway.py", "WsGatewayServer._cmd_unbind"): "三态判定，滤了⇒假成功",
+    ("ws_gateway.py", "async_store_ws_gateway_token"):
+        "v3.0.4 令牌继承：全部条目（含禁用/关闭 WS）都写，不能按有效性过滤",
+    ("ws_gateway.py", "WsGatewayServer._persist_token"):
+        "v3.0.4 令牌持久化：全部条目（含禁用/关闭 WS）都写，防重新启用回退默认",
 }
 
 

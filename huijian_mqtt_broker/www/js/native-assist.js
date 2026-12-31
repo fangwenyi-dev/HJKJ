@@ -236,7 +236,15 @@
   function supported() {
     var top = window;
     try { top = window.top || window; } catch (error) { top = window; }
-    return !!findBridge() || (top !== window && !!findHaHost(top)) || isAndroid();
+    var topLevelIngress = false;
+    try {
+      // 顶层 Ingress（无 HA 父前端可调用）仍可退回 ?conversation=1 入口——
+      // openHaAssist() 已实现该兜底，supported() 漏判会让按钮永远 hidden。
+      topLevelIngress = top === window
+        && location.pathname.indexOf("/api/hassio_ingress/") === 0;
+    } catch (error) { topLevelIngress = false; }
+    return !!findBridge() || (top !== window && !!findHaHost(top)) || isAndroid()
+      || topLevelIngress;
   }
 
   function reveal(supportedNow) {

@@ -8,6 +8,7 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from aiohttp import web
 
 from core import media_players_api, music_assistant_api as ma
@@ -39,10 +40,14 @@ def test_music_endpoint_dropdown_only_lists_usable_ma_players() -> None:
         assert marker in html, marker
 
 
+_UNSET = object()
+
+
 class FakeHA:
     def __init__(self, *, entries=None, handlers=None, states=None,
                  platforms=None, flow_start=None, flow_advance=None,
-                 flow_get=None, flow_cancel=None):
+                 flow_get=None, flow_cancel=None,
+                 flow_status_result=_UNSET):
         self.entries = entries if entries is not None else []
         self.handlers = handlers if handlers is not None else ["music_assistant"]
         self._states = states or {}
@@ -51,6 +56,7 @@ class FakeHA:
         self.flow_advance = flow_advance
         self.flow_get = flow_get
         self.flow_cancel = flow_cancel
+        self.flow_status_result = flow_status_result
         self.calls = []
         self.headers = []
 
@@ -70,6 +76,19 @@ class FakeHA:
         if "/config_entries/flow/" in path:
             return self.flow_get
         return None
+
+    async def rest_get_status(self, path, timeout=6.0, headers=None):
+        self.calls.append(("GET", path))
+        self.headers.append(("GET", path, headers))
+        if path.endswith("/config_entries/entry"):
+            return {"ok": True, "status": 200, "data": self.entries}
+        if path.endswith("/flow_handlers"):
+            return {"ok": True, "status": 200, "data": self.handlers}
+        if "/config_entries/flow/" in path:
+            if self.flow_status_result is not _UNSET:
+                return self.flow_status_result
+            return {"ok": True, "status": 200, "data": self.flow_get}
+        return {"ok": False, "status": 404, "error": "HTTP 404"}
 
     async def rest_write(self, method, path, body=None, timeout=8.0, headers=None):
         self.calls.append((method, path, body))
@@ -291,6 +310,73 @@ def test_setup_flow_returns_external_step_and_cancel_deletes():
     assert cancel["ok"] is True
     delete = [c for c in ha.calls if c[0] == "DELETE"][0]
     assert delete[1] == "/api/config/config_entries/flow/abc12345"
+
+
+def test_setup_flow_404_is_flow_missing():
+    ha = FakeHA(flow_status_result={
+        "ok": False, "status": 404, "error": "HA 返回 HTTP 404"})
+    res = asyncio.run(ma.setup_flow(_ctx(ha), "abc12345"))
+    assert res["ok"] is False
+    assert res["code"] == "flow_missing"
+    assert res["error"] == "添加流程已结束或不存在"
+
+
+def test_setup_flow_200_dict_preserves_flow_payload():
+    flow = {
+        "flow_id": "abc12345", "type": "form", "step_id": "on_supervisor",
+        "handler": "music_assistant",
+        "data_schema": {"type": "boolean", "name": "use_app", "default": True},
+        "errors": {"base": "bad"},
+        "description_placeholders": {"url": "http://ha.example.com"},
+    }
+    ha = FakeHA(flow_status_result={"ok": True, "status": 200, "data": flow})
+    res = asyncio.run(ma.setup_flow(_ctx(ha), "abc12345"))
+    assert res == ma._flow_payload(flow)
+    assert res["ok"] is True
+    assert res["flow"]["flow_id"] == "abc12345"
+    assert res["flow"]["type"] == "form"
+    assert res["flow"]["step_id"] == "on_supervisor"
+    assert res["flow"]["data_schema"] == flow["data_schema"]
+    assert res["flow"]["errors"] == {"base": "bad"}
+    assert res["flow"]["description_placeholders"] == {"url": "http://ha.example.com"}
+
+
+def test_setup_flow_legacy_raw_flow_dict_still_normalizes():
+    flow = {"flow_id": "abc12345", "type": "progress", "step_id": "install_app"}
+    ha = FakeHA(flow_status_result=flow)
+    res = asyncio.run(ma.setup_flow(_ctx(ha), "abc12345"))
+    assert res == ma._flow_payload(flow)
+    assert res["ok"] is True and res["flow"]["step_id"] == "install_app"
+
+
+@pytest.mark.parametrize("result", [
+    {"ok": False, "status": None, "error": "HA 请求超时"},
+    None,
+    {"ok": False, "status": 500, "error": "HA 返回 HTTP 500"},
+    {"ok": False, "status": 401, "error": "HA 返回 HTTP 401"},
+    {"ok": False, "status": 403, "error": "HA 返回 HTTP 403"},
+    {"ok": False, "status": 200, "error": "HA 返回内容无法解析"},
+    {"ok": True, "status": 200, "data": ["not", "a", "dict"]},
+    {"ok": True, "status": 200, "data": None},
+])
+def test_setup_flow_unavailable_or_unknown_never_clears_flow(result):
+    ha = FakeHA(flow_status_result=result)
+    res = asyncio.run(ma.setup_flow(_ctx(ha), "abc12345"))
+    assert res["ok"] is False
+    assert res["code"] == "ha_unavailable"
+    assert res["retryable"] is True
+    assert res["error"]
+    assert "flow_missing" not in str(res)
+
+
+def test_setup_flow_does_not_leak_internal_error_text():
+    ha = FakeHA(flow_status_result={
+        "ok": False, "status": None,
+        "error": "Bearer test-token boom traceback internal"})
+    res = asyncio.run(ma.setup_flow(_ctx(ha), "abc12345"))
+    assert res["code"] == "ha_unavailable"
+    assert "test-token" not in str(res)
+    assert "traceback" not in str(res).lower()
 
 
 def test_abort_reason_maps_to_chinese():

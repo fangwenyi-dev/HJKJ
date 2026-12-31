@@ -64,6 +64,9 @@ html[data-theme="dark"] {
     --sea-green: #56d9b8;
     --sea-amber: #ffcf87;
     --sea-coral: #ff9d86;
+    /* 音乐页状态文案（原内联色 #fca5a5 / #e6a23c）：深色保持当前观感。 */
+    --sea-ma-error: #fca5a5;
+    --sea-ma-warn: #e6a23c;
     --sea-blue: #4cc9ff;
     --sea-green-bg: rgba(86, 217, 184, .12);
     --sea-amber-bg: rgba(255, 190, 95, .11);
@@ -134,6 +137,10 @@ html[data-theme="light"] {
     --sea-green: #0d8c7c;
     --sea-amber: #a5671c;
     --sea-coral: #b24a3b;
+    /* 晨光卡片（最深处 #e2f1fc）上 ≥4.5:1：error 4.63、warn 5.08。
+       不直接复用 --sea-amber（#a5671c 在卡片实底 #f5fafe 上仅 4.39）。 */
+    --sea-ma-error: #b24a3b;
+    --sea-ma-warn: #93561a;
     --sea-blue: #0b6fa8;
     --sea-green-bg: rgba(13, 140, 124, .09);
     --sea-amber-bg: rgba(165, 103, 28, .10);
@@ -890,7 +897,6 @@ input[type="checkbox"] { accent-color: var(--sea-accent); width: auto; }
 input[type="file"] { color: var(--sea-text2); }
 #sttEnvHint, #ttsEnvHint, #unloadEnvHint { color: var(--sea-amber) !important; }
 #nluOffWarn { color: var(--sea-coral) !important; }
-#maStatusBody .hint[style] { color: var(--sea-coral) !important; }
 
 table { width: 100%; border-collapse: collapse; color: var(--sea-text); }
 th, td { border-bottom: 1px solid var(--sea-line); }
@@ -996,6 +1002,9 @@ html[data-theme="light"] .v2-engine-save { background: rgba(245, 250, 254, .97);
 .ma-steps b { color: var(--sea-ink); }
 .ma-steps code { color: var(--sea-accent); }
 .ma-player { border-top-color: var(--sea-line); }
+/* 音乐页错误/警告文案：走主题变量，浅色卡片上保持 ≥4.5:1，不再用内联固定浅红/橙。 */
+.ma-error { color: var(--sea-ma-error); }
+.ma-warn { color: var(--sea-ma-warn); }
 .ma-player-name { color: var(--sea-ink); }
 .ma-player-meta { color: var(--sea-muted); }
 .ma-spinner { border-color: var(--sea-line); border-top-color: var(--sea-accent); }
@@ -1294,7 +1303,9 @@ html[data-theme="light"] .v2-engine-save { background: rgba(245, 250, 254, .97);
     #modelTable td { display: block; min-width: 0; padding: 0; border: 0; }
     #modelTable td:nth-child(1) { grid-column: 1; grid-row: 1; }
     #modelTable td:nth-child(2) { grid-column: 2; grid-row: 1; justify-self: end; }
-    #modelTable td:nth-child(3) { grid-column: 1 / -1; grid-row: 2; }
+    /* v1.7.27：td3 原先跨 1/-1 占满第 2 行，与 td4（第 2 列第 2 行）重叠；
+       改为 td3 仅占第 1 列、td4 留在第 2 列——进度/详情可换行，按钮不被压。 */
+    #modelTable td:nth-child(3) { grid-column: 1; grid-row: 2; }
     #modelTable td:nth-child(4) { grid-column: 2; grid-row: 2; justify-self: end; }
     #modelTable td:nth-child(4):empty { display: none; }
 }

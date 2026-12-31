@@ -59,10 +59,10 @@ def test_light_group_gap_and_square_tile_constraint():
         "方格卡必须放弃 min-height:120px，否则三列网格里的灯卡会溢出并挤掉列间距"
 
 
-def test_release_version_is_3_0_2():
-    # 用户裁定：2.12.0 之后进入 3.0.0，随后按三段 0–9 序列递增到 3.0.2
+def test_release_version_is_3_0_5():
+    # 用户裁定：2.12.0 之后进入 3.0.0，随后按三段 0–9 序列递增
     config = (ROOT / "config.yaml").read_text(encoding="utf-8")
-    assert 'version: "3.0.4"' in config
+    assert 'version: "3.0.5"' in config
     assert 'version: "3.0.1"' not in config
     assert 'version: "3.0.0"' not in config
     assert 'version: "2.12.0"' not in config

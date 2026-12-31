@@ -435,7 +435,7 @@
 .ha-group { margin-bottom: 18px; }
 .ha-group-head { display: flex; align-items: baseline; gap: 7px; padding: 0 2px 8px; }
 .ha-group-name { font-size: 13px; font-weight: 600; color: var(--text-secondary); letter-spacing: .01em; }
-.ha-group-count { font-size: 12px; color: var(--text-muted); }
+.ha-group-count { font-size: 12px; color: var(--sea-muted); }
 .ha-group-body {
     display: grid; grid-auto-flow: dense; gap: 12px;
     /* 方格卡小（168px 起），旧卡（开关/门锁等）也能落在同一格宽里；
@@ -476,7 +476,7 @@
     font-size: 15px; font-weight: 600; color: var(--text-primary);
     font-variant-numeric: tabular-nums; white-space: nowrap;
 }
-.ha-sensor-chip .sc-val i { font-size: 10.5px; color: var(--text-muted); font-style: normal; margin-left: 1px; }
+.ha-sensor-chip .sc-val i { font-size: 10.5px; color: var(--sea-muted); font-style: normal; margin-left: 1px; }
 
 .device-item.ha-tile {
     position: relative; aspect-ratio: 1 / 1; padding: 12px;
@@ -547,7 +547,7 @@
     font-size: 11px; color: var(--text-secondary); min-width: 0; margin-top: 1px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.hmr-track i { color: var(--text-muted); font-style: normal; }
+.hmr-track i { color: var(--sea-muted); font-style: normal; }
 /* 媒体卡自 v2.7.4 起不显示音量/静音区：静音时在曲目行最左侧给出明确标记，
    否则点播放只会得到"已发送"而没有声音，用户无从判断。 */
 .hmr-track i.hmr-mute-tag {
@@ -570,7 +570,7 @@
     border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px rgba(249, 115, 22, .28);
 }
 .hmr-time {
-    font-size: 10px; color: var(--text-muted); flex: 0 0 auto; white-space: nowrap;
+    font-size: 10px; color: var(--sea-muted); flex: 0 0 auto; white-space: nowrap;
     font-variant-numeric: tabular-nums;
 }
 .hmr-ctl { display: flex; align-items: center; gap: 7px; flex: 0 0 auto; }
@@ -587,7 +587,7 @@
 }
 .hmr-vol { display: flex; align-items: center; gap: 6px; flex: 0 1 128px; min-width: 96px; }
 .hmr-slider { height: 20px; flex: 1; min-width: 0; }
-.hmr-vol .media-vol-num { font-size: 9.5px; color: var(--text-muted); width: 16px; text-align: right; flex: 0 0 auto; }
+.hmr-vol .media-vol-num { font-size: 9.5px; color: var(--sea-muted); width: 16px; text-align: right; flex: 0 0 auto; }
 /* 窄屏（≤860）：名称列收窄，进度条保底 160px，时间先让位——拖动要靠条够宽 */
 @media (max-width: 860px) {
     .device-item.ha-media-row {

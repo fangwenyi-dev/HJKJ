@@ -19,7 +19,7 @@
  *   - 动态文本一律走 textContent，不拼 HTML；图标是本地内联 SVG。
  *   - 原始音频与文本只在内存中，不写入 localStorage；会话 id 只在内存中。
  *
- * 版本：1.7.26
+ * 版本：1.7.27
  */
 (function () {
   'use strict';
@@ -1557,6 +1557,10 @@
       closeAudioContext(req);
       return;
     }
+    // v1.7.27：先挂到 req 上再创建音频节点——createMediaStreamSource/createScriptProcessor/
+    // createGain 任一步抛错时，catch 的 cleanupVoiceRequest(stopTracks:true) 才释放得到
+    // 已取得的麦克风（此前 req.stream 在创建节点之后才赋值，失败路径泄漏麦克风轨道）。
+    req.stream = stream;
     try {
       const tracks = stream && typeof stream.getAudioTracks === 'function' ? stream.getAudioTracks() : [];
       const liveTracks = tracks.filter(function (track) { return track.readyState !== 'ended'; });
@@ -1578,7 +1582,6 @@
       const gain = ctx.createGain();
       gain.gain.value = 0;
 
-      req.stream = stream;
       req.sourceNode = source;
       req.processor = processor;
       req.gain = gain;

@@ -139,6 +139,25 @@ def _url_hosts(urls: list) -> list:
     return out
 
 
+def _url_log_safe(url) -> str:
+    """日志用 URL 安全摘要：只留 scheme://host（v1.7.26 后端审计）。
+
+    旧日志用 `url.split("?")[0]` 只去 query，userinfo（`https://user:pass@host`）
+    与 path 里的一次性 token 会原样落日志。这里丢弃 userinfo/path/query/fragment
+    （连端口也不记），与 `_url_hosts` 同口径，永不抛。"""
+    try:
+        p = urlsplit(str(url))
+        host = p.hostname or ""
+        scheme = p.scheme
+    except (TypeError, ValueError):
+        return "?"
+    if scheme not in ("http", "https") or not host:
+        return "?"
+    if ":" in host:                          # IPv6 字面量
+        host = f"[{host}]"
+    return _clip(f"{scheme}://{host}")
+
+
 def vkey(v: str) -> tuple:
     """版本比较键（非 x.y.z 一律最小，比较永不炸）。"""
     m = _VERSION_RE.search(v or "")
@@ -457,7 +476,7 @@ class FirmwareStore:
             for url in urls:
                 tmp = dest.with_name(dest.name + f".part.{secrets.token_hex(4)}")
                 try:
-                    logger.info("[固件] 下载 v%s ← %s", version, _clip(url.split("?")[0]))
+                    logger.info("[固件] 下载 v%s ← %s", version, _url_log_safe(url))
                     req = urllib.request.Request(url, headers={"User-Agent": "huijian-voice/1.0"})
                     deadline = time.monotonic() + _DL_TIMEOUT_S
                     total = 0
@@ -508,7 +527,7 @@ class FirmwareStore:
                                 return True, f"已落盘（索引待重建：{ie2}）"
                     return True, "ok"
                 except Exception as e:  # noqa: BLE001 多源换源继续
-                    logger.warning("[固件] 源失败 %s: %s", _clip(url.split("?")[0]), e)
+                    logger.warning("[固件] 源失败 %s: %s", _url_log_safe(url), e)
                 finally:
                     tmp.unlink(missing_ok=True)
             return False, "所有源失败或校验不符"

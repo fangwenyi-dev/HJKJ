@@ -78,10 +78,30 @@
     var settingsLoaded = false;
     var settingsSnapshot = null;
 
+    function settingsReady() {
+        return !!(settingsLoaded && settingsSnapshot);
+    }
+
+    // 初始禁用保存按钮，只有设置快照真正加载成功（settingsLoaded && settingsSnapshot）
+    // 后才启用；保存失败/被 W-2 守卫丢弃时保持禁用，切页重进会重新 loadSettingsOnce。
+    function syncSaveButtonsReady() {
+        if (typeof document === "undefined" || !document.getElementById) return;
+        var ready = settingsReady();
+        ["saveBtn", "saveMusicBtn"].forEach(function (id) {
+            var btn = document.getElementById(id);
+            if (!btn) return;
+            if (!ready) { btn.disabled = true; return; }
+            // 正在提交（aria-busy）时不得被就绪同步提前解锁。
+            if (btn.getAttribute && btn.getAttribute("aria-busy") === "true") return;
+            btn.disabled = false;
+        });
+    }
+
     function rememberSettings(settings) {
         if (settings && typeof settings === "object") {
             settingsLoaded = true;
             settingsSnapshot = settings;
+            syncSaveButtonsReady();
         }
         return settings;
     }
@@ -113,6 +133,9 @@
         });
         // 重复点击当前页签：只保持选中，不重载设置/模型/场景（旧形态会静默清空未保存编辑）。
         if (alreadyActive) return;
+        if (name !== "models" && typeof window.stopModelAutoRefresh === "function") {
+            window.stopModelAutoRefresh();
+        }
         if (name === "overview") {
             if (typeof window.refreshStatus === "function") window.refreshStatus();
         } else if (name === "models") {
@@ -294,6 +317,17 @@
     // 供 index.html 的 loadSettings 查询：自动保存/管理页保存在途时不得用旧 GET 快照覆盖。
     window.v2SettingsBusy = function () {
         return manager.autosavePending > 0 || manager.busy;
+    };
+
+    // 设置面板保存按钮（#saveBtn / #saveMusicBtn）与音乐设置的统一就绪判据。
+    window.v2SettingsReady = function () {
+        return settingsReady();
+    };
+
+    // index.html 的 loadSettings 成功应用后同步一份快照：除 v2 页签外，旧入口直接
+    // 调 loadSettings 时也要解锁保存按钮，并保持 settingsLoaded/settingsSnapshot 一致。
+    window.v2OnSettingsLoaded = function (settings) {
+        return rememberSettings(settings);
     };
 
     // W-2：只读设置版本访问器。loadSettings 在请求起点捕获它，慢 GET 返回时
@@ -932,7 +966,8 @@
         setBusy(true);
         var controller = new AbortController();
         manager.testController = controller;
-        var timer = setTimeout(function () { controller.abort(); }, 35000);
+        // 后端连接探测自身超时 65s：前端定时器必须更长，避免慢本地模型被误报超时。
+        var timer = setTimeout(function () { controller.abort(); }, 75000);
         try {
             var data = await fetchJson("/api/llm/probe", {
                 method: "POST",
@@ -1200,6 +1235,13 @@
                 var desired = !!input.checked;
                 var key = spec[1];
                 var label = spec[2];
+                // 初始设置尚未加载完成时，DOM 里是空默认值：不能把这次勾选当用户修改写回。
+                if (typeof window !== "undefined" && typeof window.v2SettingsReady === "function"
+                        && !window.v2SettingsReady()) {
+                    input.checked = !desired;
+                    toast("设置尚未加载完成，暂不能自动保存：" + label);
+                    return;
+                }
                 input.disabled = true;
                 manager.autosavePending += 1;   // 在途期间禁止设置重载覆盖这个复选框
                 bumpSettingsRev();

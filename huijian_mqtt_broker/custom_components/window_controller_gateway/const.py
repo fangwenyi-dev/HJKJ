@@ -229,6 +229,11 @@ WS_RESERVED_PORTS: Final = frozenset(
     {MQTT_PORT, INGRESS_PORT, 10999, 11000, 11001, 11002, 8123, 1883}
 )
 DEFAULT_WS_GATEWAY_TOKEN: Final = "hIZ56jhQ-wzA3ENiP2xGzo55PXsewUWM"
+# v3.0.4（审计）：安装级共享 WS 令牌在 hass.data[DOMAIN] 里的键。
+# 令牌不能只散在各 entry.options 里——后建条目/当时关闭 WS 的条目仍是默认值，
+# 删除或禁用承载条目后 ws_gateway_wanted 会把公开默认值热同步给运行服务器。
+# 共享值同时落盘到 persist.py 的持久化文件，与各条目 options 双向迁移。
+WS_GATEWAY_SHARED_TOKEN_KEY: Final = "ws_gateway_shared_token"
 
 # 交叉引用锚（v1.6.21）：run.sh 的 mqtt_password_is_default 判定与
 # config.yaml schema 的 password default 都写死 "huijian2022" 字符串——

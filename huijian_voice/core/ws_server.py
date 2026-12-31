@@ -46,6 +46,9 @@ class AppContext:
     started_at: float = 0.0
     sessions: set = field(default_factory=set)
     host: str = ""
+    # v1.7.26（后端审计）：握手中的原子预留令牌（见 `_ws_handler`）。与 sessions
+    # 分开存，避免把占位符混进会话集合被下游当真实会话使用；上限判定按两者之和。
+    _ws_pending: set = field(default_factory=set)
 
 
 def make_ws_app(ctx: AppContext) -> web.Application:
@@ -89,6 +92,18 @@ def _auth_fail(request: web.Request, why: str) -> web.Response:
     return web.json_response({"message": why}, status=401)
 
 
+def _pending_slots(ctx) -> set:
+    """取本 ctx 的握手预留集合（旧替身缺字段时就地补一个，永不抛）。"""
+    pending = getattr(ctx, "_ws_pending", None)
+    if not isinstance(pending, set):
+        pending = set()
+        try:
+            ctx._ws_pending = pending
+        except Exception:  # noqa: BLE001 极端不可写替身：仍返回集合不炸握手
+            pass
+    return pending
+
+
 async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
     ctx = request.app[CTX_KEY]
     channel = request.match_info.get("channel", "")
@@ -110,51 +125,65 @@ async def _ws_handler(request: web.Request) -> web.WebSocketResponse:
     # 180s 空闲监控（ws_transport ⑨⑩已闭环）。无上限的 sessions 集是事件
     # 循环卡死场景的放大器（泄漏会话无读超时、永不走 finally）——设硬闸
     # 并点名拒绝，泄漏堆不满也看得见。
-    if len(ctx.sessions) >= _MAX_SESSIONS:
-        logger.warning("[WS] 会话数 %d 已达上限 %d，拒绝 %s 通道新连接（疑似泄漏/风暴）",
-                       len(ctx.sessions), _MAX_SESSIONS, channel)
+    pending = _pending_slots(ctx)
+    in_use = len(ctx.sessions) + len(pending)
+    if in_use >= _MAX_SESSIONS:
+        logger.warning("[WS] 会话数 %d（在线 %d + 握手预留 %d）已达上限 %d，"
+                       "拒绝 %s 通道新连接（疑似泄漏/风暴）",
+                       in_use, len(ctx.sessions), len(pending), _MAX_SESSIONS, channel)
         return web.json_response({"message": "too many sessions"}, status=503)
 
-    ws = web.WebSocketResponse(heartbeat=None, max_msg_size=1 << 16, compress=False)
-    await ws.prepare(request)
-    session = cls(ws, ctx)
-    session.device_hint = request.remote or ""
-    ctx.sessions.add(session)
-    logger.info("[WS] %s 通道接入 %s（在线 %d 会话）", channel, session.device_hint, len(ctx.sessions))
-    if channel == "tts":
-        # v1.0.48（P5）：音色指纹随建连欢迎下发——集成在加载项保存后重连等
-        # 场景也必须取到当前值（web 保存侧另有在线推送）。旧集成把此消息按
-        # unknown message 仅 INFO 一条、不break，向后兼容无副作用。
-        # fail-open：指纹只是缓存键轮换增强，任何异常不得杀掉播报主链。
-        try:
-            await session.send_json({"type": "settings",
-                                     "voice_fp": ctx.tts.voice_fingerprint(),
-                                     # v1.0.88：同处申报协议代次——集成见 >=2 才启用
-                                     # 下行流标识（detect 带 rid + 未同步即丢）。旧集成
-                                     # 未知键忽略，本帧从不进业务帧流，零暴露。
-                                     "tts_proto": const.TTS_PROTO_VERSION})
-        except Exception:
-            logger.exception("[WS] tts 欢迎指纹发送失败（不影响播报）")
-    elif channel == "stt":
-        # v1.0.92：STT 轮次身份协商——建连欢迎帧申报 stt_proto，集成见 >=2 才
-        # 在 listen start/stop 携带 rid（服务端回显进回执）。settings 帧从不进
-        # 业务帧流（客户端基类旁路），旧集成零暴露；发不出也不影响识别主链。
-        try:
-            await session.send_json({"type": "settings",
-                                     "stt_proto": const.STT_PROTO_VERSION})
-        except Exception:
-            logger.exception("[WS] stt 协议欢迎发送失败（不影响识别）")
-    elif channel == "llm":
-        # V-2（2026-12-19 审计）：LLM 轮次身份协商（与 tts/stt 同族）。集成见
-        # llm_proto>=2 才在 listen detect 携带 rid，并在消费端据此丢弃上一轮
-        # 迟到帧；旧集成把 settings 帧当控制面旁路（ws_transport 既有路径）、
-        # 零暴露，旧加载项不发此帧 → 新集成 fail-open 旧语义。
-        try:
-            await session.send_json({"type": "settings",
-                                     "llm_proto": const.LLM_PROTO_VERSION})
-        except Exception:
-            logger.exception("[WS] llm 协议欢迎发送失败（不影响对话）")
+    # v1.7.26（后端审计）：旧形在 `await ws.prepare` 之前只查 len(sessions)、在
+    # prepare 之后才 add——并发握手的全部请求会在 prepare 挂起期间同时通过检查，
+    # 恢复后一起 add 穿透 64 上限。现改为同步段内「检查+占预留令牌」不可分割，
+    # await 期间预留计入上限；prepare/构造/取消任何失败都由 finally 回滚令牌。
+    token = object()
+    pending.add(token)
     try:
+        ws = web.WebSocketResponse(heartbeat=None, max_msg_size=1 << 16, compress=False)
+        await ws.prepare(request)
+        session = cls(ws, ctx)
+        session.device_hint = request.remote or ""
+        ctx.sessions.add(session)
+    finally:
+        pending.discard(token)
+    logger.info("[WS] %s 通道接入 %s（在线 %d 会话）", channel, session.device_hint, len(ctx.sessions))
+    # v1.7.26：欢迎帧并入 try/finally——旧形只在 async for 外收口，若在欢迎帧
+    # await 处被取消（客户端半途断开），session 会留在 ctx.sessions 成为泄漏。
+    try:
+        if channel == "tts":
+            # v1.0.48（P5）：音色指纹随建连欢迎下发——集成在加载项保存后重连等
+            # 场景也必须取到当前值（web 保存侧另有在线推送）。旧集成把此消息按
+            # unknown message 仅 INFO 一条、不break，向后兼容无副作用。
+            # fail-open：指纹只是缓存键轮换增强，任何异常不得杀掉播报主链。
+            try:
+                await session.send_json({"type": "settings",
+                                         "voice_fp": ctx.tts.voice_fingerprint(),
+                                         # v1.0.88：同处申报协议代次——集成见 >=2 才启用
+                                         # 下行流标识（detect 带 rid + 未同步即丢）。旧集成
+                                         # 未知键忽略，本帧从不进业务帧流，零暴露。
+                                         "tts_proto": const.TTS_PROTO_VERSION})
+            except Exception:
+                logger.exception("[WS] tts 欢迎指纹发送失败（不影响播报）")
+        elif channel == "stt":
+            # v1.0.92：STT 轮次身份协商——建连欢迎帧申报 stt_proto，集成见 >=2 才
+            # 在 listen start/stop 携带 rid（服务端回显进回执）。settings 帧从不进
+            # 业务帧流（客户端基类旁路），旧集成零暴露；发不出也不影响识别主链。
+            try:
+                await session.send_json({"type": "settings",
+                                         "stt_proto": const.STT_PROTO_VERSION})
+            except Exception:
+                logger.exception("[WS] stt 协议欢迎发送失败（不影响识别）")
+        elif channel == "llm":
+            # V-2（2026-12-19 审计）：LLM 轮次身份协商（与 tts/stt 同族）。集成见
+            # llm_proto>=2 才在 listen detect 携带 rid，并在消费端据此丢弃上一轮
+            # 迟到帧；旧集成把 settings 帧当控制面旁路（ws_transport 既有路径）、
+            # 零暴露，旧加载项不发此帧 → 新集成 fail-open 旧语义。
+            try:
+                await session.send_json({"type": "settings",
+                                         "llm_proto": const.LLM_PROTO_VERSION})
+            except Exception:
+                logger.exception("[WS] llm 协议欢迎发送失败（不影响对话）")
         async for msg in ws:
             if msg.type == web.WSMsgType.TEXT:
                 try:

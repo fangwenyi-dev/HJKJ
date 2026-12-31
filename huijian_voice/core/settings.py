@@ -159,11 +159,26 @@ _LLM_PROFILE_DEFAULTS = {
 _LLM_MAX_PROFILES = 12
 
 
-def _deep_merge(base: dict, override: dict) -> dict:
+# v1.7.26（后端审计）：这三条是「整对象」用户数据 dict——Web 提交的是完整剩余集合
+# （删一个键=提交去掉该键后的对象，删光=提交 {}）。若仍走深合并，被删的旧键会保留，
+# 用户永远删不掉。其余 dict（stt.cloud / tts.cloud / llm.* / thresholds_override…）
+# 仍保持深合并（部分更新约定不变）。
+_WHOLE_OBJECT_REPLACE_PATHS = frozenset({
+    "music.area_entities",
+    "nlu.corrections_extra",
+    "spatial.satellite_areas",
+})
+
+
+def _deep_merge(base: dict, override: dict,
+                replace_paths: frozenset = frozenset(), _prefix: str = "") -> dict:
     out = copy.deepcopy(base)
     for k, v in (override or {}).items():
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k] = _deep_merge(out[k], v)
+        path = f"{_prefix}{k}"
+        if path in replace_paths and isinstance(v, dict):
+            out[k] = copy.deepcopy(v)          # 整对象替换（含空 {}）
+        elif isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v, replace_paths, path + ".")
         else:
             out[k] = v
     return out
@@ -576,6 +591,17 @@ class Settings:
                 logger.error("[配置] 丢弃非 dict 脏节点写入（保护既有凭据）: %s",
                              ", ".join(f"{k}({type(patch[k]).__name__})" for k in dirty))
                 patch = {k: v for k, v in patch.items() if k not in dirty}
+            # v1.7.26（后端审计）：Supervisor options 的 env 覆盖只作用于运行期，
+            # masked() 会展示运行期值。Web 若把展示值（如 42）原样回传，旧实现把它
+            # 当成基础值落盘——撤掉 env 后仍读出 42，UI 设置被静默污染。这些覆盖
+            # 路径的写入在后端防御性丢弃（前端也会配合省略）；其余子键照常保存。
+            dropped_env = []
+            for dotted in sorted(self._env_overrides or {}):
+                if self._drop_patch_path(patch, dotted):
+                    dropped_env.append(dotted)
+            if dropped_env:
+                logger.warning("[配置] 丢弃 env 覆盖路径的写入（运行期值不落盘）: %s",
+                               ", ".join(dropped_env))
             self._scrub_masked(patch)
             self._drop_nonfinite(patch)
             # v1.7.9：profiles 是列表，先校验形状（非 list 的脏值不得把整表冲成空）；
@@ -613,7 +639,7 @@ class Settings:
             # 替换 self._data 再写盘：磁盘满/只读/权限失败时 REST 返回 500 而内存
             # 已是新配置（listeners 未通知），热路径读到未保存值、重启后回退。
             old_data = self._data
-            self._data = _deep_merge(self._data, patch)
+            self._data = _deep_merge(self._data, patch, _WHOLE_OBJECT_REPLACE_PATHS)
             try:
                 self._repair_nodes()      # v1.0.40：patch 也可能把节点写成非 dict
                 if (isinstance(llm_patch, dict)
@@ -632,6 +658,25 @@ class Settings:
             except Exception:  # 订阅者炸不影响写入方
                 logger.exception("[配置] 热应用回调异常")
         return self.data
+
+    @staticmethod
+    def _drop_patch_path(patch: dict, dotted: str) -> bool:
+        """从 patch 里删掉一条 dotted 路径（就地改嵌套 dict）；命中返回 True。
+
+        只删该叶子，不污染同级的其它子键（如 stt.provider 被 env 覆盖时，
+        patch 里的 stt.language 仍应正常保存）。patch 非 dict 时安全返回 False。
+        """
+        parts = str(dotted).split(".")
+        cur: Any = patch
+        for part in parts[:-1]:
+            nxt = cur.get(part) if isinstance(cur, dict) else None
+            if not isinstance(nxt, dict):
+                return False
+            cur = nxt
+        if isinstance(cur, dict) and parts[-1] in cur:
+            cur.pop(parts[-1], None)
+            return True
+        return False
 
     @staticmethod
     def _drop_nonfinite(node, _path="") -> None:

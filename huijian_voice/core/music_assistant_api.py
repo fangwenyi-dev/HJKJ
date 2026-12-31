@@ -106,11 +106,22 @@ def _flow_headers(frontend_base: str) -> dict | None:
     return {"HA-Frontend-Base": base} if base else None
 
 
+_HA_UNAVAILABLE_ERROR = "Home Assistant 暂时不可用，请稍后重试"
+_HA_STATUS_UNKNOWN_ERROR = "Home Assistant 暂未返回可确认的流程状态，请稍后重试"
+
+
+def _ha_unavailable(error: str = _HA_UNAVAILABLE_ERROR) -> dict:
+    """HA 故障/无法确认流程状态：保留流程，前端继续轮询（仅 404 才清 flowId）。"""
+    return {"ok": False, "code": "ha_unavailable", "retryable": True,
+            "error": error}
+
+
 async def _flow_get(ha, path: str, timeout: float, frontend_base: str = ""):
+    """流程读取专用：用状态保留版 GET，禁止再走会把故障折叠成 None 的 rest_get。"""
     headers = _flow_headers(frontend_base)
     if headers:
-        return await ha.rest_get(path, timeout=timeout, headers=headers)
-    return await ha.rest_get(path, timeout=timeout)
+        return await ha.rest_get_status(path, timeout=timeout, headers=headers)
+    return await ha.rest_get_status(path, timeout=timeout)
 
 
 async def _flow_write(ha, method: str, path: str, body: dict, timeout: float,
@@ -406,10 +417,24 @@ async def setup_flow(ctx, flow_id_raw: Any, frontend_base: str = "") -> dict:
         return {"ok": False, "code": "bad_flow_id", "error": "缺少有效的添加流程 ID"}
     res = await _flow_get(
         ha, f"/api/config/config_entries/flow/{flow_id}", 15.0, frontend_base)
-    if not isinstance(res, dict):
+    if res is None or not isinstance(res, dict):
+        # 老替身/异常返回：无法确认流程状态，不能当流程结束（否则会清掉 flowId）
+        return _ha_unavailable(_HA_STATUS_UNKNOWN_ERROR)
+    if "ok" not in res and "flow_id" in res and "type" in res:
+        # 兼容仍直接返回原始流程对象的旧式替身（旧 _flow_get/rest_get 形状）
+        return _flow_payload(res)
+    if res.get("ok") is True:
+        data = res.get("data")
+        if not isinstance(data, dict):
+            # 200 但载荷不是流程对象：同样无法确认，不能误判为 flow_missing
+            return _ha_unavailable(_HA_STATUS_UNKNOWN_ERROR)
+        return _flow_payload(data)
+    if res.get("status") == 404:
+        # 只有 HA 明确 404（流程已结束/不存在）才允许前端停止轮询并清空 flowId
         return {"ok": False, "code": "flow_missing",
                 "error": "添加流程已结束或不存在"}
-    return _flow_payload(res)
+    # 超时/连接失败/5xx/401/403/200 非 JSON 等：保留流程，等待下一轮轮询
+    return _ha_unavailable()
 
 
 async def setup_cancel(ctx, body: dict, frontend_base: str = "") -> dict:

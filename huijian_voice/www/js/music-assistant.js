@@ -21,7 +21,10 @@
         pollBusy: false,
         flowEpoch: 0,
         musicSeeded: false,
-        autoAdvanced: ""
+        autoAdvanced: "",
+        cancelBusy: false,
+        formDraft: null,
+        pollNote: ""
     };
     var FLOW_KEY = "huijian.ma.flow";
     var POLL_MS = 2000;
@@ -72,7 +75,7 @@
         var body = $("maStatusBody");
         if (!body) return;
         if (!j || j.ok === false) {
-            body.innerHTML = '<div class="hint" style="color:#fca5a5">'
+            body.innerHTML = '<div class="hint ma-error">'
                 + esc((j && j.error) || "状态读取失败") + "</div>";
             return;
         }
@@ -200,7 +203,58 @@
         MA.flow = null;
         MA.flowStartedAt = 0;
         MA.autoAdvanced = "";
+        MA.formDraft = null;
+        MA.pollNote = "";
         saveFlow();
+    }
+
+    function _draftKey(flow) {
+        var id = (flow && flow.flow_id) || MA.flowId || "";
+        return String(id) + "|" + String((flow && flow.type) || "")
+            + "|" + String((flow && flow.step_id) || "");
+    }
+
+    function _draftFor(flow) {
+        var d = MA.formDraft;
+        if (!d || d.key !== _draftKey(flow)) return null;
+        return d.values || null;
+    }
+
+    function _captureFormDraft(form) {
+        if (!form || !MA.flow) return null;
+        var values = {};
+        var fields = form.querySelectorAll("[data-ma-field]");
+        for (var i = 0; i < fields.length; i++) {
+            var el = fields[i];
+            var name = el.getAttribute("data-ma-field");
+            if (!name) continue;
+            var kind = el.getAttribute("data-ma-type") || "text";
+            if (kind === "boolean") {
+                values[name] = !!el.checked;
+            } else if (kind === "multi") {
+                values[name] = Array.prototype.filter.call(el.options, function (o) {
+                    return o.selected;
+                }).map(function (o) { return o.value; });
+            } else {
+                values[name] = el.value;
+            }
+        }
+        MA.formDraft = { key: _draftKey(MA.flow), values: values };
+        return MA.formDraft;
+    }
+
+    function syncPollNoteDom() {
+        var note = $("maFlowNote");
+        if (!note) return;
+        note.textContent = MA.pollNote || "";
+        note.style.display = MA.pollNote ? "" : "none";
+    }
+
+    function setPollNote(msg) {
+        var text = String(msg || "");
+        if (MA.pollNote === text) return;
+        MA.pollNote = text;
+        syncPollNoteDom();
     }
 
     function stopPolling() {
@@ -229,7 +283,10 @@
         var form = $("maSetupForm");
         if (form) form.onsubmit = function (ev) {
             ev.preventDefault();
-            if (MA.flowBusy) return;
+            if (MA.flowBusy || MA.cancelBusy) return;
+            // 提交前先把当前字段值存成草稿：POST 失败/网络错误或 HA 返回同一
+            // form 带 errors 时用草稿回填；成功进入新 form/step 时草稿按键失效。
+            _captureFormDraft(form);
             var data = {};
             var fields = form.querySelectorAll("[data-ma-field]");
             for (var i = 0; i < fields.length; i++) {
@@ -348,11 +405,13 @@
         return "text";
     }
 
-    function _fieldInputHtml(spec) {
+    function _fieldInputHtml(spec, draftValues) {
         var name = String((spec && spec.name) || "");
         var label = _fieldLabel(spec);
         var kind = _fieldKind(spec);
-        var value = _fieldDefault(spec);
+        var hasDraft = !!(draftValues
+            && Object.prototype.hasOwnProperty.call(draftValues, name));
+        var value = hasDraft ? draftValues[name] : _fieldDefault(spec);
         var required = spec.required === false ? "false" : "true";
         var attrs = ' data-ma-field="' + esc(name) + '" data-ma-type="' + kind
             + '" data-ma-required="' + required + '" data-ma-label="' + esc(label) + '"';
@@ -409,8 +468,11 @@
                 + (flow.step_id ? "（" + esc(flow.step_id) + "）" : "")
                 + "。点继续让流程往下走。</p>";
         }
+        var draftValues = _draftFor(flow);
         html += '<form id="maSetupForm" class="ma-form-row">'
-            + fields.map(_fieldInputHtml).join("")
+            + fields.map(function (spec) {
+                return _fieldInputHtml(spec, draftValues);
+            }).join("")
             + '<div style="flex:0 0 auto"><button class="v2-btn primary" type="submit"'
             + (MA.flowBusy ? " disabled" : "") + ">继续</button></div></form>";
         return html;
@@ -455,26 +517,28 @@
                     + " Music Assistant 集成已添加到 HA"
                     + (flow.entry_title ? "（" + esc(flow.entry_title) + "）" : "") + "。</p>";
             } else if (flow.type === "abort") {
-                html += '<p class="hint" style="color:#fca5a5">'
+                html += '<p class="hint ma-error">'
                     + esc(flow.reason_text || "添加已中止")
                     + (flow.reason ? "（" + esc(flow.reason) + "）" : "") + "</p>";
             } else {
                 html += '<p class="hint">当前步骤：' + esc(flow.type || "未知") + "</p>";
             }
             if (flow.errors && Object.keys(flow.errors).length) {
-                html += '<div class="hint" style="color:#e6a23c">'
+                html += '<div class="hint ma-warn">'
                     + esc(Object.keys(flow.errors).map(function (k) {
                         return k + ": " + flow.errors[k];
                     }).join("；")) + "</div>";
             }
+            html += '<div class="hint ma-warn" id="maFlowNote" style="display:none"></div>';
             if (flow.type !== "progress" && flow.type !== "external_step"
-                    && flow.type !== "create_entry" && flow.type !== "abort") {
+                    && flow.type !== "create_entry") {
                 html += flowButtons();
             } else if (flow.type === "progress" || flow.type === "external_step") {
                 html += flowButtons();
             }
             body.innerHTML = html;
             bindSetupButtons();
+            syncPollNoteDom();
             return;
         }
         if (!st.flow_checked) {
@@ -496,10 +560,19 @@
 
     function handleFlow(res) {
         if (!res || res.ok === false) {
-            var msg = (res && res.error) || "Music Assistant 添加流程失败";
+            var transient = !!(res && res.code === "ha_unavailable");
+            var msg = (res && (res.error || res.message)) || "Music Assistant 添加流程失败";
+            if (transient && MA.flow) {
+                // 瞬时 HA 不可用：保留流程与草稿；表单直接按草稿回填，进度类继续轮询。
+                setPollNote(msg);
+                if (MA.flow.type !== "form" && MA.flowId && !MA.pollTimer) startPolling();
+                renderSetup();
+                return;
+            }
             var body = $("maSetupBody");
             if (body) {
-                body.innerHTML = '<div class="hint" style="color:#fca5a5">' + esc(msg) + "</div>"
+                body.innerHTML = '<div class="hint ' + (transient ? "ma-warn" : "ma-error") + '">'
+                    + esc(msg) + "</div>"
                     + flowButtons();
                 bindSetupButtons();
             }
@@ -517,10 +590,13 @@
             toast("HA 没有返回 Music Assistant 添加流程");
             return;
         }
+        var prevKey = MA.flow ? _draftKey(MA.flow) : "";
         if (flow.flow_id && flow.flow_id !== MA.flowId) MA.flowStartedAt = Date.now();
         if (!MA.flowStartedAt) MA.flowStartedAt = Date.now();
         MA.flowId = flow.flow_id || MA.flowId;
         MA.flow = flow;
+        if (prevKey !== _draftKey(flow)) MA.formDraft = null;
+        setPollNote("");
         saveFlow();
         if (flow.type === "form") stopPolling();
         if (flow.type === "form" && flow.step_id === "on_supervisor"
@@ -551,11 +627,10 @@
     }
 
     async function advanceFlow(data) {
-        if (MA.flowBusy || !MA.flowId) return;
+        if (MA.flowBusy || MA.cancelBusy || !MA.flowId) return;
         var fid = MA.flowId;
         var epoch = ++MA.flowEpoch;
         MA.flowBusy = true;
-        renderSetup();
         var res = null;
         try {
             res = await post(setupUrl("/api/music/setup/advance"), {
@@ -570,12 +645,20 @@
             renderSetup();
             return;
         }
+        // HA 返回明确失败（非瞬时 ha_unavailable）：表单保留并按草稿回填，允许直接重试。
+        if (res && res.ok === false && MA.flow && MA.flow.type === "form"
+                && res.code !== "flow_missing" && res.code !== "ha_unavailable") {
+            setPollNote((res.error || res.message) || "推进添加流程失败，请稍后重试");
+            renderSetup();
+            toast("推进添加流程失败：" + ((res.error || res.message) || "请稍后重试"));
+            return;
+        }
         if (res) handleFlow(res);
         else renderSetup();
     }
 
     async function startSetup() {
-        if (MA.flowBusy) return;
+        if (MA.flowBusy || MA.cancelBusy) return;
         var epoch = ++MA.flowEpoch;
         MA.flowBusy = true;
         MA.autoAdvanced = "";
@@ -597,19 +680,47 @@
     }
 
     async function cancelSetup() {
-        ++MA.flowEpoch;
+        // abort 流程已经是 HA 侧终态：这里的「关闭」只清本地记录，绝不 DELETE。
+        if (MA.flow && MA.flow.type === "abort") {
+            clearFlow();
+            renderSetup();
+            return;
+        }
+        if (MA.cancelBusy) return;
         var flowId = MA.flowId;
         if (!flowId) {
             clearFlow();
             renderSetup();
             return;
         }
+        MA.cancelBusy = true;
+        var epoch = ++MA.flowEpoch;
+        // 取消请求在途先停轮询（并让在途 poll 的响应因 epoch 变化被丢弃）。
+        stopPolling();
+        var res = null;
+        var err = null;
         try {
-            await post(setupUrl("/api/music/setup/cancel"), { flow_id: flowId }, { timeoutMs: 20000 });
-        } catch (e) { /* 取消失败不阻塞页面恢复 */ }
-        clearFlow();
-        toast("已取消 Music Assistant 添加");
-        refreshMusicStatus();
+            res = await post(setupUrl("/api/music/setup/cancel"), { flow_id: flowId }, { timeoutMs: 20000 });
+        } catch (e) {
+            err = e;
+        }
+        MA.cancelBusy = false;
+        if (MA.flowEpoch !== epoch) return;
+        if (res && res.ok) {
+            clearFlow();
+            toast("已取消 Music Assistant 添加");
+            refreshMusicStatus();
+            return;
+        }
+        var detail = (err && err.message)
+            || (res && (res.error || res.message))
+            || "后端未确认取消";
+        toast("取消 Music Assistant 添加失败：" + detail);
+        if (MA.flowId === flowId) {
+            // 失败保留流程；进度类恢复轮询，表单步骤不恢复轮询。
+            if ((!MA.flow || MA.flow.type !== "form") && !MA.pollTimer) startPolling();
+            renderSetup();
+        }
     }
 
     async function pollFlow() {
@@ -632,6 +743,9 @@
                     var had = MA.flowId;
                     MA.flowId = "";
                     MA.flow = null;
+                    MA.autoAdvanced = "";
+                    MA.formDraft = null;
+                    MA.pollNote = "";
                     saveFlow();
                     // 流程可能已经由 HA 完成（外部步骤后在后台继续）
                     var st = await api("/api/music/status", { timeoutMs: 20000 });
@@ -644,6 +758,14 @@
                         toast("Music Assistant 添加流程已结束，但集成仍未添加");
                     }
                     if (had) saveFlow();
+                    return;
+                }
+                if (res && res.code === "ha_unavailable") {
+                    // 瞬时 HA 不可用（可重试）：保留 flow 与轮询，
+                    // 只更新一次非刷屏提示；绝不清理流程或停掉轮询。
+                    setPollNote((res.message || res.error) || "Home Assistant 暂时不可用，正在重试…");
+                    startPolling();
+                    return;
                 }
                 return;
             }
@@ -651,7 +773,10 @@
             if (!flow) return;
             var prev = MA.flow && (MA.flow.type + ":" + (MA.flow.step_id || ""));
             var now = flow && (flow.type + ":" + (flow.step_id || ""));
+            var prevKey = MA.flow ? _draftKey(MA.flow) : "";
             MA.flow = flow;
+            if (prevKey !== _draftKey(flow)) MA.formDraft = null;
+            setPollNote("");
             if (flow.type === "create_entry") {
                 stopPolling();
                 MA.flowId = flow.flow_id || MA.flowId;
@@ -688,7 +813,16 @@
     }
 
     /* ── 音乐设置（保存/默认端点） ─────────────────────────────── */
+    function musicSettingsReady() {
+        if (typeof window === "undefined" || typeof window.v2SettingsReady !== "function") return true;
+        return !!window.v2SettingsReady();
+    }
+
     function collectMusic() {
+        if (!musicSettingsReady()) {
+            toast("设置尚未加载完成，请稍后再试");
+            return undefined;
+        }
         if (typeof _maCollect !== "function") return undefined;
         var map = _maCollect();
         if (map === undefined) return undefined;
@@ -702,6 +836,10 @@
     }
 
     async function saveMusicSettings(showToast) {
+        if (!musicSettingsReady()) {
+            toast("设置尚未加载完成，请稍后再试");
+            return false;
+        }
         var music = collectMusic();
         if (music === undefined) return false;
         var btn = $("saveMusicBtn");
@@ -711,6 +849,7 @@
             await post("/api/settings", { music: music });
             if (MA.status) {
                 MA.status.music = Object.assign({}, MA.status.music || {}, music);
+                try { renderPlayers(MA.status); } catch (e) { /* 状态卡重绘失败不影响保存回执 */ }
             }
             if (showToast) toast("音乐设置已保存并即时生效");
             var msg = $("saveMusicMsg");
@@ -720,7 +859,7 @@
             toast("保存音乐设置失败：" + e.message);
             return false;
         } finally {
-            if (btn) btn.disabled = false;
+            if (btn) btn.disabled = !musicSettingsReady();
         }
     }
 

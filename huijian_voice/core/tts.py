@@ -892,12 +892,16 @@ class TtsEngine:
         非法/越界一律回落默认音色 _DEFAULT_SID（现 sid28 zf_044）并 WARN——
         配置写坏绝不让播报哑掉。"""
         raw = self.settings.get("tts.sid", _DEFAULT_SID)
-        sid = None
-        try:
-            sid = int(str(raw).strip())
-        except (TypeError, ValueError):
-            sid = self._custom_sids.get(str(raw).strip().lower())
-            if sid is None:
+        key = str(raw).strip().lower()
+        # v1.7.26（后端审计）：上传口允许纯数字自定义音色名（如 "123"）。旧顺序
+        # 先 int() 解析，纯数字名永远被解读成官方 sid=123 ⇒ 该自建音色选不到。
+        # 自定义主名匹配优先；未命中再按整数 sid 解析（官方 0..N 行为不变）。
+        # getattr 兼容旧式 __new__ 替身（未过 __init__，无 _custom_sids 属性）。
+        sid = (getattr(self, "_custom_sids", None) or {}).get(key)
+        if sid is None:
+            try:
+                sid = int(str(raw).strip())
+            except (TypeError, ValueError):
                 logger.warning("[TTS] tts.sid=%r 既非数字也不是已注入的自定义音色，"
                                "回落默认 %d（可先「重新扫描」或检查投递目录）",
                                raw, _DEFAULT_SID)

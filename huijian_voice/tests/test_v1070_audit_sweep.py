@@ -202,6 +202,13 @@ def test_ws_server_session_cap_in_place():
     src = (ROOT / "core" / "ws_server.py").read_text(encoding="utf-8")
     assert "_MAX_SESSIONS" in src and '"too many sessions"' in src, \
         "⑪回潮：sessions 无上限 = 事件循环卡死场景的泄漏放大器"
-    assert re.search(r"len\(ctx\.sessions\) >= _MAX_SESSIONS", src), "闸须在 ws.prepare 之前"
+    # v1.7.26（后端审计）：并发握手穿透修复——上限判定须把握手预留一起计入，
+    # 且预留令牌必须在 await ws.prepare 之前占位（检查+占位同步段内不可分割）。
+    assert re.search(r"in_use\s*=\s*len\(ctx\.sessions\)\s*\+\s*len\(pending\)", src), \
+        "闸须计入握手预留，否则 prepare 期间的并发请求全部穿透"
+    assert re.search(r"if in_use >= _MAX_SESSIONS", src), "闸须在 ws.prepare 之前"
+    assert src.index("pending.add(token)") < src.index("await ws.prepare(request)"), \
+        "预留必须在 await ws.prepare 之前占位"
+    assert "pending.discard(token)" in src, "失败/取消路径必须回滚预留"
     assert "web.WebSocketResponse(heartbeat=None" in src, \
         "⑪边界钉：服务端 heartbeat 不许开启——:8000 还有嵌入式/小程序消费端，无 PONG 保证"

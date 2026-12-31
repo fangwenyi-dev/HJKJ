@@ -145,8 +145,10 @@ def test_h6_dict_data_keys_refuse_nondict(gate):
                     body={"nlu": {"corrections_extra": {"a": "b"}}})
     assert st200 == 200
     got = st.get("nlu.corrections_extra")
-    assert got.get("a") == "b" and "开灯亮度" in got, \
-        "dict 对 dict 走深合并（update 契约），合法写入必须生效"
+    # v1.7.26（后端审计）：corrections_extra 改为整对象替换（Web 删单键/删光
+    # 必须可落盘；旧深合并会让被删键永远残留）。合法写入仍必须生效。
+    assert got == {"a": "b"}, \
+        "corrections_extra 走整对象替换（update 新契约），旧键不得残留"
 
 
 def test_m8_get_sanitizes_poisoned_disk(tmp_path):

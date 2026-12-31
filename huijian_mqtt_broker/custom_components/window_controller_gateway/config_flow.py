@@ -638,9 +638,23 @@ class OptionsFlow(config_entries.OptionsFlow):
         空串 = 不认证并如实提示。
         """
         errors = {}
+        # v3.0.4：新建/尚未写令牌的条目继承安装级共享自定义令牌，避免选项页
+        # 默认显示公开值、用户顺手一保存就把安装级自定义令牌改回公开默认。
+        stored_token = self._config_entry.options.get(CONF_WS_GATEWAY_TOKEN)
+        default_token = stored_token if isinstance(stored_token, str) else None
+        if default_token is None or default_token == DEFAULT_WS_GATEWAY_TOKEN:
+            try:
+                from .ws_gateway import ws_gateway_inherited_token
+                inherited = ws_gateway_inherited_token(self.hass)
+            except Exception:  # noqa: BLE001 - 测试替身/极早期
+                inherited = None
+            if isinstance(inherited, str):
+                default_token = inherited
+            elif default_token is None:
+                default_token = DEFAULT_WS_GATEWAY_TOKEN
         if user_input is not None:
             raw_token = user_input.get(
-                CONF_WS_GATEWAY_TOKEN, DEFAULT_WS_GATEWAY_TOKEN)
+                CONF_WS_GATEWAY_TOKEN, default_token)
             if not isinstance(raw_token, str):
                 raw_token = ""
             token = raw_token.strip()
@@ -670,6 +684,15 @@ class OptionsFlow(config_entries.OptionsFlow):
                 # 密钥即被清空、云通道回落内置默认且界面无提示。改为"旧表打底、
                 # 表单字段覆盖"——与 async_step_add_gateway 那侧保留 options 同口径。
                 merged = {**self._config_entry.options, **user_input}
+                # v3.0.4（审计）：令牌不能再只写在当前条目——安装级共享槽 +
+                # 其余全部条目同步继承，删除/禁用承载条目或后建条目都不回退。
+                try:
+                    from .ws_gateway import async_store_ws_gateway_token
+                    await async_store_ws_gateway_token(
+                        self.hass, token,
+                        source_entry_id=getattr(self._config_entry, "entry_id", None))
+                except Exception as e:  # noqa: BLE001 - 同步失败不阻断本条目保存
+                    _LOGGER.warning("WS 网关令牌继承同步失败（本条目仍会保存）: %s", e)
                 return self.async_create_entry(title="", data=merged)
 
         return self.async_show_form(
@@ -706,16 +729,14 @@ class OptionsFlow(config_entries.OptionsFlow):
                 vol.Optional(
                     CONF_WS_GATEWAY_TOKEN,
                     description={
-                        "suggested_value": self._config_entry.options.get(
-                            CONF_WS_GATEWAY_TOKEN, DEFAULT_WS_GATEWAY_TOKEN)
+                        "suggested_value": default_token
                     },
                     # v1.7.33（全量审计）：default 取**当前存储值**——旧实现写死
                     # 公开的 DEFAULT_WS_GATEWAY_TOKEN，与同组其余 6 个字段
                     # （一律以存储值作 default）真值源不一致：客户端提交时漏带
                     # 该键（HA 前端对未改动字段可能不落 key）即把用户自定义令牌
                     # 静默改回默认——小程序侧永久 401，同时 9001 变成人人可连。
-                    default=self._config_entry.options.get(
-                        CONF_WS_GATEWAY_TOKEN, DEFAULT_WS_GATEWAY_TOKEN),
+                    default=default_token,
                 ): str,
             }),
             errors=errors,

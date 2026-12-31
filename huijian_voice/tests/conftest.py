@@ -83,7 +83,7 @@ class FakeStore:
 
 class FakeHAClient:
     def __init__(self, results=None, states=None, areas=None, entity_area=None,
-                 rest=None, writes=None):
+                 rest=None, writes=None, rest_status=None):
         self.calls = []
         self.results = results or {}
         self._states = states or {}
@@ -92,6 +92,7 @@ class FakeHAClient:
         self._areas = areas or {}
         self._entity_area = entity_area or {}
         self._rest = rest or {}
+        self._rest_status = rest_status or {}
         self._writes = writes or {}       # {(method, path): 返回 dict}
         self.written = []                 # [(method, path, body)] 留痕
 
@@ -105,6 +106,17 @@ class FakeHAClient:
 
     async def rest_get(self, path, timeout=6.0):
         return self._rest.get(path)   # 无条目=None（真实语义：一切失败折叠 None）
+
+    async def rest_get_status(self, path, timeout=6.0, headers=None):
+        """状态保留版 GET 替身：显式注入优先，否则按 _rest 推导 200/传输失败/404。"""
+        if path in self._rest_status:
+            return self._rest_status[path]
+        if path in self._rest:
+            val = self._rest.get(path)
+            if val is None:
+                return {"ok": False, "status": None, "error": "HA 请求失败"}
+            return {"ok": True, "status": 200, "data": val}
+        return {"ok": False, "status": 404, "error": "HTTP 404"}
 
     async def rest_write(self, method, path, body=None, timeout=8.0):
         self.written.append((method, path, body))

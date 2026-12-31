@@ -101,6 +101,12 @@ def clear_cache(hass=None) -> None:
 # 回执因此代表"状态已生效"，客户端随后拉到的一定是新值。
 STATE_SETTLE_TIMEOUT = 1.5
 
+# v3.0.4（审计）：HA 服务调用改为 blocking=True 后，服务 handler 的校验失败
+# 与执行异常会真实抛回这里；但没有上限的话一个卡死的集成会把单条 WS 命令
+# 永远挂住。超时只做"如实回执"，**不自动重试**：toggle/开锁这类非幂等动作
+# 重放一次就是反向执行或二次开锁（超时期间 handler 也可能已经落地）。
+CONTROL_SERVICE_TIMEOUT = 10.0
+
 # 这几类没有"状态"语义可等（scene/script/button 触发后实体状态不按开关语义走），
 # 等 state_changed 只会白等到超时，直接作废缓存即可。
 _NO_SETTLE_DOMAINS = frozenset({
@@ -411,10 +417,23 @@ async def async_control(hass, entity_id: str, action: str,
         return False, "unsupported action"
     service_domain, service, payload = resolved
     try:
-        await hass.services.async_call(
-            service_domain, service, dict(payload, entity_id=entity_id),
-            blocking=False,
+        # v3.0.4（审计）：blocking=False 时 handler 在后台执行，校验失败/抛异常
+        # 只会进 HA 日志，本函数仍返回 (True, "")——小程序以为灯已打开。改为
+        # blocking=True 把服务侧异常带回调用栈；超时/异常统一如实回 false，
+        # 且这里不做任何自动重试（非幂等动作重复下发的风险见常量注释）。
+        await asyncio.wait_for(
+            hass.services.async_call(
+                service_domain, service, dict(payload, entity_id=entity_id),
+                blocking=True,
+            ),
+            timeout=CONTROL_SERVICE_TIMEOUT,
         )
+    except asyncio.TimeoutError:
+        # 复用既有可映射文案 "control failed"，不新造客户端未映射的英文码；
+        # 超时细节只进日志。状态可能已在后台落地，故绝不自动重试。
+        _LOGGER.warning("全屋设备控制超时 %s.%s(%s): %.1fs 内服务 handler 未返回",
+                        service_domain, service, entity_id, CONTROL_SERVICE_TIMEOUT)
+        return False, "control failed"
     except Exception as e:  # noqa: BLE001 - HA 服务异常要回给用户，不是崩会话
         _LOGGER.warning("全屋设备控制失败 %s.%s(%s): %s",
                         service_domain, service, entity_id, e)

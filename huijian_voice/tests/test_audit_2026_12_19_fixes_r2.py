@@ -396,17 +396,22 @@ def test_settings_masked_shows_env_effective_values_and_keys(monkeypatch, tmp_pa
     monkeypatch.setenv("HUIJIAN_OPT_IDLE_UNLOAD_MIN", "15")
     monkeypatch.setenv("HUIJIAN_STT_PROVIDER", "local_paraformer")
     s = Settings(tmp_path / "settings.json")
+    # v1.7.26（后端审计）：env 覆盖路径的运行期展示值不得被 update 写回基础值；
+    # 同 patch 里未被覆盖的子键（stt.language）仍正常保存。
     s.update({"power": {"unload_when_idle_min": 60},
-              "stt": {"provider": "cloud_openai_compat"}})
+              "stt": {"provider": "cloud_openai_compat", "language": "en-US"}})
     m = s.masked()
     assert m["power"]["unload_when_idle_min"] == 15, "masked 未体现 env 生效值"
     assert m["stt"]["provider"] == "local_paraformer"
     assert m["_env_override_keys"] == ["power.unload_when_idle_min", "stt.provider"]
     assert s.get("power.unload_when_idle_min") == 15
-    assert s.data["power"]["unload_when_idle_min"] == 60
+    assert s.data["power"]["unload_when_idle_min"] == 0, "env 展示值 60 不得写进基础配置"
+    assert s.data["stt"]["provider"] == "local_paraformer"
+    assert s.data["stt"]["language"] == "en-US"
     raw = json.loads(s.path.read_text(encoding="utf-8"))
-    assert raw["power"]["unload_when_idle_min"] == 60, "env 覆盖被落盘了"
-    assert raw["stt"]["provider"] == "cloud_openai_compat"
+    assert raw["power"]["unload_when_idle_min"] == 0, "env 覆盖被落盘了"
+    assert raw["stt"]["provider"] == "local_paraformer"
+    assert raw["stt"]["language"] == "en-US", "同 patch 非覆盖子键不得被连带丢弃"
     assert "_env_override_keys" not in raw
     # 合成键被原样回传也不能写进存储（不影响正常 update 语义）
     s.update({"_env_override_keys": ["bogus.key"]})

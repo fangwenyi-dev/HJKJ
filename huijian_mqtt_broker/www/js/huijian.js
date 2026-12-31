@@ -586,7 +586,11 @@
             const box = document.getElementById('hubMemberQrBox');
             const codeEl = document.getElementById('hubMemberCode');
             if (!wrap || !box) return;
-            if (!code || !window.HjQr) { wrap.hidden = true; return; }
+            if (!code || !window.HjQr) {
+                wrap.hidden = true;
+                if (codeEl) codeEl.textContent = '';
+                return;
+            }
             try {
                 // 载荷前缀与 owner 码**完全相同**：角色由 hub 按码查表决定，不写进载荷
                 // （载荷无签名，写了也能被改；hub 查表才提不了权）
@@ -618,6 +622,7 @@
             if (leftEl) {
                 if (!usable) leftEl.textContent = '—';
                 else if (!supported) leftEl.textContent = '成员名额不可用';
+                else if (readFailed) leftEl.textContent = '成员名额读取失败';
                 else leftEl.textContent = '剩余 ' + Math.max(0, max - list.length) + ' 个成员名额';
             }
             if (empty) {
@@ -804,6 +809,8 @@
                 _bindCode = '';
                 renderBindQr('');
                 renderMemberQr('');
+                const memberCodeEl = document.getElementById('hubMemberCode');
+                if (memberCodeEl) memberCodeEl.textContent = '';
                 renderMembers(null);
                 const memExp0 = document.getElementById('hubMemberExp');
                 if (memExp0) memExp0.textContent = '';
@@ -3422,7 +3429,7 @@
             const canVolume = d.can_volume === true
                 || (d.can_volume === undefined && d.volume !== null && d.volume !== undefined);
             return [
-                (Number(d.duration) || 0) > 0 ? 'seek' : '',
+                ((Number(d.duration) || 0) > 0 && d.can_seek !== false) ? 'seek' : '',
                 d.can_prev !== false ? 'prev' : '',
                 d.can_next !== false ? 'next' : '',
                 canVolume ? 'vol' : '',
@@ -3446,7 +3453,11 @@
             const dur = Number(d.duration) || 0;
             const pos = Number(d.position) || 0;
             const seek = panel.querySelector('input[data-ha-seek]');
-            if (dur > 0 && !seek) return false;   // 结构变化 → 让上层整块重绘
+            // v3.0.4：can_seek=false 时不显示进度条；结构变化（出现/消失）都必须
+            // 交回整块重绘，否则不支持 seek 的播放器每轮刷新都会被误判成结构变化。
+            const wantSeek = dur > 0 && d.can_seek !== false;
+            if (wantSeek && !seek) return false;
+            if (!wantSeek && seek) return false;
             if (seek) {
                 // 拖动中（input 事件会给 USER_INPUT_AT 打点；iOS 不设 activeElement）
                 // 不碰 max/value/填充，免得把拇指下的滑杆拽回去。
@@ -3580,7 +3591,7 @@
                 ' data-room-device-id="' + escapeHtml(String(d.device_id)) +
                 '" data-room-area-id="' + escapeHtml(String(d.area_id || '')) +
                 '" data-room-inherited="' + (d.area_inherited === true ? '1' : '0') + '"' +
-                '" data-room-current-name="' + escapeHtml(String(d.room || '')) +
+                ' data-room-current-name="' + escapeHtml(String(d.room || '')) +
                 '" data-room-device-name="' + escapeHtml(String(d.name || '')) +
                 '" onclick="openRoomPickerFromButton(this)">设置房间</button>';
         }
@@ -3829,7 +3840,7 @@
                         (d.album ? '<div class="ha-detail-album">' + escapeHtml(d.album) + '</div>' : '') +
                     '</div>' +
                 '</div>' +
-                (dur > 0
+                (dur > 0 && d.can_seek !== false
                     // v2.4.3：进度条改为**可拖动**（此前是纯 div，用户点报"不能滑动播放"）。
                     // input 事件只回显时间与填充，松开（change）才发 media_seek——
                     // 一次拖动几十个 input，每个都发服务会把 HA 服务队列打满。

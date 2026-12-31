@@ -3,6 +3,15 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [3.0.5] - 2026-12-31 · 多网关 WS 令牌不回退公开默认 ＋ 远程控制不假成功 ＋ 媒体 seek/语音入口修复
+
+- **WS 自定义令牌升级为安装级共享值**：`hass.data[DOMAIN]` 共享槽 + 持久化文件 `ws_gateway_token` 双写，条目 options 全量继承（含 disabled / WS 关闭条目）；`set_token`、OptionsFlow、后建条目、重新启用、删除承载条目、HA 重启均不再回退公开默认令牌；改回公开默认时清除共享槽，显式空串“不认证”原样保留。
+- **远程控制不假成功**：`ha_bridge.async_control()` 改 `blocking=True` 并加 10s 服务超时，HA 服务校验/执行异常与超时都如实返回 `(False, "control failed")`；失败不回执成功，也不自动重试非幂等动作。
+- **媒体详情 `can_seek`**：不支持 seek 的播放器不再渲染可拖动进度条；结构签名纳入 `can_seek`，从支持变为不支持时整块重绘隐藏。
+- **顶层 Ingress 语音入口**：`native-assist.js` 的 `supported()` 纳入顶层 Ingress 兜底，桌面/iPhone 直接打开 `/api/hassio_ingress/...` 也能显示并打开 `/?conversation=1`；网关与语音副本保持逐字节一致。
+- **P3**：成员读取失败时不再显示“剩余名额”，失败/未启用分支清空旧成员码，修正房间设置按钮多余引号，替换未定义的 `--text-muted` 为 `--sea-muted`。
+- **修复根因/验证**：新增 `tests/test_v304_gateway_fixes.py` 17 条；网关全量 **2890 passed / 17 failed**（17 条为与 3.0.4 相同的 Windows/Git Bash 环境基线）；Node 行为/语法检查、compileall、git diff --check 通过。范围：网关集成与 Web、`native-assist.js` 语音副本；不改协议/命令值。
+
 ## [3.0.4] - 2026-12-31 · 手机端筛选行接入 HA 语音助手入口
 
 - **手机端新入口**：设备总览的「全部设备 / 开窗器 / 其他设备」与「全部 / 在线」筛选行右侧，新增圆形 HA 语音助手按钮（复用语音加载项的 `native-assist.js`）。在 HA Companion App 内优先走官方外部总线 `assist/show`（V2 带 `externalBus` envelope）；在 HA 侧边栏 Ingress 内调用 HA 前端 `_showVoiceCommandDialog`；仍不可用时按原语音页路径退回 `?conversation=1` / Android 深链。
@@ -7302,6 +7311,16 @@ config flow 在 `ensure_mqtt_connection` 之后**立即同步**检查 `hass.data
      ═══════════════════════════════════════════════════════════════════════ -->
 
 # 慧尖HA语音插件 变更日志（版本号线 1.2.x 起，现 1.7.x）
+## [1.7.27] - 2026-12-31 · 设置数据完整性、Music Assistant 错误路径与 Web/后端审计修复
+
+- **设置数据完整性**：`Settings.update()` 对 `music.area_entities`、`nlu.corrections_extra`、`spatial.satellite_areas` 改为整对象替换，删除单键/删光真正落盘；Supervisor options 覆盖路径（`stt.provider`、`power.unload_when_idle_min`）后端丢弃、前端禁用并从保存体省略，运行期覆盖值不再写回。
+- **设置加载守卫**：`#saveBtn`/`#saveMusicBtn` 初始禁用，`settingsLoaded && settingsSnapshot` 成功后才解锁；未加载时 `collectMusic`/`saveMusicSettings`/LLM 自动保存一律不提交默认 DOM 值；加载失败保持禁用并提示重试。
+- **Music Assistant 流程**：HA GET 状态保留版（`rest_get_status`）区分 404 与瞬时故障，仅 404 → `flow_missing`，5xx/超时/401/403 → `ha_unavailable` 继续轮询；abort 提供本地「关闭」；表单提交用草稿保留地址/令牌，失败可重试；取消检查后端 `ok`，失败保留流程并恢复轮询；错误文案改 `.ma-error/.ma-warn`，晨光对比度达标。
+- **Web/模型/TTS**：`api()` 读取 `message/error` 保留 OTA/MA 错误原文；模型下载后立即刷新并单定时器跟随进度，保存引擎后刷新 `in_use`；`#tts_sid` 实时记录选择，重扫不翻回旧值，纯数字自定义音色名按字符串提交由后端优先匹配；播放器卡当前端点随保存立即刷新；LLM 连接测试前端超时 75s（后端 65s）。
+- **UI/轮询/录音**：手机端模型表第三/第四列不再重叠；概览轮询加 12s 超时、在飞去重并仅在概览页签运行；录音流在创建音频节点前挂入 `req`，初始化失败也能停止麦克风。
+- **后端/并发/安全**：WS 会话 64 上限在 `await prepare` 前原子预留，失败/取消回滚；多房点歌只记一次对话账本；固件下载日志只记 scheme+host；`textcnn_ready` 读真实 `.available`。
+- **验证**：语音全量 **3908 passed / 9 skipped**（新增 51 条回归）；ruff（F821/E9）/compileall/JS 语法通过。真实 HA 金标（418 实体）：解析面 **23/23 PASS**；原办公射灯 `light.ban_gong_shi_she_deng` 已被现场断电，按用户指定改用 `light.tze200_wunufsil_ts0601_channel_1`（打印室）完成语音链路真机 开→关→开 **3/3 PASS**，并恢复为 `off`（原灯未计为真写通过）。范围：语音加载项与 `native-assist.js` 共用副本；网关 v3.0.5 另行发布。
+
 ## [1.7.26] - 2026-12-31 · Music Assistant 首次安装流程四项修复（前端基址 · 轮询串行 · 超时计时 · 通用表单）
 
 - **透传 `HA-Frontend-Base`**：`ha_client.rest_get/rest_write` 新增可选 `headers`；`music_assistant_api` 在 HA Ingress 下把浏览器 origin 经 query（兼容 `X-Huijian-Frontend-Base` 头）校验后转发给 HA 的 `start / advance / flow / cancel` 四个配置流程调用。直连 `:8001` 时不发送，避免把加载项自己的 origin 错当 HA 前端；非法值（非 http(s)、带路径/查询/片段、userinfo、非法端口、超长/CRLF）一律丢弃。

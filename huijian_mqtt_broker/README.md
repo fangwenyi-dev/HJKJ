@@ -1,6 +1,6 @@
 # 慧尖 LoRa 网关一体化插件
 
-[![version](https://img.shields.io/badge/version-v3.0.4-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v3.0.4)
+[![version](https://img.shields.io/badge/version-v3.0.5-blue)](https://github.com/fangwenyi-dev/HJKJ/releases/tag/v3.0.5)
 
 慧尖开窗器 LoRa 网关的 Home Assistant 一体化插件：**内置 Mosquitto Broker（端口 2022）+ mDNS 广播 + 网关集成 + 管理 Web UI + 小程序局域网直连 + 华为智慧生活（OneConnect Bridge）+ vivo智慧生活（vivohomebridge）**，装一个插件即可获得全部能力，无需再装官方 MQTT 加载项。
 
@@ -194,7 +194,8 @@ broker，单 broker 即全家桶，**无需共存桥**。
   可握手并调用查询/控制接口；空闲 300 秒断开，最多 8 个并发连接（与云端成员上限对齐）。
 - **可收紧的一侧只有令牌**：在 设置 → 设备与服务 → 集成 → 「慧尖」条目右上角 ⋮ → **配置** 改
   （已配好网关的条目直接进选项页，没有中间那层「高级选项」菜单——那层只在还没配网关的条目上出现），
-  或在小程序内改令牌（需先用当前令牌认证）。多台网关时直连监听只取第一个已启用条目的端口/令牌。
+  或在小程序内改令牌（需先用当前令牌认证）。多台网关时直连监听端口取第一个已启用条目；
+  WS 自定义令牌为安装级共享值，选项页/小程序修改会同步全部条目并持久化。
   改掉默认值后，同网段设备不再能
   用公开值握手；端口须保持 9001（小程序与固件恒拨该口）。
   **v2.5.4 按用户定案：撤销 v2.5.2 的默认令牌闸——默认/空令牌下
