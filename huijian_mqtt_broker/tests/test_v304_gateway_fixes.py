@@ -4,7 +4,7 @@
 覆盖：
 1. WS 令牌安装级共享/全条目继承：多网关、后建条目、WS 关闭/禁用后重新启用、
    删除承载条目、HA 重启、改回公开默认；
-2. ha_bridge.async_control blocking=True + 超时映射：服务校验失败/超时/成功，
+2. ha_bridge.async_control：非阻塞服务调用（v3.0.4 时延语义）、同步异常映射、
    失败不得自动重试；
 3. 媒体详情 can_seek=false 不渲染可拖进度条，结构签名变化触发重绘；
 4. native-assist.js supported() 覆盖顶层 Ingress，保留 Android 浏览器与原生桥；
@@ -279,23 +279,14 @@ def _bridge_hass(mode="ok"):
     return SimpleNamespace(services=_Services(mode), data={})
 
 
-def test_async_control_reports_blocking_service_handler_failure_without_retry(monkeypatch):
+def test_async_control_maps_immediate_service_error_without_retry(monkeypatch):
+    """服务调用本身同步抛错时如实回 control failed；不自动重试。"""
     monkeypatch.setattr(ha_bridge, "build_snapshot", lambda *a, **k: SNAPSHOT)
     hass = _bridge_hass("raise_after_yield")
     ok, err = asyncio.run(ha_bridge.async_control(hass, "light.a", "on"))
     assert (ok, err) == (False, "control failed")
     assert len(hass.services.calls) == 1, "服务失败后不得自动重试（防非幂等动作重复执行）"
-    assert hass.services.calls[0][3] is True, "必须 blocking=True 才能看到后台 handler 失败"
-
-
-def test_async_control_maps_service_timeout_without_retry(monkeypatch):
-    monkeypatch.setattr(ha_bridge, "build_snapshot", lambda *a, **k: SNAPSHOT)
-    monkeypatch.setattr(ha_bridge, "CONTROL_SERVICE_TIMEOUT", 0.05)
-    hass = _bridge_hass("hang")
-    ok, err = asyncio.run(ha_bridge.async_control(hass, "light.a", "on"))
-    assert (ok, err) == (False, "control failed")
-    assert len(hass.services.calls) == 1, "超时后不得自动重发服务调用"
-    assert hass.services.calls[0][3] is True
+    assert hass.services.calls[0][3] is False, "v3.0.4 语义：服务调用必须非阻塞"
 
 
 def test_async_control_success_ignores_state_settle_timeout(monkeypatch):
@@ -310,7 +301,7 @@ def test_async_control_success_ignores_state_settle_timeout(monkeypatch):
     ok, err = asyncio.run(ha_bridge.async_control(hass, "light.a", "on"))
     assert (ok, err) == (True, "")
     assert len(hass.services.calls) == 1
-    assert hass.services.calls[0][3] is True
+    assert hass.services.calls[0][3] is False, "v3.0.4 语义：服务调用必须非阻塞"
 
 
 # ============================================================================

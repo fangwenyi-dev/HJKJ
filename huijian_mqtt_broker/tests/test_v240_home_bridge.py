@@ -250,8 +250,8 @@ class TestAsyncControl:
         hass = FakeHass()
         ok, err = asyncio.run(ha_bridge.async_control(hass, "light.she_deng", "on"))
         assert ok is True and err == ""
-        assert hass.services.calls == [("light", "turn_on", {"entity_id": "light.she_deng"}, True)], \
-            "v3.0.4：必须 blocking=True 才能把服务 handler 的校验/执行失败带回回执"
+        assert hass.services.calls == [("light", "turn_on", {"entity_id": "light.she_deng"}, False)], \
+            "v3.0.4 语义：服务调用必须非阻塞，控制时延不得被 handler 拖住"
 
     def test_brightness_passes_pct(self, monkeypatch):
         self._patch_snapshot(monkeypatch)

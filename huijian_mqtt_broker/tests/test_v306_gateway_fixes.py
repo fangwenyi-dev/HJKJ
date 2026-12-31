@@ -2,7 +2,8 @@
 """v3.0.6 网关侧 12 项修复的回归钉（控制时序/令牌/配对/卸载/运行时健康）。
 
 重点回归 v3.0.4→v3.0.5 引入的两处回归：
-  1) blocking=True 后在服务返回之后才订阅 state_changed → 每个控制固定 +1.5s；
+  1) blocking=True 把慢 handler 的执行时间算进控制回执 → 必须回到 v3.0.4 的
+     非阻塞服务调用 + 最多等 state_changed 1.5s；
   2) 共享 WS 令牌反向覆盖首个可用条目的运行令牌 / 休眠旧自定义令牌升级上位。
 """
 from __future__ import annotations
@@ -47,7 +48,6 @@ SNAPSHOT = {
 class _Bus:
     def __init__(self):
         self.listeners = []
-        self.saw_listener_in_service = False
 
     def async_listen(self, event_type, cb):
         self.listeners.append(cb)
@@ -64,31 +64,43 @@ class _Bus:
 
 
 def test_control_fast_when_service_writes_state_before_return(monkeypatch):
-    """v3.0.4 速度：handler 内同步改状态时，控制返回不得再白等 1.5s。
+    """v3.0.4 速度：非阻塞提交服务后，控制最多等 state_changed 1.5s。
 
-    v3.0.5 把 async_call 改 blocking=True 后仍在返回之后才注册监听，错过了
-    handler 内已发出的 state_changed，只能等满 STATE_SETTLE_TIMEOUT。
+    v3.0.5 的 blocking=True 会把慢 handler 的完整执行时间算进回执；v3.0.6
+    复核回退为 v3.0.4 的非阻塞调用。用一个“handler 2s 后才返回、但状态
+    立即变化”的服务，控制必须仍然快速返回。
     """
     monkeypatch.setattr(ha_bridge, "build_snapshot", lambda *a, **k: SNAPSHOT)
     monkeypatch.setattr(ha_bridge, "clear_cache", lambda hass=None: None)
     monkeypatch.setattr(ha_bridge, "STATE_SETTLE_TIMEOUT", 0.8)
     bus = _Bus()
+    tasks = []
 
     class _Services:
         async def async_call(self, domain, service, data, blocking=False):
-            assert blocking is True
-            bus.saw_listener_in_service = bool(bus.listeners)
-            bus.fire("light.a")      # 常规实体服务在 handler 内同步写状态
+            assert blocking is False, "必须保持 v3.0.4 的非阻塞服务调用"
+
+            async def slow_handler():
+                await asyncio.sleep(0.01)
+                bus.fire("light.a")   # 状态先于 handler 返回
+                await asyncio.sleep(2.0)   # 模拟慢集成等待设备回执
+
+            tasks.append(asyncio.ensure_future(slow_handler()))
             return None
 
     hass = SimpleNamespace(services=_Services(), bus=bus, data={})
-    started = time.monotonic()
-    ok, err = asyncio.run(ha_bridge.async_control(hass, "light.a", "on"))
-    elapsed = time.monotonic() - started
+    async def scenario():
+        started = time.monotonic()
+        result = await ha_bridge.async_control(hass, "light.a", "on")
+        elapsed = time.monotonic() - started
+        for task in tasks:
+            task.cancel()
+        return result, elapsed
+
+    (ok, err), elapsed = asyncio.run(scenario())
     assert (ok, err) == (True, "")
-    assert bus.saw_listener_in_service, "state_changed 监听必须在服务调用前注册"
-    assert elapsed < 0.25, f"同步写状态仍等满了 settle timeout：{elapsed:.2f}s"
-    assert bus.listeners == [], "提前注册的监听必须在控制结束后退订"
+    assert elapsed < 0.25, f"控制被慢 handler 拖住：{elapsed:.2f}s"
+    assert bus.listeners == [], "控制结束后必须退订 state_changed 监听"
 
 
 def test_control_still_waits_for_async_state_change_after_return(monkeypatch):
@@ -198,6 +210,50 @@ def test_new_config_entry_inherits_current_custom_token(tmp_path):
     assert flow._ws_entry_options() == {CONF_WS_GATEWAY_TOKEN: "current-token-1"}
     entries[0].options[CONF_WS_GATEWAY_TOKEN] = DEFAULT_WS_GATEWAY_TOKEN
     assert flow._ws_entry_options() is None
+
+
+def test_saving_inactive_entry_options_does_not_change_active_ws_token(tmp_path):
+    """v3.0.6 残留回归：保存非生效条目的选项，不得把它的旧令牌写进生效条目。
+
+    v3.0.4 语义：条目 A 生效（默认令牌），条目 B 只是保存自己的选项，运行态
+    仍应是 A 的令牌。旧共享同步会把 B 的 `legacy-token-1` 广播给 A，下一次
+    ensure / 入口重载后服务器切令牌，默认令牌客户端全部 401。
+    """
+    entries = [
+        _Entry("e1", {CONF_WS_GATEWAY_ENABLED: True,
+                      CONF_WS_GATEWAY_TOKEN: DEFAULT_WS_GATEWAY_TOKEN}),
+        _Entry("e2", {CONF_WS_GATEWAY_ENABLED: True,
+                      CONF_WS_GATEWAY_TOKEN: "legacy-token-1"}),
+    ]
+    hass = _hass(tmp_path, entries)
+    assert wsg.ws_gateway_wanted(hass) == (9001, DEFAULT_WS_GATEWAY_TOKEN)
+
+    flow = object.__new__(cf_mod.OptionsFlow)
+    flow._config_entry = entries[1]
+    flow.hass = hass
+    captured = {}
+
+    def _create(title="", data=None):
+        captured.update(data or {})
+        return {"type": "create_entry", "data": data}
+
+    flow.async_create_entry = _create
+    flow.async_show_form = lambda **kw: {"type": "form", **kw}
+    asyncio.run(flow.async_step_options({
+        "discovery_interval": 300,
+        "auto_discovery": True,
+        "debug_logging": False,
+        CONF_WS_GATEWAY_ENABLED: True,
+        "ws_gateway_port": 9001,
+        CONF_WS_GATEWAY_TOKEN: "legacy-token-1",
+    }))
+
+    assert captured[CONF_WS_GATEWAY_TOKEN] == "legacy-token-1"
+    assert entries[1].options[CONF_WS_GATEWAY_TOKEN] == "legacy-token-1"
+    assert entries[0].options[CONF_WS_GATEWAY_TOKEN] == DEFAULT_WS_GATEWAY_TOKEN, \
+        "保存非生效条目不得改动生效条目的令牌"
+    assert wsg.ws_gateway_wanted(hass) == (9001, DEFAULT_WS_GATEWAY_TOKEN), \
+        "运行态 WS 令牌不得因非生效条目保存选项而切换"
 
 
 # ── 3. 并发配对：锁串行化，孤儿 timer 不得清掉新会话 ─────────────────

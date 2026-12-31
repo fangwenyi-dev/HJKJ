@@ -101,12 +101,6 @@ def clear_cache(hass=None) -> None:
 # 回执因此代表"状态已生效"，客户端随后拉到的一定是新值。
 STATE_SETTLE_TIMEOUT = 1.5
 
-# v3.0.4（审计）：HA 服务调用改为 blocking=True 后，服务 handler 的校验失败
-# 与执行异常会真实抛回这里；但没有上限的话一个卡死的集成会把单条 WS 命令
-# 永远挂住。超时只做"如实回执"，**不自动重试**：toggle/开锁这类非幂等动作
-# 重放一次就是反向执行或二次开锁（超时期间 handler 也可能已经落地）。
-CONTROL_SERVICE_TIMEOUT = 10.0
-
 # 这几类没有"状态"语义可等（scene/script/button 触发后实体状态不按开关语义走），
 # 等 state_changed 只会白等到超时，直接作废缓存即可。
 _NO_SETTLE_DOMAINS = frozenset({
@@ -114,17 +108,8 @@ _NO_SETTLE_DOMAINS = frozenset({
 })
 
 
-def _subscribe_state_settled(hass, entity_id: str):
-    """在服务调用前装好 state_changed 监听，返回 (Event, unsubscribe)。
-
-    必须提前订阅：HA 的 blocking=True 服务调用要等 handler 返回，而常规实体
-    服务（light/switch/cover…）在 handler 内部就写状态并同步发出 state_changed。
-    若像 v3.0.5 那样等服务返回后才订阅，事件已经过去，只能白等满
-    STATE_SETTLE_TIMEOUT（实测每个控制固定多 1.5s）。提前订阅后：
-      · 服务 handler 内同步改状态 → Event 已置位，返回后立即结束；
-      · 服务异步改状态 → 仍能收到事件，保持“命令提交后缓存已更新”的语义；
-      · 没有 bus / 监听注册失败 → 返回 (None, None)，不额外拖延（同旧降级）。
-    """
+async def _await_state_settled(hass, entity_id: str, timeout: float) -> bool:
+    """等这个实体发出一次 state_changed；超时返回 False（不抛、不阻塞更久）。"""
     settled = asyncio.Event()
 
     def _on_change(event) -> None:
@@ -132,41 +117,22 @@ def _subscribe_state_settled(hass, entity_id: str):
         if data.get("entity_id") == entity_id:
             settled.set()
 
+    unsubscribe = None
     try:
         unsubscribe = hass.bus.async_listen("state_changed", _on_change)
     except Exception:  # noqa: BLE001 - 测试/裁剪过的 hass 没有 bus：按未收敛处理
-        return None, None
-    return settled, unsubscribe
-
-
-def _release_state_settle(subscription) -> None:
-    """释放提前注册的监听（幂等；失败不得影响控制回执）。"""
-    if not subscription:
-        return
-    try:
-        subscription()
-    except Exception:  # noqa: BLE001
-        pass
-
-
-async def _await_state_settled(hass, entity_id: str, timeout: float,
-                               *, settled=None, unsubscribe=None) -> bool:
-    """等这个实体发出一次 state_changed；超时返回 False（不抛、不阻塞更久）。
-
-    `settled`/`unsubscribe` 可由调用方提前注册后传入（见
-    `_subscribe_state_settled`）；不传时保持旧式“现在订阅再等”的独立用法。
-    """
-    if settled is None:
-        settled, unsubscribe = _subscribe_state_settled(hass, entity_id)
-        if settled is None:
-            return False
+        return False
     try:
         await asyncio.wait_for(settled.wait(), timeout)
         return True
     except asyncio.TimeoutError:
         return False
     finally:
-        _release_state_settle(unsubscribe)
+        if unsubscribe is not None:
+            try:
+                unsubscribe()
+            except Exception:  # noqa: BLE001 - 退订失败不该影响回执
+                pass
 
 
 def allowed_entities(snapshot: Dict[str, Any]) -> set:
@@ -444,45 +410,22 @@ async def async_control(hass, entity_id: str, action: str,
     if not media_action_allowed(snapshot, entity_id, action):
         return False, "unsupported action"
     service_domain, service, payload = resolved
-    # 监听必须在服务调用前注册：blocking=True 的服务 handler 返回时，
-    # 常规实体已经把 state_changed 发完了（v3.0.5 的 1.5s 延迟回归根因）。
-    domain = entity_id.split(".", 1)[0]
-    watch = (_subscribe_state_settled(hass, entity_id)
-             if domain not in _NO_SETTLE_DOMAINS else (None, None))
-    settled, unsubscribe = watch
     try:
-        # v3.0.4（审计）：blocking=False 时 handler 在后台执行，校验失败/抛异常
-        # 只会进 HA 日志，本函数仍返回 (True, "")——小程序以为灯已打开。改为
-        # blocking=True 把服务侧异常带回调用栈；超时/异常统一如实回 false，
-        # 且这里不做任何自动重试（非幂等动作重复下发的风险见常量注释）。
-        await asyncio.wait_for(
-            hass.services.async_call(
-                service_domain, service, dict(payload, entity_id=entity_id),
-                blocking=True,
-            ),
-            timeout=CONTROL_SERVICE_TIMEOUT,
+        # v3.0.6（复核回退）：恢复 v3.0.4 的非阻塞调用。blocking=True 会把
+        # 服务 handler 的完整执行时间算进回执——handler 慢 2s 时小程序控制也
+        # 等 2s（上限甚至到 10s），仍比 v3.0.4 慢。这里的时延契约以 v3.0.4
+        # 为准：服务提交后最多等 state_changed 1.5s；非幂等动作绝不重试。
+        await hass.services.async_call(
+            service_domain, service, dict(payload, entity_id=entity_id),
+            blocking=False,
         )
-    except asyncio.TimeoutError:
-        _release_state_settle(unsubscribe)
-        # 复用既有可映射文案 "control failed"，不新造客户端未映射的英文码；
-        # 超时细节只进日志。状态可能已在后台落地，故绝不自动重试。
-        _LOGGER.warning("全屋设备控制超时 %s.%s(%s): %.1fs 内服务 handler 未返回",
-                        service_domain, service, entity_id, CONTROL_SERVICE_TIMEOUT)
-        return False, "control failed"
     except Exception as e:  # noqa: BLE001 - HA 服务异常要回给用户，不是崩会话
-        _release_state_settle(unsubscribe)
         _LOGGER.warning("全屋设备控制失败 %s.%s(%s): %s",
                         service_domain, service, entity_id, e)
         return False, "control failed"
-    except BaseException:
-        # CancelledError 等：不得把提前注册的 state_changed 监听留在 bus 上
-        _release_state_settle(unsubscribe)
-        raise
     # 等状态真的变了再作废缓存：这样 ack 之后的 get_home 拿到的是新状态，
     # 而不是控制前那份（否则界面会被顶回旧值，见 STATE_SETTLE_TIMEOUT 注释）。
-    if settled is not None:
-        await _await_state_settled(
-            hass, entity_id, STATE_SETTLE_TIMEOUT,
-            settled=settled, unsubscribe=unsubscribe)
+    if entity_id.split(".", 1)[0] not in _NO_SETTLE_DOMAINS:
+        await _await_state_settled(hass, entity_id, STATE_SETTLE_TIMEOUT)
     clear_cache(hass)
     return True, ""

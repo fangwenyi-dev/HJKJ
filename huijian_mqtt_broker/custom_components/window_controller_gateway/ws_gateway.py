@@ -1622,17 +1622,47 @@ def ws_gateway_inherited_token(hass: HomeAssistant) -> Optional[str]:
 async def async_store_ws_gateway_token(
     hass: HomeAssistant, token: str, source_entry_id: Optional[str] = None
 ) -> None:
-    """把用户设置的令牌同步为安装级共享值，并继承给其余全部条目。
+    """把**当前生效条目**设置的令牌同步为安装级共享值，并继承给其余全部条目。
 
     由 OptionsFlow 调用（set_token 那条路径在 WsGatewayServer._persist_token
     里同口径写入）。source_entry_id 是当前选项页条目——它由 HA 在
     async_create_entry 后自己落盘，这里跳过以免重复更新触发额外 reload。
+
+    v3.0.6 复核：只有当前生效条目（首个未禁用且 WS 开启的条目）保存选项，
+    才允许把它的令牌广播给其他条目。若非生效条目 B 保存了一次选项，旧形
+    会把 B 的旧自定义令牌同步进生效条目 A；A 的 options 一变，运行服务器
+    下一次 ensure 就切到 B 的令牌，原有默认/自定义客户端立刻 401。v3.0.4
+    的语义是“B 只改 B”，运行态不受影响；这里按该语义设闸。
     """
-    _set_shared_ws_token(hass, token)
     try:
         entries = list(hass.config_entries.async_entries(DOMAIN))
     except Exception:  # noqa: BLE001
         entries = []
+    if source_entry_id is not None:
+        active_entry_id = None
+        try:
+            for entry in entries:
+                try:
+                    options = entry.options or {}
+                    if getattr(entry, "disabled_by", None):
+                        continue
+                    if not options.get(CONF_WS_GATEWAY_ENABLED,
+                                        DEFAULT_WS_GATEWAY_ENABLED):
+                        continue
+                except Exception:  # noqa: BLE001 - 单条目脏数据不影响判定
+                    continue
+                active_entry_id = getattr(entry, "entry_id", None)
+                break
+        except Exception:  # noqa: BLE001 - 极早期/测试替身
+            active_entry_id = None
+        if active_entry_id != source_entry_id:
+            _LOGGER.info(
+                "WS 网关选项保存来源 %s 不是当前生效条目（生效：%s），"
+                "只保存该条目自身，不改运行态令牌",
+                source_entry_id, active_entry_id or "无",
+            )
+            return
+    _set_shared_ws_token(hass, token)
     for entry in entries:
         try:
             if (source_entry_id is not None
@@ -1694,7 +1724,8 @@ def ws_gateway_wanted(hass: HomeAssistant) -> Optional[Tuple[int, str]]:
     只是该值的镜像（供新增条目/选项页继承，不反过来覆盖运行态）。这样：
       · 升级不会把休眠条目的旧自定义令牌变成当前令牌；
       · 共享文件写盘失败/滞后不会让重启后的运行令牌回退；
-      · 选项页/set_token 已把自定义值同步到所有条目，删除一个条目也不会回退。
+      · 生效条目保存选项/set_token 已把自定义值同步到所有条目，删除一个条目
+        也不会回退；非生效条目保存选项只改自己，不触碰运行态（v3.0.6 复核）。
     """
     for entry in hass.config_entries.async_entries(DOMAIN):
         # 审计 2026-09-30 E-2：禁用条目不算有效配置。这是本仓已经收过口的纪律
