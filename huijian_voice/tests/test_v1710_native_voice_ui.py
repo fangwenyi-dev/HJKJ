@@ -7,7 +7,8 @@
    HA 自带/原生 Assist 或键盘，不做录音文件回退）；
 2. 大模型四个全局开关改即改即存，并在引擎页保留常驻保存条，修复旧保存
    按钮被移到「设备与设置」导致用户勾选后误以为已保存的根因；
-3. 手机端六个入口保持顶部横向滚动；保存条固定在底部，内容不被遮挡。
+3. 手机端入口保持顶部横向滚动；保存条固定在底部，内容不被遮挡。
+   （2026-12-31：新增「音乐」页签 → 七个入口）
 """
 import re
 from pathlib import Path
@@ -41,20 +42,20 @@ def test_head_drops_deleted_pwa_manifest_and_apple_icon_references():
     assert not (WWW / "manifest.json").exists()
 
 
-def test_six_lora_text_tabs_and_voice_is_first_class():
+def test_lora_text_tabs_and_voice_is_first_class():
     html = _read("index.html")
     nav = _nav(html)
-    assert nav.count('role="tab"') == 6
+    assert nav.count('role="tab"') == 7
     assert 'role="tablist"' in nav
-    assert 'href="./"' not in nav, "管理页只保留这六个内部入口"
+    assert 'href="./"' not in nav, "管理页只保留这些内部入口"
     assert re.findall(r'data-v2-tab="([^"]+)"', nav) == [
-        "overview", "voice", "models", "backend", "scenes", "devices",
+        "overview", "voice", "models", "backend", "scenes", "music", "devices",
     ]
     # LoRa 同款：纯文字页签，不在页签里塞图标/短标签第二套字。
     assert 'class="nav-ico"' not in nav
     assert 'tab-label-short' not in nav
     assert re.findall(r'>([^<>]+)</button>', nav) == [
-        "概览", "手机语音", "语音模型", "大模型后端", "场景与自动化", "设备与设置",
+        "概览", "手机语音", "语音模型", "大模型后端", "场景与自动化", "音乐", "设备与设置",
     ]
     assert '<section id="tab-voice"' in html
 

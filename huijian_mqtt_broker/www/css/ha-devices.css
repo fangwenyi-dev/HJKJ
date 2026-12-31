@@ -548,6 +548,13 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .hmr-track i { color: var(--text-muted); font-style: normal; }
+/* 媒体卡自 v2.7.4 起不显示音量/静音区：静音时在曲目行最左侧给出明确标记，
+   否则点播放只会得到"已发送"而没有声音，用户无从判断。 */
+.hmr-track i.hmr-mute-tag {
+    display: inline-block; margin-right: 5px; padding: 0 5px; border-radius: 999px;
+    background: rgba(251, 146, 60, .16); color: #fdba74;
+    font-size: 9.5px; line-height: 15px; vertical-align: 1px;
+}
 /* 中间：进度条吃满剩余宽度（把空白利用起来），时间紧跟其后 */
 .hmr-mid { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 9px; min-width: 0; }
 .hmr-bar {

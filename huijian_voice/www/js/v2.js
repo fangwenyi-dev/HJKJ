@@ -1,13 +1,14 @@
 (function () {
     "use strict";
 
-    // ── 6 个页签把原来的 7 个区段收拢；大模型与本地语音模型分成两页 ──
+    // ── 7 个页签把原来的区段收拢；大模型与本地语音模型分成两页，音乐单独一页 ──
     var TOP_GROUPS = {
         overview: ["tab-status"],
         voice: ["tab-voice"],
         models: ["tab-settings", "tab-models", "tab-debug"],
         backend: ["tab-backend"],
         scenes: ["tab-scenes"],
+        music: ["tab-music"],
         devices: ["tab-ota", "tab-pair", "tab-system"]
     };
     var topTabs = Array.prototype.slice.call(document.querySelectorAll(".v2-top-tabs .top-tab[data-v2-tab]"));
@@ -40,6 +41,7 @@
                 models: "models", debug: "models",
                 backend: "backend", llm: "backend",
                 scenes: "scenes",
+                music: "music", ma: "music", music_assistant: "music",
                 devices: "devices", ota: "devices", pair: "devices", system: "devices"
             };
             if (q && TOP_GROUPS[q]) return q;
@@ -123,6 +125,11 @@
         } else if (name === "scenes") {
             if (typeof window.loadScenes === "function") window.loadScenes();
             if (typeof window.loadAutomations === "function") window.loadAutomations();
+        } else if (name === "music") {
+            loadSettingsOnce().catch(function (e) {
+                toast("读取设置失败：" + (e && e.message ? e.message : "请稍后重试"));
+            });
+            if (typeof window.refreshMusicTab === "function") window.refreshMusicTab();
         } else if (name === "devices") {
             loadSettingsOnce().catch(function (e) {
                 toast("读取设置失败：" + e.message);
@@ -1240,6 +1247,14 @@
             system.dataset.v2LegacyGuard = "1";
             system.addEventListener("input", bump);
             system.addEventListener("change", bump);
+        }
+        // 2026-12-31：音乐设置卡搬到独立「音乐」页，#tab-music 内的编辑同样要
+        // 递增版本（未保存的音乐映射/端点不能被慢 GET 的旧设置快照覆盖）。
+        var music = document.getElementById("tab-music");
+        if (music && music.dataset.v2LegacyGuard !== "1") {
+            music.dataset.v2LegacyGuard = "1";
+            music.addEventListener("input", bump);
+            music.addEventListener("change", bump);
         }
     }
 

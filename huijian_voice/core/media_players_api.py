@@ -33,6 +33,10 @@ async def players_payload(ctx) -> dict:
     except Exception as e:
         states = {}
         logger.debug("[播放器] states 读取失败：%s", e)
+    # 实体注册表 platform（集成名）：音乐页要标出哪些是 Music Assistant 托管
+    # 的播放器（只有它们能被语音点歌的 play_media 直接调用）；读不到时按空串，
+    # 不阻断列表本身（现有下拉仍可用）。
+    platforms = getattr(ha, "_entity_platform", {}) or {}
     for eid, ent in (states or {}).items():
         if not str(eid).startswith("media_player."):
             continue
@@ -42,8 +46,12 @@ async def players_payload(ctx) -> dict:
             "entity_id": eid,
             "name": str(attrs.get("friendly_name") or eid.split(".", 1)[1]),
             "state": str(ent.get("state") or ""),
+            "platform": str(platforms.get(eid) or ""),
         })
-    players.sort(key=lambda p: (p["name"], p["entity_id"]))
+    # Music Assistant 托管的播放器排前面（语音点歌只认它们），其余按名称。
+    players.sort(key=lambda p: (
+        0 if p["platform"] == "music_assistant" else 1,
+        p["name"], p["entity_id"]))
     if not players:
         note = str(getattr(ha, "last_error", "") or "") or \
             "HA 里暂无 media_player 实体（未接音箱或集成未连通）"

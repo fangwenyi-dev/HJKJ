@@ -17,9 +17,9 @@
 <meta name="theme-color" content="#071426">
 <title>慧尖语音 · 管理后台</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<link rel="stylesheet" href="css/huijian.css?v=1.7.21">
-<link rel="stylesheet" href="css/voice.css?v=1.7.21">
-<link rel="stylesheet" href="css/v2.css?v=1.7.21">
+<link rel="stylesheet" href="css/huijian.css?v=1.7.22">
+<link rel="stylesheet" href="css/voice.css?v=1.7.22">
+<link rel="stylesheet" href="css/v2.css?v=1.7.22">
 </head>
 <body>
 <!-- 「星辰大海」背景层（与网关加载项同一设计标准/同一固定种子＝同一片天）：
@@ -76,6 +76,7 @@
   <button class="top-tab" type="button" role="tab" data-v2-tab="models" aria-selected="false">语音模型</button>
   <button class="top-tab" type="button" role="tab" data-v2-tab="backend" aria-selected="false">大模型后端</button>
   <button class="top-tab" type="button" role="tab" data-v2-tab="scenes" aria-selected="false">场景与自动化</button>
+  <button class="top-tab" type="button" role="tab" data-v2-tab="music" aria-selected="false">音乐</button>
   <button class="top-tab" type="button" role="tab" data-v2-tab="devices" aria-selected="false">设备与设置</button>
 </nav>
 <nav class="hj-nav" hidden>
@@ -313,19 +314,6 @@
     </details>
   </div>
 
-  <div class="card"><h3>音乐（语音点歌 · 过渡带）</h3>
-    <div class="hj-row" style="align-items:flex-end">
-      <div style="flex:1 1 240px"><label class="hj-field">播放端点（自动取自 HA 的 media_player 实体列表；需先安装 Music Assistant 加载项并把本地曲库/电台挂进它，由其托管该播放器；说"播放周杰伦/暂停/下一首/停止播放/现在放的是什么歌"即达。留空=点歌只回配置指引，不抢闲聊）</label><select id="music_player"></select></div>
-      <div style="flex:0 0 auto"><button type="button" class="act gray" id="mp_refresh">刷新列表</button></div>
-      <div style="flex:1 1 100%"><span class="hint" id="mp_panel"></span></div>
-    </div>
-    <div class="hj-row"><div style="flex:1 1 100%"><label class="hj-field">区域→播放端点映射（"在客厅放音乐/用卧室的音箱播放周杰伦"按此选端点，未映射区域自动回退默认端点并如实播报。区域名可用 HA 区域联想，也可手填）</label>
-      <div id="music_areas_box"></div>
-      <button type="button" class="act gray" id="ma_add" style="margin-top:6px">＋ 添加区域映射</button></div></div>
-    <datalist id="mp_areas_dl"></datalist>
-    <div class="hj-row"><div><label><input id="music_wait" type="checkbox" style="width:auto"> 点歌后提示"可能要等一小会儿"<span class="label-detail">（慧尖卫星整曲下载形态的首音预期管理；第三方秒开音箱可关）</span></label></div></div>
-  </div>
-
   <div class="card" id="cardSecurity"><h3>安全与省电</h3>
     <div class="hj-row">
       <div><label><input id="req_token" type="checkbox" style="width:auto"> 设备连接强制校验 token<span class="label-detail">（默认关=局域网免配直连）</span></label></div>
@@ -451,6 +439,62 @@
   </div>
 </section>
 
+<!-- ══ 音乐 · Music Assistant（2026-12-31）══ -->
+<section id="tab-music">
+  <div class="v2-page-lead">
+    <p class="v2-kicker">Music Assistant</p>
+    <h2>音乐</h2>
+    <p>语音点歌由 Music Assistant 托管。先把加载项/集成添加好，并让 MA 真正把声音送到音箱，再选择语音点歌的播放端点。</p>
+    <p class="v2-save-lead">本页改动点下方「保存音乐设置」。</p>
+  </div>
+
+  <div class="card" id="maStatusCard">
+    <h3>Music Assistant 状态</h3>
+    <div id="maStatusBody"><div class="hint">正在检查…</div></div>
+    <div class="hj-row" style="margin-top:10px;align-items:center">
+      <div style="flex:0 0 auto"><button type="button" class="v2-btn" id="maStatusRefresh">刷新状态</button></div>
+      <div style="flex:1 1 220px"><span class="hint" id="maStatusMsg"></span></div>
+    </div>
+  </div>
+
+  <div class="card" id="maSetupCard" hidden>
+    <h3>添加 Music Assistant</h3>
+    <div id="maSetupBody"></div>
+  </div>
+
+  <div class="card" id="maGuideCard">
+    <h3>让音箱出声（重要）</h3>
+    <ol class="ma-steps">
+      <li><b>添加加载项与集成</b>：在上面点「安装并添加 Music Assistant」。Home Assistant 会自动安装/启动 Music Assistant 加载项并把集成添加到本机，只需操作一次。</li>
+      <li><b>在 Music Assistant 里添加音乐来源</b>：例如本地曲库目录、电台/播客。点「打开 Music Assistant」进入它的管理页操作。</li>
+      <li><b>把 MA 的播放输出设为实际音箱</b>：例如 HomePod 要在 Music Assistant 里选择「使用苹果播放」（AirPlay 输出）。如果 MA 只是在排队却没有输出到音箱，HA 里的苹果音箱实体会一直待机，任何播放按钮都不会有声音；小米音箱也要确认 MA 已接通它的播放通道。</li>
+      <li><b>回到本页选择播放端点</b>：下拉中带「Music Assistant」标记的才是 MA 托管的实体，语音点歌会直接调用它；非 MA 的实体只能做播控。</li>
+    </ol>
+  </div>
+
+  <div class="card" id="maPlayersCard">
+    <h3>Music Assistant 播放器</h3>
+    <div id="maPlayersBody" class="hint">正在读取…</div>
+  </div>
+
+  <div class="card" id="cardMusic"><h3>音乐（语音点歌 · 过渡带）</h3>
+    <div class="hj-row" style="align-items:flex-end">
+      <div style="flex:1 1 240px"><label class="hj-field">播放端点（自动取自 HA 的 media_player 实体列表；需先安装 Music Assistant 加载项并把本地曲库/电台挂进它，由其托管该播放器；说"播放周杰伦/暂停/下一首/停止播放/现在放的是什么歌"即达。留空=点歌只回配置指引，不抢闲聊）</label><select id="music_player"></select></div>
+      <div style="flex:0 0 auto"><button type="button" class="act gray" id="mp_refresh">刷新列表</button></div>
+      <div style="flex:1 1 100%"><span class="hint" id="mp_panel"></span></div>
+    </div>
+    <div class="hj-row"><div style="flex:1 1 100%"><label class="hj-field">区域→播放端点映射（"在客厅放音乐/用卧室的音箱播放周杰伦"按此选端点，未映射区域自动回退默认端点并如实播报。区域名可用 HA 区域联想，也可手填）</label>
+      <div id="music_areas_box"></div>
+      <button type="button" class="act gray" id="ma_add" style="margin-top:6px">＋ 添加区域映射</button></div></div>
+    <datalist id="mp_areas_dl"></datalist>
+    <div class="hj-row"><div><label><input id="music_wait" type="checkbox" style="width:auto"> 点歌后提示"可能要等一小会儿"<span class="label-detail">（慧尖卫星整曲下载形态的首音预期管理；第三方秒开音箱可关）</span></label></div></div>
+    <div class="hint" style="margin-top:10px">
+      <button class="act" id="saveMusicBtn">保存音乐设置</button>
+      <span id="saveMusicMsg" class="mut"></span>
+    </div>
+  </div>
+</section>
+
 <!-- ══ 调试 ══ -->
 <section id="tab-debug">
   <details class="v2-debug-details">
@@ -507,7 +551,7 @@
 
 <script>
 "use strict";
-const CURRENT_VERSION = "1.7.21";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
+const CURRENT_VERSION = "1.7.22";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
 // 音色表 = kokoro-multi-lang-v1_1 官方 103 sid 全表（k2-fsa docs sid 表实证；
 // 标注=对用户上传试听样本的 CAM++ 声纹溯源榜：v1_1 不含晓晓/云扬，
 // sid18=zf_026 女声最似晓晓(0.454 全场最近)，sid81=zm_055 最似云扬）
@@ -980,7 +1024,9 @@ function _mpOptions(sel, cur) {
   sel.innerHTML = "";
   sel.add(new Option("（不指定 = 点歌只回配置指引）", ""));
   _mps.forEach(p => sel.add(new Option(
-    (p.state === "unavailable" ? "⚠ " : "") + `${p.name} · ${p.entity_id}`, p.entity_id)));
+    (p.state === "unavailable" ? "⚠ " : "") + `${p.name} · ${p.entity_id}`
+      + (p.platform === "music_assistant" ? "（Music Assistant）"
+         : (p.platform ? `（${p.platform} · 非 MA）` : "")), p.entity_id)));
   if (cur && !_mps.some(p => p.entity_id === cur))
     sel.add(new Option(`⚠ ${cur}（当前 HA 中未找到，请改选或清空）`, cur));
   sel.value = cur;   // 空值=「不指定」；stale 值有上项兜底，绝不静默丢
@@ -1528,9 +1574,10 @@ $("#regenBtn").onclick = async ()=>{
   try { await post("/api/token/regenerate",{}); toast("已重置"); loadEndpoints(); } catch(e){ toast(e.message); }
 };
 </script>
-<script src="js/starsky.js?v=1.7.21"></script>
-<script src="js/sea-bg.js?v=1.7.21"></script>
-<script src="js/native-assist.js?v=1.7.21"></script>
-<script src="js/v2.js?v=1.7.21"></script>
+<script src="js/starsky.js?v=1.7.22"></script>
+<script src="js/sea-bg.js?v=1.7.22"></script>
+<script src="js/native-assist.js?v=1.7.22"></script>
+<script src="js/music-assistant.js?v=1.7.22"></script>
+<script src="js/v2.js?v=1.7.22"></script>
 </body>
 </html>

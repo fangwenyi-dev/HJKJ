@@ -61,6 +61,8 @@ def make_admin_app(ctx) -> web.Application:
     ota_api.setup(app, ctx)
     from . import media_players_api       # 播放器候选列表（设置-音乐 下拉选端点，同惯例）
     media_players_api.setup(app, ctx)
+    from . import music_assistant_api     # 音乐页：MA 状态/添加集成/流程轮询
+    music_assistant_api.setup(app, ctx)
     from . import web_terminal_api        # 手机 Web 语音终端（方案 A：加载项自有 Ingress）
     web_terminal_api.setup(app, ctx)
     return app

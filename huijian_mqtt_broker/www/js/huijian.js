@@ -2220,7 +2220,8 @@
             // 滑杆的无障碍语义保持独立。
             var a11yLabel = (d.name || '媒体') + '，' + track
                 + (artist ? '，' + artist : '')
-                + (online ? (playing ? '，播放中' : '，待机') : '，不可用')
+                + (online ? ((playing ? '，播放中' : '，待机')
+                    + (d.muted ? '，已静音' : '')) : '，不可用')
                 + (a11yRoom ? '，' + a11yRoom : '') + '，按回车或空格打开详情';
             return '<article class="device-item ha-device bento-card ha-media-row' +
                 (playing ? ' is-on' : '') + (online ? '' : ' is-unavailable') + '"' + attrs +
@@ -2231,7 +2232,9 @@
                 // 控制键与音量靠右——单行平铺时右半边会空一大片。
                 '<span class="hmr-info">' +
                     '<span class="hmr-name">' + escapeHtml(d.name || '媒体') + '</span>' +
-                    '<span class="hmr-track">' + escapeHtml(track) +
+                    '<span class="hmr-track">' +
+                        (d.muted ? '<i class="hmr-mute-tag">已静音</i>' : '') +
+                        escapeHtml(track) +
                         (artist ? '<i> · ' + escapeHtml(artist) + '</i>' : '') + '</span>' +
                 '</span>' +
                 (dur > 0
@@ -2871,11 +2874,27 @@
                 return;
             }
             if (target.hasAttribute('data-ha-media')) {
+                // 2026-12-31：卡片上的音量/静音区自 v2.7.4 收起后，音箱处于
+                // 静音时点「播放」只会看到"已发送"却没有任何声音（现场小米音箱
+                // is_volume_muted=true）。未在播放却按了播放，先取消静音再起播；
+                // 正在播放时该键仍是"暂停"，不会顺手改静音状态。
+                var playUnmute = card.getAttribute('data-ha-muted') === '1' &&
+                    card.getAttribute('data-ha-on') !== '1';
                 haRunAction(target, function () {
+                    if (playUnmute) {
+                        card.setAttribute('data-ha-muted', '0');
+                        return haCallService('media_player', 'volume_mute', {
+                            entity_id: entity, is_volume_muted: false
+                        }).then(function () {
+                            return haCallService('media_player', 'media_play_pause', {
+                                entity_id: entity
+                            });
+                        });
+                    }
                     return haCallService('media_player', 'media_play_pause', {
                         entity_id: entity
                     });
-                }, '播放/暂停已发送');
+                }, playUnmute ? '已取消静音并播放' : '播放/暂停已发送');
                 return;
             }
             // v2.3.4：媒体卡补齐上一曲/下一曲/静音/音源/音量（此前只有播放暂停）。
@@ -3449,7 +3468,9 @@
             // 面板根状态位（W7 后与控件标记 data-ha-shuffle / data-ha-repeat 分名）。
             // 以前 patch 不写这里：点完随机/循环后一旦轮询走 patch，下一次点击读到的
             // 就是打开面板时的旧状态，发出与界面相反的命令。
-            panel.setAttribute('data-ha-on', d.on ? '1' : '0');
+            // media_player 的 data-ha-on 是 playing（不是 d.on）；播放键的
+            // 「静音且未在播放 → 先取消静音」判据靠它区分"起播"与"暂停"。
+            panel.setAttribute('data-ha-on', d.playing ? '1' : '0');
             panel.setAttribute('data-ha-muted', d.muted ? '1' : '0');
             panel.setAttribute('data-ha-shuffle-on', d.shuffle ? '1' : '0');
             panel.setAttribute('data-ha-repeat-mode', String(d.repeat || 'off'));
@@ -3964,7 +3985,10 @@
             // 上下文属性挂在面板上：面板内的控件通过 haActionScope 取到它们。
             panel.setAttribute('data-ha-entity', String(d.entity_id || ''));
             panel.setAttribute('data-ha-type', domain);
-            panel.setAttribute('data-ha-on', d.on ? '1' : '0');
+            // media_player 的 data-ha-on 是 playing（不是 d.on）；播放键的
+            // 「静音且未在播放 → 先取消静音」判据靠它区分"起播"与"暂停"。
+            panel.setAttribute('data-ha-on',
+                (domain === 'media_player' ? d.playing : d.on) ? '1' : '0');
             panel.setAttribute('data-ha-target', d.target === null || d.target === undefined ? '' : String(d.target));
             panel.setAttribute('data-ha-min', d.min_temp == null ? '' : String(d.min_temp));
             panel.setAttribute('data-ha-max', d.max_temp == null ? '' : String(d.max_temp));

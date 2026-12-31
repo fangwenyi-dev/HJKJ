@@ -1,0 +1,290 @@
+# -*- coding: utf-8 -*-
+"""语音加载项 Web「音乐」页（Music Assistant 引导/添加/播放器）回归钉。
+
+后端只驱动 HA 的 music_assistant 配置流程（HA 自己负责安装/启动加载项、
+读取 discovery 凭据、创建集成）；前端不直接碰 HA Core/Supervisor。
+"""
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+
+from core import media_players_api, music_assistant_api as ma
+from core.admin_api import make_admin_app
+
+ROOT = Path(__file__).resolve().parents[1]
+WWW = ROOT / "www"
+
+
+class FakeHA:
+    def __init__(self, *, entries=None, handlers=None, states=None,
+                 platforms=None, flow_start=None, flow_advance=None,
+                 flow_get=None, flow_cancel=None):
+        self.entries = entries if entries is not None else []
+        self.handlers = handlers if handlers is not None else ["music_assistant"]
+        self._states = states or {}
+        self._entity_platform = platforms or {}
+        self.flow_start = flow_start
+        self.flow_advance = flow_advance
+        self.flow_get = flow_get
+        self.flow_cancel = flow_cancel
+        self.calls = []
+
+    async def states(self):
+        return dict(self._states)
+
+    async def area_names(self):
+        return ["客厅", "办公室"]
+
+    async def rest_get(self, path, timeout=6.0):
+        self.calls.append(("GET", path))
+        if path.endswith("/config_entries/entry"):
+            return self.entries
+        if path.endswith("/flow_handlers"):
+            return self.handlers
+        if "/config_entries/flow/" in path:
+            return self.flow_get
+        return None
+
+    async def rest_write(self, method, path, body=None, timeout=8.0):
+        self.calls.append((method, path, body))
+        if path.endswith("/config_entries/flow"):
+            return self.flow_start
+        if path.endswith("/config_entries/flow/abc12345"):
+            if method == "DELETE":
+                return self.flow_cancel
+            return self.flow_advance
+        return {"success": False, "error": "unexpected path"}
+
+
+class FakeSettings:
+    def __init__(self, music=None):
+        self.music = music or {"player_entity": "media_player.office",
+                               "area_entities": {"办公室": "media_player.office"},
+                               "expect_wait_note": True}
+
+    def get(self, key, default=None):
+        return self.music if key == "music" else default
+
+
+async def _server_ok():
+    return {"reachable": True, "version": "2.11.3", "name": "Music Assistant",
+            "schema_version": 133, "onboard_done": True,
+            "homeassistant_addon": True, "base_url": "http://192.168.1.91:8095"}
+
+
+async def _server_down():
+    return {"reachable": False, "error": "Connection refused"}
+
+
+def _ma_entries():
+    return [{"domain": "music_assistant", "entry_id": "E1",
+             "title": "Music Assistant", "state": "loaded",
+             "supports_reconfigure": True}]
+
+
+def _ctx(ha, music=None):
+    return SimpleNamespace(ha=ha, settings=FakeSettings(music), store=None, tts=None)
+
+
+def test_status_reports_integration_server_and_ma_players():
+    ha = FakeHA(
+        entries=_ma_entries(),
+        states={
+            "media_player.office": {
+                "state": "playing",
+                "attributes": {"friendly_name": "办公室", "media_title": "一点点",
+                               "media_artist": "周杰伦", "volume_level": 0.18}},
+            "media_player.offline": {
+                "state": "unavailable",
+                "attributes": {"friendly_name": "离线音箱"}},
+            "media_player.apple_tv": {
+                "state": "idle", "attributes": {"friendly_name": "办公室"}},
+            "media_player.eb60": {
+                "state": "idle",
+                "attributes": {"friendly_name": "慧尖卫星", "app_id": "music_assistant"}},
+            "light.x": {"state": "on", "attributes": {}},
+        },
+        platforms={"media_player.office": "music_assistant",
+                   "media_player.offline": "music_assistant",
+                   "media_player.apple_tv": "apple_tv",
+                   "media_player.eb60": ""},
+    )
+    j = asyncio.run(ma.status_payload(_ctx(ha), fetch_server=_server_ok))
+    assert j["ok"] is True
+    assert j["integration"]["installed"] is True
+    assert j["integration"]["loaded"] is True
+    assert j["integration"]["entry_id"] == "E1"
+    assert j["flow_checked"] is True and j["flow_available"] is True
+    assert j["server"]["reachable"] is True
+    assert j["server"]["version"] == "2.11.3"
+    ids = [p["entity_id"] for p in j["players"]]
+    assert ids[0] == "media_player.office"       # playing 排最前
+    assert "media_player.eb60" in ids            # app_id 回退也能识别 MA 播放器
+    assert "media_player.apple_tv" not in ids    # 非 MA 实体不进 MA 播放器卡
+    assert j["players_unavailable"] == 1         # offline 计数
+    assert j["app_path"] == "/app/d5369777_music_assistant"
+    assert j["addon_path"] == "/hassio/addon/d5369777_music_assistant/info"
+    assert j["music"]["player_entity"] == "media_player.office"
+
+
+def test_status_without_ha_is_fail_open():
+    j = asyncio.run(ma.status_payload(
+        SimpleNamespace(ha=None, settings=None, store=None, tts=None),
+        fetch_server=_server_down))
+    assert j["ok"] is True
+    assert j["integration"]["checked"] is False
+    assert j["integration"]["error"]
+    assert j["server"]["reachable"] is False
+    assert j["players"] == []
+
+
+def test_setup_start_already_configured_does_not_start_flow():
+    ha = FakeHA(entries=_ma_entries())
+    res = asyncio.run(ma.setup_start(_ctx(ha)))
+    assert res["ok"] is True and res["already"] is True
+    assert not any(c[0] == "POST" for c in ha.calls)
+
+
+def test_setup_start_creates_flow_and_normalizes_form():
+    ha = FakeHA(flow_start={
+        "flow_id": "abc12345", "type": "form", "step_id": "on_supervisor",
+        "handler": "music_assistant",
+        "data_schema": {"type": "boolean", "name": "use_app", "default": True},
+    })
+    res = asyncio.run(ma.setup_start(_ctx(ha)))
+    assert res["ok"] is True
+    assert res["flow"]["flow_id"] == "abc12345"
+    assert res["flow"]["type"] == "form"
+    assert res["flow"]["step_id"] == "on_supervisor"
+    assert res["flow"]["data_schema"]["name"] == "use_app"
+    post = [c for c in ha.calls if c[0] == "POST"][0]
+    assert post[1] == "/api/config/config_entries/flow"
+    assert post[2] == {"handler": "music_assistant"}
+
+
+def test_setup_start_reports_unavailable_flow_handler():
+    ha = FakeHA(handlers=["other_integration"])
+    res = asyncio.run(ma.setup_start(_ctx(ha)))
+    assert res["ok"] is False and res["code"] == "flow_unavailable"
+    assert not any(c[0] == "POST" for c in ha.calls)
+
+
+def test_setup_advance_posts_data_and_returns_progress():
+    ha = FakeHA(flow_advance={
+        "flow_id": "abc12345", "type": "progress", "step_id": "install_app",
+        "progress_action": "install_app"})
+    res = asyncio.run(ma.setup_advance(_ctx(ha), {
+        "flow_id": "abc12345", "data": {"use_app": True}}))
+    assert res["ok"] is True
+    assert res["flow"]["type"] == "progress"
+    assert res["flow"]["step_id"] == "install_app"
+    call = [c for c in ha.calls if c[0] == "POST"][0]
+    assert call[1] == "/api/config/config_entries/flow/abc12345"
+    assert call[2] == {"use_app": True}
+
+
+def test_setup_advance_rejects_bad_flow_id():
+    ha = FakeHA(flow_advance={"flow_id": "x", "type": "form"})
+    res = asyncio.run(ma.setup_advance(_ctx(ha), {"flow_id": "../x", "data": {}}))
+    assert res["ok"] is False and res["code"] == "bad_flow_id"
+    assert ha.calls == []
+
+
+def test_setup_flow_returns_external_step_and_cancel_deletes():
+    ha = FakeHA(
+        flow_get={"flow_id": "abc12345", "type": "external_step",
+                  "step_id": "onboarding",
+                  "url": "http://ha/app/d5369777_music_assistant"},
+        flow_cancel={"success": True, "message": "Flow aborted"},
+    )
+    res = asyncio.run(ma.setup_flow(_ctx(ha), "abc12345"))
+    assert res["ok"] is True
+    assert res["flow"]["type"] == "external_step"
+    assert res["flow"]["url"].endswith("/app/d5369777_music_assistant")
+    cancel = asyncio.run(ma.setup_cancel(_ctx(ha), {"flow_id": "abc12345"}))
+    assert cancel["ok"] is True
+    delete = [c for c in ha.calls if c[0] == "DELETE"][0]
+    assert delete[1] == "/api/config/config_entries/flow/abc12345"
+
+
+def test_abort_reason_maps_to_chinese():
+    ha = FakeHA(flow_advance={
+        "flow_id": "abc12345", "type": "abort", "reason": "app_install_failed"})
+    res = asyncio.run(ma.setup_advance(_ctx(ha), {"flow_id": "abc12345", "data": {}}))
+    assert res["ok"] is True
+    assert res["flow"]["type"] == "abort"
+    assert "安装失败" in res["flow"]["reason_text"]
+    res2 = ma._flow_payload({
+        "flow_id": "abc12345", "type": "abort", "reason": "already_configured"})
+    assert res2["flow"]["reason_text"] == "Music Assistant 已经添加过了"
+
+
+def test_media_players_payload_exposes_platform_and_sorts_ma_first():
+    class HA:
+        _entity_platform = {"media_player.ma": "music_assistant"}
+
+        async def states(self):
+            return {
+                "media_player.zeta": {"state": "idle",
+                                      "attributes": {"friendly_name": "普通音箱"}},
+                "media_player.ma": {"state": "idle",
+                                    "attributes": {"friendly_name": "苹果音箱"}},
+            }
+
+        async def area_names(self):
+            return ["办公室"]
+
+    j = asyncio.run(media_players_api.players_payload(SimpleNamespace(ha=HA())))
+    assert [p["entity_id"] for p in j["players"]] == ["media_player.ma", "media_player.zeta"]
+    assert j["players"][0]["platform"] == "music_assistant"
+    assert j["players"][1]["platform"] == ""
+
+
+def test_music_page_routes_mounted():
+    app = make_admin_app(_ctx(FakeHA()))
+    paths = {r.resource.canonical for r in app.router.routes()}
+    assert {"/api/music/status", "/api/music/setup/start",
+            "/api/music/setup/advance", "/api/music/setup/flow",
+            "/api/music/setup/cancel"} <= paths
+    assert "/api/media_players" in paths
+
+
+# ── 前端契约 ─────────────────────────────────────────────────────────
+def test_music_tab_and_cards_present():
+    html = (WWW / "index.html").read_text(encoding="utf-8")
+    assert 'data-v2-tab="music"' in html
+    assert '<section id="tab-music"' in html
+    for marker in ('id="maStatusCard"', 'id="maSetupCard"', 'id="maGuideCard"',
+                   'id="maPlayersCard"', 'id="cardMusic"', 'id="saveMusicBtn"',
+                   'id="maStatusRefresh"', 'id="maStatusBody"'):
+        assert marker in html, "音乐页缺 " + marker
+    music = html[html.index('<section id="tab-music"'):]
+    music = music[:music.index("</section>")]
+    for marker in ('id="music_player"', 'id="music_areas_box"', 'id="music_wait"'):
+        assert marker in music, "音乐设置卡没搬进音乐页：" + marker
+    # 苹果/MA 输出根因说明入口
+    assert "使用苹果播放" in music and "AirPlay" in music
+    assert 'js/music-assistant.js' in html
+
+
+def test_v2_tab_group_and_music_refresh_hook():
+    js = (WWW / "js" / "v2.js").read_text(encoding="utf-8")
+    assert 'music: ["tab-music"]' in js
+    assert 'name === "music"' in js
+    assert "refreshMusicTab" in js
+    assert "tab-music" in js          # 设置守卫覆盖音乐页
+
+
+def test_music_assistant_js_uses_admin_api_only():
+    js = (WWW / "js" / "music-assistant.js").read_text(encoding="utf-8")
+    for token in ("/api/music/status", "/api/music/setup/start",
+                  "/api/music/setup/advance", "/api/music/setup/flow",
+                  "/api/music/setup/cancel", "/api/settings"):
+        assert token in js
+    # 浏览器侧不得直连 HA Core / Supervisor 或 MA 自己的 API
+    # （"on_supervisor" 是 HA 配置流程的 step_id，不是 Supervisor API 调用）
+    assert "/api/ha/" not in js
+    assert "http://supervisor" not in js.lower()
+    assert "/api/hassio" not in js.lower()
+    assert "8095/info" not in js
+    assert "refreshMusicTab" in js

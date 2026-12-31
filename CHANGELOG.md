@@ -3,6 +3,13 @@
 所有版本变更记录在此文件中。
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)。
 
+## [3.0.3] - 2026-12-31 · 媒体卡静音可播（先取消静音再起播）与 Apple 根因订正
+
+- **根因订正（Apple 音箱）**：现场复核确认网关媒体卡的实体选择/合并逻辑不需要改——根因是 Music Assistant 的播放输出此前未设为 Apple（AirPlay），MA 只维护队列不出声，HA 的 Apple TV 实体保持 `idle`，点播放当然空转。在 MA 里选「使用苹果播放」后，Apple TV 实体同步 `playing`（`app_id=com.apple.tvairplayd`、曲目《一点点》），对该实体发 `media_play_pause` 可暂停/恢复 MA。此前按“绑错实体”假设做的 `_ha_merge_media` 改动已回退，不在本版。
+- **小米音箱静音根因修复**：xiaomi_home 实体 `is_volume_muted=true`，且该集成不提供 `playing-state`（state 恒 `on`）；媒体卡自 v2.7.4 起隐藏音量/静音区，点播放只提示已发送却没有声音。前端改为：静音且**未在播放**时点播放，先 `volume_mute(false)` 再 `media_play_pause`；正在播放时该键仍只暂停，不顺手改静音。卡片曲目行显示「已静音」标记，详情面板 media 的 `data-ha-on` 改按 `playing` 取值。
+- **验证**：网关全量 **2870 passed / 17 failed**（17 条与改动前基线同名，均为 Windows/Git Bash 环境项）；新增 `tests/test_media_playback_20261231.py` 3 条；真实前端 + 现网 `ha_overview` 数据在 390/1440px 实测（小米卡请求序列为 `volume_mute(false)` → `media_play_pause`，无溢出/无 JS 报错）。
+- **范围**：仅 `www/js/huijian.js`、`www/css/ha-devices.css` 与版本/测试；不改后端、协议、媒体合并或实体选择。
+
 ## [3.0.2] - 2026-12-31 · 复核驱动根因修复（浅色信号色 · 复制图标 · 版本转义 · 命中区 · 对比度 · 光晕溢出 · 死代码）
 
 - **B-1 浅色信号色回归修复**：`starsea-views.css` 的 `.ctrl-btn.primary/.danger/.tilt`（含 hover）由 `html[data-theme]`（不分明暗）收为 `html[data-theme="dark"]`。此前后加载的深色硬编码渐变覆盖了 `starsea.css` 的晨海暖珊瑚/冰蓝规则，浅色下关闭/内倒钮看起来像禁用；现浅色档交回 starsea.css，深色观感不变。
@@ -7288,6 +7295,14 @@ config flow 在 `ensure_mqtt_connection` 之后**立即同步**检查 `hass.data
      ═══════════════════════════════════════════════════════════════════════ -->
 
 # 慧尖HA语音插件 变更日志（版本号线 1.2.x 起，现 1.7.x）
+## [1.7.22] - 2026-12-31 · 新增「音乐」页：Music Assistant 安装/添加/配置引导
+
+- **新页签「音乐」**：语音加载项顶部新增独立音乐页，包含 Music Assistant 状态卡（HA 集成/MA 服务/在线播放器）、添加向导、播放器卡和原音乐设置卡；桌面与手机沿用现有星辰/海天样式。
+- **一键安装/添加 Music Assistant**：后端 `music_assistant_api.py` 通过既有 HA Core REST 通道驱动 HA 自带 `music_assistant` 配置流程（`on_supervisor` 表单 → 自动 `use_app` → 加载项安装/启动进度 → 外部初始设置 → `create_entry`），前端 2s 轮询并支持刷新续跑/取消；不新增 `hassio_api` 权限，不直连 Supervisor 或 MA 自身 API。
+- **状态与播放器**：只列在线的 Music Assistant 平台播放器（含当前曲目/状态），可一键设为默认端点；播放端点下拉标注「Music Assistant」/非 MA 并把 MA 托管实体排前；音乐设置保存只提交 `music` 字段，`#tab-music` 纳入 W-2 设置守卫。
+- **根因引导**：页面明确写出 Apple 音箱“在 MA 里选择「使用苹果播放」/AirPlay 输出”的根因说明，未输出到实际音箱时 MA 只排队不出声、HA 实体保持待机、播放控制空转；同时保留本地曲库/电台、区域端点映射与首音等待提示。
+- **验证**：语音全量 **3825 passed / 9 skipped / 0 failed**；真 HA 金标 `--no-tts --phase all` **PASS 26 / FAIL 0**；真实 HA 无副作用流程验证 start→`on_supervisor`→`manual`→GET→cancel 全通过；浏览器 390/1280 两种状态（已加载 + 未添加完整流程）实测零 JS 报错；ruff/JS 语法/compileall 通过。
+
 ## [1.7.21] - 2026-12-30 · 「海天活水」融合 UI 落地（静态海面流场 / 声呐月 / 薄层卡片）
 
 - **视觉**：深蓝夜空定案色板上新增地平线 + 下方**静态海面流场**背景（`sea-bg.js`，canvas 一次绘制、固定种子、仅 resize/LLM 兜底翻转各重绘一次，无 rAF/持续动画）；管理台卡片薄层化（半透明深蓝 + 发丝边框，无常驻 backdrop-filter）；模型就绪发光点（STT/TTS/NLU 青绿、LLM 兜底琥珀、未就绪静点）。
