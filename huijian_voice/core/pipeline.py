@@ -1702,7 +1702,11 @@ class Pipeline:
         # 标准 media_player 服务。上移原因：「音箱现在放的是什么歌」这类带
         # 设备词前缀的问句会被查询族抢走；now_playing 在带内判序最先，
         # 普通状态查询（"客厅温度""灯什么状态"）不受影响。
-        mcmd = music.parse_music(text, await self._music_areas())
+        areas = await self._music_areas()
+        mcmds = music.parse_music_multi(text, areas)
+        if mcmds:
+            return await self._music_many(mcmds, text, origin)
+        mcmd = music.parse_music(text, areas)
         if mcmd is not None:
             return await self._music(mcmd, text, origin)
         # ⑤b 查询族
@@ -1875,6 +1879,36 @@ class Pipeline:
                      .get("friendly_name") or entity)
             return f"抱歉，{nm} 当前不在线"
         return "抱歉，播放端点没有响应"
+
+    async def _music_many(self, cmds: list[dict], text: str, origin: str) -> Reply:
+        """一句多房点歌：每个区域各自 play_media，启动后互不中断、同时出声。
+
+        只接受 parse_music_multi 产出的「每句都带区域」的 play；两个区域若落到
+        同一个端点，明确拒绝而不是让后一首覆盖前一首。"""
+        resolved = []
+        for cmd in cmds:
+            entity, note = self._resolve_music_entity(cmd)
+            if not entity:
+                return Reply("想点歌的话，先到 设置-音乐 里配置播放端点"
+                             "（Music Assistant 托管的音箱实体）。",
+                             "music", ok=False, trace=["music:多房:未配置端点"])
+            resolved.append(entity)
+        if len(set(resolved)) != len(resolved):
+            return Reply("同一个音箱不能同时播放两首歌，请换成两个不同房间的音箱。",
+                         "music", ok=False, trace=["music:多房:端点重复"])
+        replies = []
+        for cmd in cmds:
+            replies.append(await self._music(cmd, text, origin))
+        chunks = []
+        for idx, reply in enumerate(replies):
+            speech = reply.text
+            if idx and speech.startswith("好的，"):
+                speech = speech[3:]
+            chunks.append(speech)
+        speech = "；".join(chunks)
+        self._remember_turn(origin, text, speech)
+        trace = ["music:多房"] + [t for r in replies for t in (r.trace or [])]
+        return Reply(speech, "music", all(r.ok for r in replies), trace)
 
     async def _music(self, cmd: dict, text: str, origin: str) -> Reply:
         """音乐带执行（P1）：端点解析（区域定向→映射→默认+如实回退）、

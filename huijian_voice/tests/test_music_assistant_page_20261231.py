@@ -15,6 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 WWW = ROOT / "www"
 
 
+def test_music_area_mapping_refuses_duplicate_area() -> None:
+    """v1.7.24：同区域只能绑一个端点；重复行会给用户明确提示而不是静默覆盖。"""
+    html = (WWW / "index.html").read_text(encoding="utf-8")
+    assert "Object.prototype.hasOwnProperty.call(out, a)" in html
+    assert "同一区域只能绑定一个端点" in html
+
+
 class FakeHA:
     def __init__(self, *, entries=None, handlers=None, states=None,
                  platforms=None, flow_start=None, flow_advance=None,

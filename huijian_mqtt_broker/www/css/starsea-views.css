@@ -642,3 +642,58 @@ html[data-theme] #homePanel .room-grid .device-item:not(.ha-device) .room-chip::
         grid-template-columns: repeat(4, minmax(0, 1fr));
     }
 }
+
+/* ==========================================================================
+ * 3.0.4 · 手机端筛选行右侧 HA 语音助手入口
+ * 复用语音加载项 native-assist.js（官方外部总线 / HA 同源对话框）；
+ * 不支持的环境由脚本置 hidden。桌面端不显示，避免改变既有桌面布局。
+ * ========================================================================== */
+.room-voice-btn { display: none; }
+@media (max-width: 640px) {
+    html[data-theme] #homePanel .room-tools .room-voice-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 auto;
+        width: 40px;
+        height: 40px;
+        margin-left: auto;
+        padding: 0;
+        border: 1px solid var(--sea-accent-line);
+        border-radius: 50%;
+        background: var(--sea-accent-soft);
+        color: var(--sea-accent);
+        text-decoration: none;
+        box-shadow: inset 0 1px 0 var(--sea-highlight);
+        -webkit-tap-highlight-color: transparent;
+    }
+    html[data-theme] #homePanel .room-tools .room-voice-btn[hidden] { display: none !important; }
+    html[data-theme] #homePanel .room-tools .room-voice-btn svg {
+        width: 18px;
+        height: 18px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        flex: 0 0 auto;
+    }
+    html[data-theme] #homePanel .room-tools .room-voice-btn:active {
+        background: var(--sea-accent-soft);
+        border-color: var(--sea-accent);
+    }
+    html[data-theme] #homePanel .room-tools .room-voice-btn:focus-visible {
+        outline: 2px solid var(--sea-accent);
+        outline-offset: 2px;
+    }
+}
+@media (max-width: 360px) {
+    html[data-theme] #homePanel .room-tools .room-voice-btn {
+        width: 32px;
+        height: 32px;
+    }
+    html[data-theme] #homePanel .room-tools .room-voice-btn svg {
+        width: 15px;
+        height: 15px;
+    }
+}

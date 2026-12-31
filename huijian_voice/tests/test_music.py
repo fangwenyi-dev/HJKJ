@@ -9,7 +9,7 @@ import asyncio
 import time
 from collections import OrderedDict
 
-from core.nlu.music import parse_music
+from core.nlu.music import parse_music, parse_music_multi
 from core.nlu.fast_path import Plan
 from core.pipeline import Pipeline
 
@@ -303,6 +303,53 @@ def test_parse_music_area_tail_player_phrase():
     assert parse_music("播放周杰伦的音箱", areas) is None
     # 无词表时音箱族同样让位（本轮把音箱族并入 _DEVICE_TAIL 的收紧钉）
     assert parse_music("播放客厅的音箱") is None
+
+
+# ── v1.7.24：一句话多房点歌（不同房间、不同歌曲、同时播放）────────────
+def test_parse_music_multi_two_rooms() -> None:
+    areas = {"办公室", "展厅"}
+    cmds = parse_music_multi(
+        "用办公室音响播放周杰伦晴天，用展厅音响播放周杰伦双截棍", areas)
+    assert cmds == [
+        {"action": "play", "query": "周杰伦晴天", "area": "办公室"},
+        {"action": "play", "query": "周杰伦双截棍", "area": "展厅"},
+    ]
+    # 曲名尾注形不能被拆成多指令（第二段不是音乐令，整句回退原单句解析）
+    assert parse_music_multi("播放周杰伦，客厅的音箱", {"客厅"}) is None
+    assert parse_music_multi("用办公室音响播放晴天", areas) is None
+
+
+def test_music_multi_dispatches_two_rooms_and_keeps_both_playing() -> None:
+    ha = RecHa()
+    p = _pipe(settings=ST({
+        "music.player_entity": "media_player.def",
+        "music.area_entities": {"办公室": "media_player.office",
+                                 "展厅": "media_player.hall"},
+    }), ha=ha)
+    r = arun(p.handle("用办公室音响播放周杰伦晴天，用展厅音响播放周杰伦双截棍"))
+    assert r.source == "music" and r.ok
+    assert "周杰伦晴天" in r.text and "周杰伦双截棍" in r.text
+    assert ha.calls == [
+        ("media_player", "play_media", {
+            "entity_id": "media_player.office",
+            "media_content_type": "music",
+            "media_content_id": "周杰伦晴天"}),
+        ("media_player", "play_media", {
+            "entity_id": "media_player.hall",
+            "media_content_type": "music",
+            "media_content_id": "周杰伦双截棍"}),
+    ]
+
+
+def test_music_multi_refuses_same_endpoint() -> None:
+    ha = RecHa()
+    p = _pipe(settings=ST({
+        "music.player_entity": "media_player.same",
+        "music.area_entities": {"办公室": "media_player.same",
+                                 "展厅": "media_player.same"},
+    }), ha=ha)
+    r = arun(p.handle("用办公室音响播放晴天，用展厅音响播放双截棍"))
+    assert not r.ok and "同一个音箱" in r.text and ha.calls == []
 
 
 def test_now_playing_intents_parse_first():

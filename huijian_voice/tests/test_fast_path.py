@@ -299,6 +299,12 @@ def test_window_pause_survives_music_lookahead(fp):
     assert asyncio.run(fp.match("暂停音乐")) is None
 
 
+def test_multi_room_music_sentence_misses_fast_path(fp):
+    """v1.7.24：一口多房点歌交音乐带，T0 不抢（否则只会播第一首/错误设备）。"""
+    text = "用办公室音响播放周杰伦晴天，用展厅音响播放周杰伦双截棍"
+    assert asyncio.run(fp.match(text)) is None
+
+
 def test_scene_trigger_beats_wholehouse_plan(tc, settings):
     """F1（2026-09-10 跨版本 sweep 实锤）：用户点名创建的触发词若含「所有/全部」
     字样，场景契约必须先于**显式全屋闸**裁决。旧顺序先跑 _wholehouse_plan，把

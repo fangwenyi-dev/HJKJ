@@ -18,11 +18,11 @@
 <meta name="theme-color" content="#040916">
 <title>慧尖语音 · 管理后台</title>
 <link rel="icon" type="image/png" href="img/logo.png">
-<script src="js/theme-boot.js?v=1.7.23"></script>
-<link rel="stylesheet" href="css/huijian.css?v=1.7.23">
-<link rel="stylesheet" href="css/voice.css?v=1.7.23">
-<link rel="stylesheet" href="css/v2.css?v=1.7.23">
-<link rel="stylesheet" href="css/starsea.css?v=1.7.23">
+<script src="js/theme-boot.js?v=1.7.24"></script>
+<link rel="stylesheet" href="css/huijian.css?v=1.7.24">
+<link rel="stylesheet" href="css/voice.css?v=1.7.24">
+<link rel="stylesheet" href="css/v2.css?v=1.7.24">
+<link rel="stylesheet" href="css/starsea.css?v=1.7.24">
 </head>
 <body>
 <!-- 「星辰大海」背景层（与网关加载项同一设计标准/同一固定种子＝同一片天）：
@@ -185,11 +185,11 @@
   <details class="card runtime-card" id="runtimeCard">
     <summary class="runtime-summary">
       <span class="runtime-title">运行信息</span>
-      <span class="runtime-peek" id="runtimePeek">v1.7.23</span>
+      <span class="runtime-peek" id="runtimePeek">v1.7.24</span>
       <span class="v2-disclosure" aria-hidden="true"></span>
     </summary>
     <div class="runtime-body">
-      <div class="kv"><span>前端版本</span><b id="runtimeVersion">v1.7.23</b></div>
+      <div class="kv"><span>前端版本</span><b id="runtimeVersion">v1.7.24</b></div>
       <div class="kv"><span>核心版本</span><b id="runtimeCoreVersion">–</b></div>
       <div class="kv"><span>运行时长</span><b id="runtimeUptime">–</b></div>
       <div class="kv"><span>活动会话</span><b id="runtimeSessions">–</b></div>
@@ -639,7 +639,7 @@
 
 <script>
 "use strict";
-const CURRENT_VERSION = "1.7.23";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
+const CURRENT_VERSION = "1.7.24";           // 与 config.yaml 一致（钉桩测试）；?v= cache-bust 与本行同步 bump
 // 音色表 = kokoro-multi-lang-v1_1 官方 103 sid 全表（k2-fsa docs sid 表实证；
 // 标注=对用户上传试听样本的 CAM++ 声纹溯源榜：v1_1 不含晓晓/云扬，
 // sid18=zf_026 女声最似晓晓(0.454 全场最近)，sid81=zm_055 最似云扬）
@@ -1134,9 +1134,16 @@ function _maCollect() {
     const e = r.querySelector("[data-role=ent]").value;
     if (!a && !e) return;                    // 空行跳过
     if (!a || !e) { bad = true; return; }    // 半配行拦下
+    if (Object.prototype.hasOwnProperty.call(out, a)) {
+      toast(`区域「${a}」重复映射：同一区域只能绑定一个端点；要同时播放多个房间，请每个房间各配一条映射`);
+      bad = true; return;
+    }
     out[a] = e;
   });
-  if (bad) { toast("区域映射每行都要填「区域名 + 播放端点」；不需要的行请点删除"); return undefined; }
+  if (bad) {
+    if (!$("#toast").classList.contains("show")) toast("区域映射每行都要填「区域名 + 播放端点」；不需要的行请点删除");
+    return undefined;
+  }
   return out;
 }
 function _maRow(area, ent) {
@@ -1688,11 +1695,11 @@ $("#regenBtn").onclick = async ()=>{
   try { await post("/api/token/regenerate",{}); toast("已重置"); loadEndpoints(); } catch(e){ toast(e.message); }
 };
 </script>
-<script src="js/starsky.js?v=1.7.23"></script>
-<script src="js/sea-bg.js?v=1.7.23"></script>
-<script src="js/native-assist.js?v=1.7.23"></script>
-<script src="js/music-assistant.js?v=1.7.23"></script>
-<script src="js/v2.js?v=1.7.23"></script>
-<script src="js/starsea.js?v=1.7.23"></script>
+<script src="js/starsky.js?v=1.7.24"></script>
+<script src="js/sea-bg.js?v=1.7.24"></script>
+<script src="js/native-assist.js?v=1.7.24"></script>
+<script src="js/music-assistant.js?v=1.7.24"></script>
+<script src="js/v2.js?v=1.7.24"></script>
+<script src="js/starsea.js?v=1.7.24"></script>
 </body>
 </html>

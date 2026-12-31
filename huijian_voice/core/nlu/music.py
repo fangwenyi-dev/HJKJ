@@ -156,3 +156,29 @@ def parse_music(text: str, known_areas: Optional[set] = None) -> Optional[dict]:
     if area:
         out["area"] = area
     return out
+
+
+# ── v1.7.24：一句话多房间点歌 ─────────────────────────────────────
+# 「用办公室音响播放周杰伦晴天，用展厅音响播放周杰伦双截棍」这类一口播多房
+# 的指令：逐句仍走同一 parse_music，只有**每句都是带区域的 play** 才成立；
+# 任一子句不是音乐令（例如「播放周杰伦，客厅的音箱」这种曲名尾注形）整体
+# 返回 None，交回原单句解析，绝不破坏既有保守边界。
+_MULTI_SPLIT = re.compile(
+    r"[,，;；。]+|(?:然后|接着|并且|同时|和|跟|与)(?=(?:用|在|换到|换成|到))")
+
+
+def parse_music_multi(text: str, known_areas: Optional[set] = None) -> Optional[list[dict]]:
+    """一句多房点歌 → 命令列表（2–4 个，每项都有 action=play 与 area）；否则 None。"""
+    areas = known_areas or set()
+    if not areas:
+        return None
+    parts = [p.strip() for p in _MULTI_SPLIT.split((text or "").strip()) if p.strip()]
+    if len(parts) < 2 or len(parts) > 4:
+        return None
+    out: list[dict] = []
+    for part in parts:
+        cmd = parse_music(part, areas)
+        if not cmd or cmd.get("action") != "play" or not cmd.get("area"):
+            return None
+        out.append(cmd)
+    return out
