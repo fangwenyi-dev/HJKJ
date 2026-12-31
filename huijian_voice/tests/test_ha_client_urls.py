@@ -34,7 +34,7 @@ class _Resp:
     async def __aexit__(self, *a):
         return False
 
-    async def json(self):
+    async def json(self, *a, **kw):
         return self._payload
 
     async def text(self):
@@ -50,15 +50,23 @@ class _Session:
 
     def __init__(self, status=200, payload=None):
         self.urls = []
+        self.calls = []
         self.status = status
         self.payload = payload
 
     def get(self, url, **kw):
         self.urls.append(("GET", url))
+        self.calls.append(("GET", url, kw))
         return _Resp(self.status, self.payload)
 
     def post(self, url, **kw):
         self.urls.append(("POST", url))
+        self.calls.append(("POST", url, kw))
+        return _Resp(self.status, self.payload)
+
+    def request(self, method, url, **kw):
+        self.urls.append((method, url))
+        self.calls.append((method, url, kw))
         return _Resp(self.status, self.payload)
 
 
@@ -145,3 +153,27 @@ def test_states_404_does_not_light_reachable():
         await c401.refresh_states(force=True)
     asyncio.run(_t401())
     assert c401.reachable is True
+
+
+def test_rest_helpers_forward_optional_headers_and_keep_defaults():
+    """MA 配置流程要靠真实 aiohttp 请求带上 HA-Frontend-Base。"""
+    s = _Session(200, {"success": True, "flow_id": "abc12345"})
+    c = _client(SUP, s)
+    base = {"HA-Frontend-Base": "https://ha.example.com"}
+
+    async def _drive():
+        got = await c.rest_get("/api/config/config_entries/flow/abc12345", headers=base)
+        wrote = await c.rest_write(
+            "POST", "/api/config/config_entries/flow",
+            {"handler": "music_assistant"}, headers=base)
+        return got, wrote
+
+    got, wrote = asyncio.run(_drive())
+    assert got and wrote["success"] is True
+    assert s.calls[0][2]["headers"] == base
+    assert s.calls[1][2]["headers"] == base
+    assert s.calls[1][2]["json"] == {"handler": "music_assistant"}
+    # 不传 headers 时不额外注入空 header（保持原有调用语义）
+    s2 = _Session(200, {})
+    asyncio.run(_client(SUP, s2).rest_get("/api/config"))
+    assert "headers" not in s2.calls[0][2]

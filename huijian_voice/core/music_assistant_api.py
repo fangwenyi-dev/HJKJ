@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
@@ -67,6 +68,57 @@ async def _json_body(request: web.Request) -> Optional[dict]:
 def _valid_flow_id(value: Any) -> str:
     text = str(value or "").strip()
     return text if _FLOW_ID_RE.match(text) else ""
+
+
+_FRONTEND_BASE_MAX = 200
+
+
+def _clean_frontend_base(value: Any) -> str:
+    """浏览器 HA origin → 可安全转发给 HA 的 `scheme://host[:port]`；非法则空。"""
+    raw = str(value or "").strip()
+    if not raw or len(raw) > _FRONTEND_BASE_MAX or any(c in raw for c in "\r\n\t "):
+        return ""
+    try:
+        parts = urlsplit(raw)
+    except Exception:
+        return ""
+    if (parts.scheme.lower() not in ("http", "https") or not parts.netloc
+            or "@" in parts.netloc or "\\" in parts.netloc or not parts.hostname):
+        return ""
+    try:
+        parts.port
+    except ValueError:  # 端口越界/非数字，浏览器 origin 不会产生这种值
+        return ""
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        return ""
+    return f"{parts.scheme.lower()}://{parts.netloc}"
+
+
+def _frontend_base_from_request(request: web.Request) -> str:
+    return _clean_frontend_base(
+        request.query.get("frontend_base")
+        or request.headers.get("X-Huijian-Frontend-Base")
+        or "")
+
+
+def _flow_headers(frontend_base: str) -> dict | None:
+    base = _clean_frontend_base(frontend_base)
+    return {"HA-Frontend-Base": base} if base else None
+
+
+async def _flow_get(ha, path: str, timeout: float, frontend_base: str = ""):
+    headers = _flow_headers(frontend_base)
+    if headers:
+        return await ha.rest_get(path, timeout=timeout, headers=headers)
+    return await ha.rest_get(path, timeout=timeout)
+
+
+async def _flow_write(ha, method: str, path: str, body: dict, timeout: float,
+                      frontend_base: str = ""):
+    headers = _flow_headers(frontend_base)
+    if headers:
+        return await ha.rest_write(method, path, body, timeout=timeout, headers=headers)
+    return await ha.rest_write(method, path, body, timeout=timeout)
 
 
 def _ma_entries(entries: Any) -> list:
@@ -295,7 +347,7 @@ async def status_payload(ctx, *, fetch_server=None) -> dict:
 
 
 # ── 配置流程驱动 ─────────────────────────────────────────────────────
-async def setup_start(ctx) -> dict:
+async def setup_start(ctx, frontend_base: str = "") -> dict:
     ha = getattr(ctx, "ha", None)
     if ha is None:
         return {"ok": False, "error": "HA 通道未初始化"}
@@ -322,13 +374,13 @@ async def setup_start(ctx) -> dict:
             "error": "Home Assistant 当前没有 Music Assistant 的添加流程；"
                      "请先在 HA「设置 → 设备与服务 → 添加集成」搜索 Music Assistant。",
         }
-    res = await ha.rest_write(
-        "POST", "/api/config/config_entries/flow",
-        {"handler": MA_DOMAIN}, timeout=20.0)
+    res = await _flow_write(
+        ha, "POST", "/api/config/config_entries/flow",
+        {"handler": MA_DOMAIN}, 20.0, frontend_base)
     return _flow_payload(res)
 
 
-async def setup_advance(ctx, body: dict) -> dict:
+async def setup_advance(ctx, body: dict, frontend_base: str = "") -> dict:
     ha = getattr(ctx, "ha", None)
     if ha is None:
         return {"ok": False, "error": "HA 通道未初始化"}
@@ -340,35 +392,35 @@ async def setup_advance(ctx, body: dict) -> dict:
         data = {}
     if not isinstance(data, dict):
         return {"ok": False, "error": "表单数据格式不正确"}
-    res = await ha.rest_write(
-        "POST", f"/api/config/config_entries/flow/{flow_id}", data, timeout=30.0)
+    res = await _flow_write(
+        ha, "POST", f"/api/config/config_entries/flow/{flow_id}", data, 30.0, frontend_base)
     return _flow_payload(res)
 
 
-async def setup_flow(ctx, flow_id_raw: Any) -> dict:
+async def setup_flow(ctx, flow_id_raw: Any, frontend_base: str = "") -> dict:
     ha = getattr(ctx, "ha", None)
     if ha is None:
         return {"ok": False, "error": "HA 通道未初始化"}
     flow_id = _valid_flow_id(flow_id_raw)
     if not flow_id:
         return {"ok": False, "code": "bad_flow_id", "error": "缺少有效的添加流程 ID"}
-    res = await ha.rest_get(
-        f"/api/config/config_entries/flow/{flow_id}", timeout=15.0)
+    res = await _flow_get(
+        ha, f"/api/config/config_entries/flow/{flow_id}", 15.0, frontend_base)
     if not isinstance(res, dict):
         return {"ok": False, "code": "flow_missing",
                 "error": "添加流程已结束或不存在"}
     return _flow_payload(res)
 
 
-async def setup_cancel(ctx, body: dict) -> dict:
+async def setup_cancel(ctx, body: dict, frontend_base: str = "") -> dict:
     ha = getattr(ctx, "ha", None)
     if ha is None:
         return {"ok": False, "error": "HA 通道未初始化"}
     flow_id = _valid_flow_id(body.get("flow_id"))
     if not flow_id:
         return {"ok": False, "code": "bad_flow_id", "error": "缺少有效的添加流程 ID"}
-    res = await ha.rest_write(
-        "DELETE", f"/api/config/config_entries/flow/{flow_id}", {}, timeout=15.0)
+    res = await _flow_write(
+        ha, "DELETE", f"/api/config/config_entries/flow/{flow_id}", {}, 15.0, frontend_base)
     ok = bool(isinstance(res, dict) and res.get("success"))
     return {"ok": ok, "message": str(
         (res or {}).get("message") or (res or {}).get("error") or "")}
@@ -386,7 +438,8 @@ def setup(app, ctx):
 
     async def _start(request):
         try:
-            return web.json_response(await setup_start(ctx))
+            return web.json_response(
+                await setup_start(ctx, _frontend_base_from_request(request)))
         except Exception:  # noqa: BLE001
             logger.exception("[MA页] 启动添加流程异常")
             return web.json_response(
@@ -398,7 +451,8 @@ def setup(app, ctx):
             return web.json_response({"ok": False, "error": "请求体不是 JSON 对象"},
                                      status=400)
         try:
-            return web.json_response(await setup_advance(ctx, body))
+            return web.json_response(
+                await setup_advance(ctx, body, _frontend_base_from_request(request)))
         except Exception:  # noqa: BLE001
             logger.exception("[MA页] 推进添加流程异常")
             return web.json_response(
@@ -407,7 +461,8 @@ def setup(app, ctx):
     async def _flow(request):
         try:
             return web.json_response(
-                await setup_flow(ctx, request.query.get("flow_id", "")))
+                await setup_flow(ctx, request.query.get("flow_id", ""),
+                                 _frontend_base_from_request(request)))
         except Exception:  # noqa: BLE001
             logger.exception("[MA页] 读取添加流程异常")
             return web.json_response(
@@ -419,7 +474,8 @@ def setup(app, ctx):
             return web.json_response({"ok": False, "error": "请求体不是 JSON 对象"},
                                      status=400)
         try:
-            return web.json_response(await setup_cancel(ctx, body))
+            return web.json_response(
+                await setup_cancel(ctx, body, _frontend_base_from_request(request)))
         except Exception:  # noqa: BLE001
             logger.exception("[MA页] 取消添加流程异常")
             return web.json_response(

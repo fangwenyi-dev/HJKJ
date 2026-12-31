@@ -18,6 +18,8 @@
         flowBusy: false,
         flowStartedAt: 0,
         pollTimer: null,
+        pollBusy: false,
+        flowEpoch: 0,
         musicSeeded: false,
         autoAdvanced: ""
     };
@@ -35,6 +37,21 @@
     }
 
     function haUrl(path) { return window.location.origin + String(path || ""); }
+
+    function frontendBase() {
+        try {
+            if (String(window.location.pathname || "").indexOf("/api/hassio_ingress/") === 0)
+                return window.location.origin;
+        } catch (e) { /* 非 HA Ingress 访问时不发送 origin */ }
+        return "";
+    }
+
+    function setupUrl(path) {
+        var base = frontendBase();
+        if (!base) return path;
+        return path + (path.indexOf("?") >= 0 ? "&" : "?")
+            + "frontend_base=" + encodeURIComponent(base);
+    }
 
     function badge(text, cls) {
         return '<span class="badge ' + esc(cls) + '">' + esc(text) + "</span>";
@@ -181,6 +198,7 @@
         stopPolling();
         MA.flowId = "";
         MA.flow = null;
+        MA.flowStartedAt = 0;
         MA.autoAdvanced = "";
         saveFlow();
     }
@@ -208,16 +226,194 @@
         if (start) start.onclick = startSetup;
         var cancel = $("maSetupCancel");
         if (cancel) cancel.onclick = cancelSetup;
-        var manual = $("maManualForm");
-        if (manual) manual.onsubmit = function (ev) {
+        var form = $("maSetupForm");
+        if (form) form.onsubmit = function (ev) {
             ev.preventDefault();
-            var input = $("maManualUrl");
-            if (!input || !input.value.trim()) {
-                toast("请填写 Music Assistant 地址");
-                return;
+            if (MA.flowBusy) return;
+            var data = {};
+            var fields = form.querySelectorAll("[data-ma-field]");
+            for (var i = 0; i < fields.length; i++) {
+                var el = fields[i];
+                var name = el.getAttribute("data-ma-field");
+                if (!name) continue;
+                var kind = el.getAttribute("data-ma-type") || "text";
+                var required = el.getAttribute("data-ma-required") !== "false";
+                var label = el.getAttribute("data-ma-label") || name;
+                if (kind === "boolean") {
+                    data[name] = !!el.checked;
+                    continue;
+                }
+                if (kind === "multi") {
+                    var picked = Array.prototype.filter.call(el.options, function (o) {
+                        return o.selected;
+                    }).map(function (o) { return o.value; });
+                    if (required && !picked.length) {
+                        toast("请选择" + label);
+                        el.focus();
+                        return;
+                    }
+                    if (picked.length || required) data[name] = picked;
+                    continue;
+                }
+                var raw = String(el.value == null ? "" : el.value).trim();
+                if (!raw) {
+                    if (required) {
+                        toast("请填写" + label);
+                        el.focus();
+                        return;
+                    }
+                    continue;
+                }
+                if (kind === "integer") {
+                    var intVal = parseInt(raw, 10);
+                    if (!isFinite(intVal)) {
+                        toast(label + " 需要填写整数");
+                        el.focus();
+                        return;
+                    }
+                    data[name] = intVal;
+                } else if (kind === "float" || kind === "number") {
+                    var numVal = Number(raw);
+                    if (!isFinite(numVal)) {
+                        toast(label + " 需要填写数字");
+                        el.focus();
+                        return;
+                    }
+                    data[name] = numVal;
+                } else {
+                    data[name] = raw;
+                }
             }
-            advanceFlow({ url: input.value.trim() });
+            advanceFlow(data);
         };
+    }
+
+    function _schemaFields(flow) {
+        var ds = flow && flow.data_schema;
+        if (Array.isArray(ds)) {
+            return ds.filter(function (f) {
+                return f && typeof f === "object" && f.name;
+            });
+        }
+        if (ds && typeof ds === "object" && ds.name) return [ds];
+        return [];
+    }
+
+    function _fieldDefault(spec) {
+        if (spec && spec.default !== undefined && spec.default !== null) return spec.default;
+        var desc = spec && spec.description;
+        if (desc && typeof desc === "object"
+                && desc.suggested_value !== undefined && desc.suggested_value !== null)
+            return desc.suggested_value;
+        return "";
+    }
+
+    function _fieldLabel(spec) {
+        var name = String((spec && spec.name) || "");
+        var known = {
+            url: "Music Assistant 地址",
+            host: "Music Assistant 地址",
+            token: "Music Assistant 令牌",
+            access_token: "Music Assistant 令牌",
+            use_app: "使用 Music Assistant 加载项（推荐）"
+        };
+        if (known[name]) return known[name];
+        if (/(^|_)(url|host|address)$/i.test(name)) return "地址（" + name + "）";
+        if (/(token|key|secret|password)/i.test(name)) return "令牌（" + name + "）";
+        return name;
+    }
+
+    function _fieldOptions(spec) {
+        var raw = spec && (spec.options || (spec.description && spec.description.options));
+        if (!Array.isArray(raw)) return [];
+        return raw.map(function (o) {
+            if (Array.isArray(o) && o.length >= 2)
+                return { value: String(o[0]), label: String(o[1]) };
+            if (o && typeof o === "object" && "value" in o)
+                return { value: String(o.value),
+                         label: String(o.label !== undefined ? o.label : o.value) };
+            return { value: String(o), label: String(o) };
+        });
+    }
+
+    function _fieldKind(spec) {
+        var type = String((spec && spec.type) || "string").toLowerCase();
+        if (type === "boolean" || type === "bool") return "boolean";
+        if (type === "multi_select" || spec.multiple) return "multi";
+        if (type === "select" || _fieldOptions(spec).length) return "select";
+        if (type === "integer" || type === "int") return "integer";
+        if (type === "float" || type === "number") return "number";
+        var name = String((spec && spec.name) || "");
+        if (type === "password" || /(token|password|secret|key)/i.test(name)) return "password";
+        return "text";
+    }
+
+    function _fieldInputHtml(spec) {
+        var name = String((spec && spec.name) || "");
+        var label = _fieldLabel(spec);
+        var kind = _fieldKind(spec);
+        var value = _fieldDefault(spec);
+        var required = spec.required === false ? "false" : "true";
+        var attrs = ' data-ma-field="' + esc(name) + '" data-ma-type="' + kind
+            + '" data-ma-required="' + required + '" data-ma-label="' + esc(label) + '"';
+        if (kind === "boolean") {
+            var checked = value === true || value === "true" ? " checked" : "";
+            return '<div><label class="hj-field"><input type="checkbox"' + attrs + checked
+                + "> " + esc(label) + "</label></div>";
+        }
+        var input = "";
+        if (kind === "select" || kind === "multi") {
+            var options = _fieldOptions(spec);
+            var selectedValues = Array.isArray(value) ? value.map(String) : [String(value)];
+            var hasSelected = options.some(function (o) {
+                return selectedValues.indexOf(o.value) >= 0;
+            });
+            var placeholder = (!hasSelected && kind === "select")
+                ? '<option value="' + esc(selectedValues[0]) + '" selected>'
+                    + esc(selectedValues[0] || "请选择") + "</option>"
+                : "";
+            input = '<select' + attrs + (kind === "multi" ? " multiple" : "") + ">"
+                + placeholder + options.map(function (o) {
+                    return '<option value="' + esc(o.value) + '"'
+                        + (selectedValues.indexOf(o.value) >= 0 ? " selected" : "") + ">"
+                        + esc(o.label) + "</option>";
+                }).join("") + "</select>";
+        } else if (kind === "integer" || kind === "number") {
+            input = '<input type="number" step="' + (kind === "integer" ? "1" : "any") + '"'
+                + attrs + ' value="' + esc(value) + '">';
+        } else {
+            input = '<input type="' + (kind === "password" ? "password" : "text") + '"'
+                + attrs + ' value="' + esc(value) + '"'
+                + (kind === "password" ? ' autocomplete="off"' : "") + ">";
+        }
+        return '<div><label class="hj-field">' + esc(label) + "</label>" + input + "</div>";
+    }
+
+    function _renderSetupForm(flow) {
+        var fields = _schemaFields(flow);
+        if (!fields.length && flow.step_id === "manual") {
+            fields = [{ name: "url", type: "string", required: true,
+                        default: "http://127.0.0.1:8095" }];
+        } else if (!fields.length && flow.step_id === "auth_manual") {
+            fields = [{ name: "token", type: "string", required: true }];
+        }
+        var html = "";
+        if (flow.step_id === "manual") {
+            html += '<p class="hint">Home Assistant 要你填写 Music Assistant 地址（本机加载项通常为 '
+                + '<code>http://127.0.0.1:8095</code>）。</p>';
+        } else if (flow.step_id === "auth_manual") {
+            html += '<p class="hint">Music Assistant 需要令牌。请粘贴 Home Assistant 或 '
+                + 'Music Assistant 提供的令牌。</p>';
+        } else if (!fields.length) {
+            html += '<p class="hint">Home Assistant 正在等待你确认这一步'
+                + (flow.step_id ? "（" + esc(flow.step_id) + "）" : "")
+                + "。点继续让流程往下走。</p>";
+        }
+        html += '<form id="maSetupForm" class="ma-form-row">'
+            + fields.map(_fieldInputHtml).join("")
+            + '<div style="flex:0 0 auto"><button class="v2-btn primary" type="submit"'
+            + (MA.flowBusy ? " disabled" : "") + ">继续</button></div></form>";
+        return html;
     }
 
     function renderSetup() {
@@ -234,22 +430,8 @@
         var flow = MA.flow;
         if (flow) {
             var html = "";
-            if (flow.type === "form" && flow.step_id === "manual") {
-                var def = "";
-                try {
-                    var ds = flow.data_schema || {};
-                    def = ds.default || (ds.description && ds.description.suggested_value) || "";
-                } catch (e) { def = ""; }
-                html += '<p class="hint">Home Assistant 要你填写 Music Assistant 地址（本机加载项通常为 '
-                    + '<code>http://127.0.0.1:8095</code>）。</p>'
-                    + '<form id="maManualForm" class="ma-form-row"><div><label class="hj-field">Music Assistant 地址</label>'
-                    + '<input id="maManualUrl" value="' + esc(def || "http://127.0.0.1:8095") + '" placeholder="http://127.0.0.1:8095"></div>'
-                    + '<div style="flex:0 0 auto"><button class="v2-btn primary" type="submit"'
-                    + (MA.flowBusy ? " disabled" : "") + '>继续</button></div></form>';
-            } else if (flow.type === "form") {
-                html += '<p class="hint">Home Assistant 正在处理 Music Assistant 的添加步骤'
-                    + (flow.step_id ? "（" + esc(flow.step_id) + "）" : "")
-                    + "…如果长时间没有继续，请点取消后重试。</p>";
+            if (flow.type === "form") {
+                html += _renderSetupForm(flow);
             } else if (flow.type === "progress") {
                 var names = {
                     install_app: "正在安装 Music Assistant 加载项",
@@ -335,9 +517,12 @@
             toast("HA 没有返回 Music Assistant 添加流程");
             return;
         }
+        if (flow.flow_id && flow.flow_id !== MA.flowId) MA.flowStartedAt = Date.now();
+        if (!MA.flowStartedAt) MA.flowStartedAt = Date.now();
         MA.flowId = flow.flow_id || MA.flowId;
         MA.flow = flow;
         saveFlow();
+        if (flow.type === "form") stopPolling();
         if (flow.type === "form" && flow.step_id === "on_supervisor"
                 && MA.autoAdvanced !== flow.flow_id) {
             MA.autoAdvanced = flow.flow_id;
@@ -367,11 +552,13 @@
 
     async function advanceFlow(data) {
         if (MA.flowBusy || !MA.flowId) return;
+        var fid = MA.flowId;
+        var epoch = ++MA.flowEpoch;
         MA.flowBusy = true;
         renderSetup();
         var res = null;
         try {
-            res = await post("/api/music/setup/advance", {
+            res = await post(setupUrl("/api/music/setup/advance"), {
                 flow_id: MA.flowId, data: data || {}
             }, { timeoutMs: 35000 });
         } catch (e) {
@@ -379,28 +566,38 @@
         } finally {
             MA.flowBusy = false;
         }
+        if (MA.flowId !== fid || MA.flowEpoch !== epoch) {
+            renderSetup();
+            return;
+        }
         if (res) handleFlow(res);
         else renderSetup();
     }
 
     async function startSetup() {
         if (MA.flowBusy) return;
+        var epoch = ++MA.flowEpoch;
         MA.flowBusy = true;
         MA.autoAdvanced = "";
         renderSetup();
         var res = null;
         try {
-            res = await post("/api/music/setup/start", {}, { timeoutMs: 25000 });
+            res = await post(setupUrl("/api/music/setup/start"), {}, { timeoutMs: 25000 });
         } catch (e) {
             toast("启动添加流程失败：" + e.message);
         } finally {
             MA.flowBusy = false;
+        }
+        if (MA.flowEpoch !== epoch) {
+            renderSetup();
+            return;
         }
         if (res) handleFlow(res);
         else renderSetup();
     }
 
     async function cancelSetup() {
+        ++MA.flowEpoch;
         var flowId = MA.flowId;
         if (!flowId) {
             clearFlow();
@@ -408,7 +605,7 @@
             return;
         }
         try {
-            await post("/api/music/setup/cancel", { flow_id: flowId }, { timeoutMs: 20000 });
+            await post(setupUrl("/api/music/setup/cancel"), { flow_id: flowId }, { timeoutMs: 20000 });
         } catch (e) { /* 取消失败不阻塞页面恢复 */ }
         clearFlow();
         toast("已取消 Music Assistant 添加");
@@ -416,15 +613,19 @@
     }
 
     async function pollFlow() {
-        if (!MA.flowId || MA.flowBusy) return;
+        if (!MA.flowId || MA.flowBusy || MA.pollBusy) return;
         if (Date.now() - (MA.flowStartedAt || Date.now()) > MAX_POLL_MS) {
             stopPolling();
             toast("Music Assistant 添加流程超时，请刷新状态后重试");
             return;
         }
+        var fid = MA.flowId;
+        var epoch = MA.flowEpoch;
+        MA.pollBusy = true;
         try {
-            var res = await api("/api/music/setup/flow?flow_id=" + encodeURIComponent(MA.flowId),
+            var res = await api(setupUrl("/api/music/setup/flow?flow_id=" + encodeURIComponent(fid)),
                 { timeoutMs: 20000 });
+            if (MA.flowId !== fid || MA.flowBusy || MA.flowEpoch !== epoch) return;
             if (!res || res.ok === false) {
                 if (res && res.code === "flow_missing") {
                     stopPolling();
@@ -434,6 +635,7 @@
                     saveFlow();
                     // 流程可能已经由 HA 完成（外部步骤后在后台继续）
                     var st = await api("/api/music/status", { timeoutMs: 20000 });
+                    if (MA.flowId || MA.flowBusy || MA.flowEpoch !== epoch) return;
                     MA.status = st;
                     renderStatus(st);
                     renderSetup();
@@ -446,6 +648,7 @@
                 return;
             }
             var flow = res.flow;
+            if (!flow) return;
             var prev = MA.flow && (MA.flow.type + ":" + (MA.flow.step_id || ""));
             var now = flow && (flow.type + ":" + (flow.step_id || ""));
             MA.flow = flow;
@@ -479,6 +682,8 @@
             if (prev !== now || flow.type === "progress") renderSetup();
         } catch (e) {
             // 轮询网络抖动：保持计时器，下一轮再试；状态文案不闪错
+        } finally {
+            MA.pollBusy = false;
         }
     }
 

@@ -756,15 +756,19 @@ class HAClient:
             logger.debug("[HA] config 读取失败: %s", e)
         return {}
 
-    async def rest_get(self, path: str, timeout: float = 6.0):
+    async def rest_get(self, path: str, timeout: float = 6.0,
+                       headers: dict | None = None):
         """通用带鉴权 GET（Web 场景页数据源；path 自带 /api 前缀，同 _url 纪律）。
         一切失败折叠 None，永不抛。"""
         if not self.ok or self._session is None:
             return None
         try:
+            kwargs = {"timeout": aiohttp.ClientTimeout(total=timeout)}
+            if headers:
+                kwargs["headers"] = headers
             async with self._session.get(
                     self._url(path),
-                    timeout=aiohttp.ClientTimeout(total=timeout)) as r:
+                    **kwargs) as r:
                 if r.status == 200:
                     return await r.json(content_type=None)
                 logger.debug("[HA] GET %s → HTTP %s", path, r.status)
@@ -773,15 +777,17 @@ class HAClient:
         return None
 
     async def rest_write(self, method: str, path: str, body: dict | None = None,
-                         timeout: float = 8.0) -> dict:
+                         timeout: float = 8.0, headers: dict | None = None) -> dict:
         """带鉴权写通道（v1.0.34 场景/自动化页内操作：测试/改名/编辑）。
         恒返回结构化 dict（失败折叠 {"success": False, "error": …}），永不抛。"""
         if not self.ok or self._session is None:
             return {"success": False, "error": "HA 连接不可用"}
         try:
+            kwargs = {"json": body or {}, "timeout": aiohttp.ClientTimeout(total=timeout)}
+            if headers:
+                kwargs["headers"] = headers
             async with self._session.request(
-                    method, self._url(path), json=body or {},
-                    timeout=aiohttp.ClientTimeout(total=timeout)) as r:
+                    method, self._url(path), **kwargs) as r:
                 try:
                     j = await r.json(content_type=None)
                 except Exception:

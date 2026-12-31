@@ -7302,6 +7302,14 @@ config flow 在 `ensure_mqtt_connection` 之后**立即同步**检查 `hass.data
      ═══════════════════════════════════════════════════════════════════════ -->
 
 # 慧尖HA语音插件 变更日志（版本号线 1.2.x 起，现 1.7.x）
+## [1.7.26] - 2026-12-31 · Music Assistant 首次安装流程四项修复（前端基址 · 轮询串行 · 超时计时 · 通用表单）
+
+- **透传 `HA-Frontend-Base`**：`ha_client.rest_get/rest_write` 新增可选 `headers`；`music_assistant_api` 在 HA Ingress 下把浏览器 origin 经 query（兼容 `X-Huijian-Frontend-Base` 头）校验后转发给 HA 的 `start / advance / flow / cancel` 四个配置流程调用。直连 `:8001` 时不发送，避免把加载项自己的 origin 错当 HA 前端；非法值（非 http(s)、带路径/查询/片段、userinfo、非法端口、超长/CRLF）一律丢弃。
+- **轮询串行与丢弃过期响应**：`pollFlow` 增加 `pollBusy` 防重入并用 `try/finally` 释放；新增 `flowEpoch`，start/advance/cancel 递增，GET 返回后若流程已变或请求期间发生用户操作则丢弃旧响应，避免慢请求重叠推进 HA 配置流程。表单步骤停止轮询，取消后迟到的响应不会再复活流程。
+- **15 分钟超时真正生效**：`handleFlow` 在首次看到新 `flow_id` 时写入 `MA.flowStartedAt = Date.now()`，`clearFlow` 归零；刷新页面从 `sessionStorage` 恢复原时间戳的逻辑保持不变。此前新流程计时恒为 0、超时永不触发。
+- **通用表单渲染**：`data_schema` 按字段数组解析（兼容单字段对象），默认值取 `spec.default`，再取 `description.suggested_value`；支持布尔、选择（含多选）、整数/浮点、`token/password/secret/key` 密码框与普通文本框。`manual` 地址和 `auth_manual` 令牌都能显示输入框并提交，无字段的确认表单也提供「继续」；提交时保留布尔/整数/浮点类型，空的可选字段不发送。
+- **范围与验证**：仅语音加载项与 `CHANGELOG`，网关保持 v3.0.4。语音全量 **3843 passed / 9 skipped**；真实产品前端 + mock 浏览器 QA **21/21 PASS**（慢轮询最大并发 GET=1、Ingress origin、模拟 +16 分钟触发超时、manual/auth_manual 与通用字段、取消后迟到响应丢弃）；真实 HA 金标 `--no-tts --phase all` **PASS 26 / FAIL 0**（418 实体）；ruff（F821/E9）/compileall/JS 语法通过。
+
 ## [1.7.25] - 2026-12-31 · 点歌端点下拉只列可用的 Music Assistant 播放器
 
 - **下拉过滤**：`/api/media_players` 为每个播放器补 `is_ma` / `usable`（MA 托管且在线）；音乐设置页的默认端点与区域映射下拉只列 `usable=true` 的播放器，不再混入 `xiaomi_home` / `linus_dashboard` / `apple_tv` 等非 MA 实体，也不再列 unavailable/unknown 的 MA 实体。

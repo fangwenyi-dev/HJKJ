@@ -8,6 +8,8 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
+from aiohttp import web
+
 from core import media_players_api, music_assistant_api as ma
 from core.admin_api import make_admin_app
 
@@ -50,6 +52,7 @@ class FakeHA:
         self.flow_get = flow_get
         self.flow_cancel = flow_cancel
         self.calls = []
+        self.headers = []
 
     async def states(self):
         return dict(self._states)
@@ -57,8 +60,9 @@ class FakeHA:
     async def area_names(self):
         return ["客厅", "办公室"]
 
-    async def rest_get(self, path, timeout=6.0):
+    async def rest_get(self, path, timeout=6.0, headers=None):
         self.calls.append(("GET", path))
+        self.headers.append(("GET", path, headers))
         if path.endswith("/config_entries/entry"):
             return self.entries
         if path.endswith("/flow_handlers"):
@@ -67,8 +71,9 @@ class FakeHA:
             return self.flow_get
         return None
 
-    async def rest_write(self, method, path, body=None, timeout=8.0):
+    async def rest_write(self, method, path, body=None, timeout=8.0, headers=None):
         self.calls.append((method, path, body))
+        self.headers.append((method, path, headers))
         if path.endswith("/config_entries/flow"):
             return self.flow_start
         if path.endswith("/config_entries/flow/abc12345"):
@@ -182,6 +187,65 @@ def test_setup_start_creates_flow_and_normalizes_form():
     post = [c for c in ha.calls if c[0] == "POST"][0]
     assert post[1] == "/api/config/config_entries/flow"
     assert post[2] == {"handler": "music_assistant"}
+
+
+def test_setup_flow_forwards_validated_frontend_base_header():
+    ha = FakeHA(
+        flow_start={"flow_id": "abc12345", "type": "progress", "step_id": "install_app"},
+        flow_advance={"flow_id": "abc12345", "type": "progress", "step_id": "start_app"},
+        flow_get={"flow_id": "abc12345", "type": "external_step",
+                  "step_id": "onboarding", "url": "http://ha.example.com/app/ma"},
+        flow_cancel={"success": True},
+    )
+    base = "https://ha.example.com/"
+    asyncio.run(ma.setup_start(_ctx(ha), base))
+    asyncio.run(ma.setup_advance(_ctx(ha), {"flow_id": "abc12345", "data": {}}, base))
+    asyncio.run(ma.setup_flow(_ctx(ha), "abc12345", base))
+    asyncio.run(ma.setup_cancel(_ctx(ha), {"flow_id": "abc12345"}, base))
+    forwarded = [row for row in ha.headers if row[2] == {"HA-Frontend-Base": "https://ha.example.com"}]
+    assert len(forwarded) == 4, ha.headers
+    assert ("POST", "/api/config/config_entries/flow", {"HA-Frontend-Base": "https://ha.example.com"}) in ha.headers
+    assert ("POST", "/api/config/config_entries/flow/abc12345", {"HA-Frontend-Base": "https://ha.example.com"}) in ha.headers
+    assert ("GET", "/api/config/config_entries/flow/abc12345", {"HA-Frontend-Base": "https://ha.example.com"}) in ha.headers
+
+
+def test_setup_flow_rejects_unsafe_frontend_base():
+    ha = FakeHA(flow_start={"flow_id": "abc12345", "type": "progress", "step_id": "install_app"})
+    for bad in ("javascript:alert(1)", "https://ha.example.com/path", "https://user:pw@ha.example.com",
+                "https://ha.example.com/?x=1", "https://ha.example.com/#x", "not a url",
+                "https://ha.example.com:99999", "https://ha.example.com:abc",
+                "https://ha.example.com\\path"):
+        assert ma._clean_frontend_base(bad) == "", bad
+    asyncio.run(ma.setup_start(_ctx(ha), "https://ha.example.com/path"))
+    assert not any(row[2] for row in ha.headers if row[0] == "POST")
+
+
+def test_setup_start_route_reads_frontend_base_query():
+    """通过 admin 路由传 query，确认不是只有纯函数能收 header。"""
+    import aiohttp
+    ha = FakeHA(flow_start={"flow_id": "abc12345", "type": "progress", "step_id": "install_app"})
+    app = web.Application()
+    ma.setup(app, _ctx(ha))
+
+    async def go():
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            async with aiohttp.ClientSession() as s:
+                async with s.post(
+                    f"http://127.0.0.1:{port}/api/music/setup/start?frontend_base="
+                    "https%3A%2F%2Fha.example.com", json={}) as r:
+                    return r.status, await r.json()
+        finally:
+            await runner.cleanup()
+
+    status, body = asyncio.run(go())
+    assert status == 200 and body["ok"] is True
+    assert ("POST", "/api/config/config_entries/flow",
+            {"HA-Frontend-Base": "https://ha.example.com"}) in ha.headers
 
 
 def test_setup_start_reports_unavailable_flow_handler():
@@ -307,6 +371,59 @@ def test_music_assistant_js_uses_admin_api_only():
     # （"on_supervisor" 是 HA 配置流程的 step_id，不是 Supervisor API 调用）
     assert "/api/ha/" not in js
     assert "http://supervisor" not in js.lower()
-    assert "/api/hassio" not in js.lower()
+    # 唯一允许出现 hassio 字样的是 HA Ingress 路径判定（不是调用 Supervisor API）
+    assert js.lower().count("/api/hassio") == 1
+    assert 'String(window.location.pathname || "").indexOf("/api/hassio_ingress/") === 0' in js
     assert "8095/info" not in js
     assert "refreshMusicTab" in js
+
+
+def test_music_setup_forwards_ingress_base_and_serializes_polling():
+    js = (WWW / "js" / "music-assistant.js").read_text(encoding="utf-8")
+    for marker in (
+        "function frontendBase()",
+        'String(window.location.pathname || "").indexOf("/api/hassio_ingress/") === 0',
+        "function setupUrl(path)",
+        'post(setupUrl("/api/music/setup/start")',
+        'post(setupUrl("/api/music/setup/advance")',
+        'post(setupUrl("/api/music/setup/cancel")',
+        'api(setupUrl("/api/music/setup/flow?flow_id=" + encodeURIComponent(fid))',
+        "pollBusy: false",
+        "flowEpoch: 0",
+        "if (!MA.flowId || MA.flowBusy || MA.pollBusy) return;",
+        "MA.pollBusy = true;",
+        "MA.pollBusy = false;",
+        "if (MA.flowId !== fid || MA.flowBusy || MA.flowEpoch !== epoch) return;",
+        "if (flow.flow_id && flow.flow_id !== MA.flowId) MA.flowStartedAt = Date.now();",
+        "if (!MA.flowStartedAt) MA.flowStartedAt = Date.now();",
+        "MA.flowStartedAt = 0;",
+    ):
+        assert marker in js, marker
+    assert "finally {" in js
+    # /api/music/status 不走 frontend_base 追加
+    assert 'api(setupUrl("/api/music/status"' not in js
+
+
+def test_music_setup_renders_all_schema_fields_not_only_manual_url():
+    js = (WWW / "js" / "music-assistant.js").read_text(encoding="utf-8")
+    for marker in (
+        "function _schemaFields(flow)",
+        "Array.isArray(ds)",
+        "function _fieldDefault(spec)",
+        "desc.suggested_value",
+        "function _fieldOptions(spec)",
+        "spec.options",
+        "function _fieldKind(spec)",
+        'kind === "integer"',
+        'kind === "float" || kind === "number"',
+        "function _renderSetupForm(flow)",
+        'flow.step_id === "manual"',
+        'flow.step_id === "auth_manual"',
+        'id="maSetupForm"',
+        "data-ma-field",
+        "data-ma-type",
+        'kind === "password" ? "password" : "text"',
+    ):
+        assert marker in js, marker
+    assert "maManualForm" not in js
+    assert "maManualUrl" not in js
