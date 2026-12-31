@@ -33,15 +33,19 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && python3 -m venv /opt/huijian
 
-# ── Python 依赖（三级镜像回退：清华→aliyun→官方，国内 CI 与海外 CI 都能过）──
+# ── Python 依赖（官方优先，国内镜像兜底，且每个源有硬超时）────────────────
+# 2026-12-31 实发：GitHub runner 到清华读超时、阿里云 25 分钟无响应，pip 回退
+# 没有硬墙钟超时会把构建挂死（v1.7.23 两次 Build image 均卡在 #12）。官方
+# PyPI 对 GitHub-hosted runner 最稳；每个源最多 300s，失败才换下一源。
 COPY requirements.txt /tmp/requirements.txt
 RUN set -e; ok=0; \
     for idx in \
+        https://pypi.org/simple \
         https://pypi.tuna.tsinghua.edu.cn/simple \
-        https://mirrors.aliyun.com/pypi/simple \
-        https://pypi.org/simple; do \
+        https://mirrors.aliyun.com/pypi/simple; do \
       echo ">>> pip via ${idx}"; \
-      if /opt/huijian/bin/pip install -q --index-url "${idx}" -r /tmp/requirements.txt; then ok=1; break; fi; \
+      if timeout -k 10s 300s /opt/huijian/bin/pip install -q --timeout 15 --retries 2 --index-url "${idx}" -r /tmp/requirements.txt; then ok=1; break; fi; \
+      echo ">>> pip via ${idx} failed/timed out, trying next mirror"; \
     done; \
     [ "${ok}" = "1" ] && /opt/huijian/bin/python -c "import sherpa_onnx, onnxruntime, aiohttp, opuslib_next, pypinyin, zeroconf, numpy; print('deps ok', sherpa_onnx.__version__, onnxruntime.__version__, numpy.__version__)"
 
@@ -71,4 +75,3 @@ RUN chmod +x /etc/cont-init.d/01-huijian-voice.sh \
 # legacy services 装配拿 argv[1] 当初始化脚本，直接
 # `s6-overlay-suexec: fatal: can only run as pid 1` 全服务停摆
 # （v1.0.0 CI e2e 硬门禁抓出：Supervisor 真机因覆写 CMD 才没暴露）。
-
