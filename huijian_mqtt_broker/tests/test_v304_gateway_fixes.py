@@ -22,8 +22,6 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from custom_components.window_controller_gateway import (
     config_flow as cf_mod,
     ha_bridge,
